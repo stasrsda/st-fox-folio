@@ -101,6 +101,32 @@ function formatClaimText(claim) {
   return claim.speaker ? `${claim.speaker}:${body}` : String(body);
 }
 
+function formatBeliefOverridesSegment(ledger, beliefOverrides) {
+  if (!beliefOverrides || typeof beliefOverrides !== 'object') return '';
+  const parts = [];
+  for (const [pid, entry] of Object.entries(beliefOverrides)) {
+    if (!entry || typeof entry !== 'object' || !entry.content) continue;
+    const peerName = ledger?.peers?.[pid]?.name || pid;
+    const sourceType = entry.sourceType || 'distorted';
+    parts.push(`${peerName}(${sourceType}):「${entry.content}」`);
+  }
+  return parts.length > 0 ? ` [误信/传闻: ${parts.join('；')}]` : '';
+}
+
+function formatConflictRumorsSegment(ledger, conflictRumors) {
+  if (!conflictRumors || typeof conflictRumors !== 'object') return '';
+  const parts = [];
+  for (const [pid, list] of Object.entries(conflictRumors)) {
+    if (!Array.isArray(list) || list.length === 0) continue;
+    const peerName = ledger?.peers?.[pid]?.name || pid;
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || !item.content) continue;
+      parts.push(`${peerName}:「${item.content}」`);
+    }
+  }
+  return parts.length > 0 ? ` [冲突传闻: ${parts.join('；')}]` : '';
+}
+
 function formatObservationLine(ledger, obs) {
   const floorTag = obs.sourceFloor != null ? `#${obs.sourceFloor}楼` : '全局';
   const frameTag = obs.frame && obs.frame !== 'present' ? `|框架:${obs.frame}` : '';
@@ -113,6 +139,8 @@ function formatObservationLine(ledger, obs) {
     ? obs.claims.map(formatClaimText).filter(Boolean)
     : [];
   const claimSegment = claimParts.length > 0 ? ` [声称:${claimParts.join('；')}]` : '';
+  const beliefSegment = formatBeliefOverridesSegment(ledger, obs.beliefOverrides);
+  const rumorSegment = formatConflictRumorsSegment(ledger, obs.conflictRumors);
 
   const quoteLines = Array.isArray(obs.verifiedQuotes)
     ? obs.verifiedQuotes
@@ -120,7 +148,7 @@ function formatObservationLine(ledger, obs) {
       .map(q => `  「${q.speaker ? `${resolvePeerLabel(ledger, q.speaker)}：` : ''}${q.text}」`)
     : [];
 
-  const header = `- [${obs.id}|${floorTag}|${obs.category || 'event'}${timeTag}${frameTag}${pinTag}] ${obs.fact || ''}${knownSegment}${claimSegment}`;
+  const header = `- [${obs.id}|${floorTag}|${obs.category || 'event'}${timeTag}${frameTag}${pinTag}] ${obs.fact || ''}${knownSegment}${claimSegment}${beliefSegment}${rumorSegment}`;
   return quoteLines.length > 0 ? `${header}\n${quoteLines.join('\n')}` : header;
 }
 
@@ -475,7 +503,7 @@ export function getOrRefreshStaticPrefix(ledger, options = {}) {
   return { snapshot, rebuilt: true };
 }
 
-function buildEpistemicWarningForKnownBy(ledger, knownBy, presentPeers) {
+function buildEpistemicWarningForKnownBy(ledger, knownBy, presentPeers, beliefOverrides = null) {
   if (!Array.isArray(knownBy) || knownBy.length === 0) return '';
   if (!Array.isArray(presentPeers) || presentPeers.length === 0) return '';
   const knownSet = new Set(knownBy);
@@ -483,7 +511,21 @@ function buildEpistemicWarningForKnownBy(ledger, knownBy, presentPeers) {
   if (uninformed.length === 0) return '';
   const knownNames = knownBy.map(pid => ledger?.peers?.[pid]?.name || pid).join(', ');
   const uninformedNames = uninformed.map(pid => ledger?.peers?.[pid]?.name || pid).join(', ');
-  return `⚠️ 仅[${knownNames}]知晓，[${uninformedNames}]不知情`;
+  let warning = `⚠️ 仅[${knownNames}]知晓，[${uninformedNames}]不知情`;
+  if (beliefOverrides && typeof beliefOverrides === 'object') {
+    const misbeliefParts = [];
+    for (const pid of uninformed) {
+      const override = Object.prototype.hasOwnProperty.call(beliefOverrides, pid) ? beliefOverrides[pid] : null;
+      if (override && typeof override === 'object' && override.content) {
+        const peerName = ledger?.peers?.[pid]?.name || pid;
+        misbeliefParts.push(`其中[${peerName}]误信「${override.content}」`);
+      }
+    }
+    if (misbeliefParts.length > 0) {
+      warning += `；${misbeliefParts.join('；')}`;
+    }
+  }
+  return warning;
 }
 
 function selectMode1BriefingItems({ ledger, latestUserText, currentFloor, presentPeers, mutateHabitCooldown }) {
@@ -502,7 +544,7 @@ function selectMode1BriefingItems({ ledger, latestUserText, currentFloor, presen
     );
     const peerBoost = (th.involvedPeers || []).some(pid => presentSet.has(pid)) ? 1.5 : 0;
     const score = (isArmed ? 10 : 1) + lexical * 3 + peerBoost;
-    const epistemicWarning = buildEpistemicWarningForKnownBy(ledger, th.knownBy, presentPeers);
+    const epistemicWarning = buildEpistemicWarningForKnownBy(ledger, th.knownBy, presentPeers, th.beliefOverrides || null);
     const body = `[${isArmed ? '待推进线索' : '未完线程'}·${th.id}] ${th.title || ''}：${th.detail || ''}`;
     candidates.push({
       kind: 'thread',
@@ -659,7 +701,12 @@ export function compileDynamicInjection({
     headerLines.push(`- 当前场景：${sceneParts.join(' | ')}`);
   }
   for (const obs of postCheckpointObs) {
-    headerLines.push(`- [快照后新增|#${obs.sourceFloor}楼] ${obs.fact || ''}${obs.knownBy?.length ? ` [知情:${formatPeerList(safeLedger, obs.knownBy)}]` : ''}`);
+    const knownSeg = obs.knownBy?.length ? ` [知情:${formatPeerList(safeLedger, obs.knownBy)}]` : '';
+    const beliefSeg = formatBeliefOverridesSegment(safeLedger, obs.beliefOverrides);
+    const rumorSeg = formatConflictRumorsSegment(safeLedger, obs.conflictRumors);
+    const epistemicWarning = buildEpistemicWarningForKnownBy(safeLedger, obs.knownBy, presentPeers, obs.beliefOverrides || null);
+    const warningSeg = epistemicWarning ? ` (${epistemicWarning})` : '';
+    headerLines.push(`- [快照后新增|#${obs.sourceFloor}楼] ${obs.fact || ''}${knownSeg}${beliefSeg}${rumorSeg}${warningSeg}`);
   }
   if (mvuDeltas.length > 0) {
     const deltaStrings = mvuDeltas
