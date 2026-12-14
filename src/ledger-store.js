@@ -114,7 +114,13 @@ function resolveBeliefPeerKey(ledger, rawKey) {
   if (!trimmed || UNSAFE_KEYS.has(trimmed)) return null;
   if (trimmed === 'user') return 'user';
   const canonical = resolveCanonicalPeerId(ledger, trimmed);
-  if (canonical && !UNSAFE_KEYS.has(canonical) && ledger?.peers?.[canonical]) {
+  if (
+    canonical &&
+    !UNSAFE_KEYS.has(canonical) &&
+    ledger?.peers &&
+    Object.prototype.hasOwnProperty.call(ledger.peers, canonical) &&
+    ledger.peers[canonical]
+  ) {
     return canonical;
   }
   const peers = Object.values(ledger?.peers || {});

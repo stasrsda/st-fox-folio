@@ -364,6 +364,9 @@ function buildRouterTransport(cfg, systemPrompt, userPrompt, nativeDecisionsSpec
 }
 
 export function extractNativeDecisionsPayload(answers, status, rawText) {
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
+    return { ok: true, payload: { decisions: {} } };
+  }
   const mapped = {};
   let totalAnswers = 0;
   let refusedCount = 0;
@@ -816,6 +819,9 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
       const nativeInput = includeFloorText
         ? `Floor text:\n${String(floorText || '').slice(0, 32000)}\n\nPresent peers: ${JSON.stringify(presentPeers)}\n\nDraft:\n${JSON.stringify(draft).slice(0, 32000)}`
         : `Present peers: ${JSON.stringify(presentPeers)}\n\nDraft:\n${JSON.stringify(draft).slice(0, 32000)}`;
+      const nativeOkInstructions = includeFloorText
+        ? 'Is this memory write draft factual, grounded in the floor text, and free of hallucination or melodramatic purple prose?'
+        : 'Is this structured memory write draft internally consistent with presentPeers, properly framed, and free of hallucination or melodramatic purple prose?';
 
       const res = await runPrompt({
         systemPrompt,
@@ -825,7 +831,7 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
           questions: {
             ok: {
               type: 'noul',
-              instructions: 'Is this memory write draft factual, grounded in the floor text, and free of hallucination or melodramatic purple prose?',
+              instructions: nativeOkInstructions,
             },
             frame: {
               type: 'choice',

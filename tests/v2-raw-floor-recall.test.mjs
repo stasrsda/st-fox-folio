@@ -472,4 +472,254 @@ describe('Selective knownBy-Gated Raw-Floor Story Injection (@D1)', () => {
     assert.ok(!(injectedPrompts[DYNAMIC_PROMPT_KEY] || '').includes('<recalled_raw_excerpts>'), 'disabling rawFloorRecallEnabled must suppress raw excerpts');
     assert.strictEqual(injectedPrompts[STATIC_PROMPT_KEY], staticInjected, 'toggling rawFloorRecallEnabled must keep static prefix byte-identical');
   });
+
+  it('7. Out-of-window floor is NOT starved when >= 10 in-window observations share the query keyword', () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_starvation', boundChatId: 'chat_starvation' });
+    ledger.peers.p_su = {
+      id: 'p_su',
+      name: '苏清寒',
+      aliases: [],
+      tier: 'core',
+      status: 'active',
+      mergedInto: null,
+      factionIds: [],
+      sourceFloor: 1,
+      lastSeenFloor: 80,
+      mentionCount: 10,
+      interactionCount: 10,
+      summary: '冷面女剑客',
+      currentMindset: '警惕',
+      epistemicNotes: [],
+    };
+    ledger.worldState.sceneState = {
+      storyTime: '冬夜',
+      location: '北境驿站',
+      presentPeers: ['p_su'],
+      atmosphere: '风雪交加',
+      ongoingActivity: '查验线索',
+    };
+    // lastArchivedFloor = 80, recentWindow = 12 => cutoff = 68 (floors 69..80 are in-window)
+    ledger.lastArchivedFloor = 80;
+
+    const chat = Array.from({ length: 82 }, (_, idx) => ({
+      name: idx % 2 === 0 ? '苏清寒' : 'User',
+      is_user: idx % 2 === 1,
+      mes: `第${idx}楼常规过场对话。`,
+    }));
+    chat[2] = {
+      name: '苏清寒',
+      is_user: false,
+      mes: '残月渡口那夜，苏清寒将玄冰密令折成三叠交给你，低声嘱咐务必在立春前送达寒山阁。',
+    };
+
+    const observations = [
+      {
+        id: 'obs_old_f2',
+        sourceFloor: 2,
+        storyTime: '昔日雪夜',
+        frame: 'present',
+        category: 'pledge',
+        visibility: 'spoken',
+        knownBy: ['user', 'p_su'],
+        fact: '昔日渡口交付玄冰密令嘱咐送达寒山阁',
+        claims: [],
+        verifiedQuotes: [],
+        priority: 'high',
+        pinned: false,
+        archived: true,
+      },
+    ];
+
+    // Add 30 unrelated filler observations so BM25 IDF for 玄冰密令 & 寒山阁 remains high
+    for (let i = 0; i < 30; i++) {
+      observations.push({
+        id: `obs_filler_${i}`,
+        sourceFloor: 10 + i,
+        storyTime: '途中',
+        frame: 'present',
+        category: 'event',
+        visibility: 'spoken',
+        knownBy: ['user', 'p_su'],
+        fact: `沿途集市采买草料修补马车添置干粮茶盐账目编号${i}`,
+        claims: [],
+        verifiedQuotes: [],
+        priority: 'low',
+        pinned: false,
+        archived: true,
+      });
+    }
+
+    // Add 11 diverse in-window observations (floors 69..79) sharing the query keywords with higher recency
+    const inWindowScenes = [
+      '马厩清点鞍具时验看玄冰密令与寒山阁路引',
+      '城门校尉盘查商队出示玄冰密令及寒山阁印信',
+      '酒肆账房核算军饷抄录玄冰密令报备寒山阁',
+      '铁匠铺淬火锻刀谈及玄冰密令刻有寒山阁纹',
+      '渡口老艄公停船辨认玄冰密令所属寒山阁号',
+      '药铺大夫煎药时封存玄冰密令连同寒山阁札',
+      '书局雕版装订舆图标注玄冰密令赴寒山阁道',
+      '烽燧戍卒换防传信护送玄冰密令驰援寒山阁',
+      '茶寮说书散场密谈交接玄冰密令回执寒山阁',
+      '粮仓督办封存军米加印玄冰密令专呈寒山阁',
+      '城楼夜巡提灯复查核验玄冰密令启程寒山阁',
+    ];
+    for (let i = 0; i < inWindowScenes.length; i++) {
+      const f = 69 + i;
+      observations.push({
+        id: `obs_inwindow_f${f}`,
+        sourceFloor: f,
+        storyTime: '方才',
+        frame: 'present',
+        category: 'event',
+        visibility: 'spoken',
+        knownBy: ['user', 'p_su'],
+        fact: inWindowScenes[i],
+        claims: [],
+        verifiedQuotes: [],
+        priority: 'high',
+        pinned: false,
+        archived: false,
+      });
+    }
+
+    ledger.observations = observations;
+
+    const excerpts = selectRawFloorExcerpts({
+      ledger,
+      chat,
+      latestUserText: '玄冰密令与寒山阁的去向如何？',
+      presentPeers: ['p_su'],
+      recentWindow: 12,
+      maxFloors: 2,
+      maxChars: 18000,
+    });
+
+    assert.equal(excerpts.length, 1, 'out-of-window floor 2 must not be starved by >=10 in-window hits');
+    assert.equal(excerpts[0].floor, 2);
+    assert.ok(excerpts[0].text.includes('将玄冰密令折成三叠交给你'));
+  });
+
+  it('8. Multi-observation floor epistemic gate: excludes mixed floor containing ANY non-matching inner_only observation', () => {
+    const { ledger, chat } = buildRawRecallFixture();
+    // Floor 10 has BOTH a public spoken observation (matches query) AND an inner_only observation (unrelated keywords, does NOT match query)
+    chat[10] = {
+      name: '苏清寒',
+      is_user: false,
+      mes: '苏清寒笑着递过一盏青瓷莲花茶，心底却暗自算计着今夜子时如何调包你怀里的密信。',
+    };
+    ledger.observations.push(
+      {
+        id: 'obs_f10_pub',
+        sourceFloor: 10,
+        storyTime: '两日前傍晚',
+        frame: 'present',
+        category: 'event',
+        visibility: 'spoken',
+        knownBy: ['user', 'p_su'],
+        fact: '苏清寒在听雨轩亲手沏了一盏青瓷莲花茶递给主角',
+        claims: [],
+        verifiedQuotes: [],
+        priority: 'high',
+        pinned: false,
+        archived: true,
+      },
+      {
+        id: 'obs_f10_inner',
+        sourceFloor: 10,
+        storyTime: '两日前傍晚',
+        frame: 'present',
+        category: 'secret',
+        visibility: 'inner_only',
+        knownBy: ['p_su'],
+        fact: '苏清寒暗中计划趁夜调包对方怀中密信',
+        claims: [],
+        verifiedQuotes: [],
+        priority: 'high',
+        pinned: false,
+        archived: true,
+      },
+    );
+
+    const excerpts = selectRawFloorExcerpts({
+      ledger,
+      chat,
+      latestUserText: '那日在听雨轩喝过的青瓷莲花茶味道真是清雅。',
+      presentPeers: ['p_su'],
+      recentWindow: 12,
+    });
+
+    assert.equal(
+      excerpts.some(e => e.floor === 10),
+      false,
+      'mixed floor with ANY inner_only observation must be strictly excluded even when only the public observation matched the query',
+    );
+  });
+
+  it('9. Multi-observation floor epistemic gate: intersects knownBy and merges beliefOverrides across ALL observations on the same floor', () => {
+    const { ledger, chat } = buildRawRecallFixture();
+    // Floor 11 has obs_pub (knownBy: [' user ', 'p_su'], matches query) AND obs_sec (knownBy: ['user'], beliefOverrides for p_su, does NOT match query)
+    chat[11] = {
+      name: '旁白',
+      is_user: false,
+      mes: '细雨中你在廊檐下向苏清寒借了一把油纸伞；转身拐入暗巷后，你趁无人注意将银针暗号藏进了伞骨夹层。',
+    };
+    ledger.observations.push(
+      {
+        id: 'obs_f11_pub',
+        sourceFloor: 11,
+        storyTime: '昨夜申时',
+        frame: 'present',
+        category: 'event',
+        visibility: 'spoken',
+        knownBy: [' user ', 'p_su'],
+        fact: '主角在廊檐细雨中向苏清寒借走一把青竹油纸伞',
+        claims: [],
+        verifiedQuotes: [],
+        priority: 'high',
+        pinned: false,
+        archived: true,
+      },
+      {
+        id: 'obs_f11_sec',
+        sourceFloor: 11,
+        storyTime: '昨夜申时',
+        frame: 'present',
+        category: 'secret',
+        visibility: 'spoken',
+        knownBy: ['user'],
+        fact: '主角独自在暗巷把银针暗号藏进伞骨夹层',
+        claims: [],
+        verifiedQuotes: [],
+        beliefOverrides: {
+          p_su: {
+            content: '以为只是借伞',
+            sourceType: 'rumor_false',
+            floor: 11,
+          },
+        },
+        priority: 'high',
+        pinned: false,
+        archived: true,
+      },
+    );
+
+    const excerpts = selectRawFloorExcerpts({
+      ledger,
+      chat,
+      latestUserText: '廊檐细雨中借走的那把青竹油纸伞还放在门边。',
+      presentPeers: ['p_su'],
+      recentWindow: 12,
+    });
+
+    const f11 = excerpts.find(e => e.floor === 11);
+    assert.ok(f11, 'floor 11 should still be eligible because intersection includes user');
+    assert.ok(
+      f11.epistemicWarning.includes('⚠️ 仅[user]知晓，[苏清寒]不知情，禁止提前获知'),
+      `expected intersection warning for p_su, got: ${f11.epistemicWarning}`,
+    );
+    assert.ok(
+      f11.epistemicWarning.includes('其中[苏清寒]误信「以为只是借伞」'),
+      `expected merged beliefOverride warning for p_su, got: ${f11.epistemicWarning}`,
+    );
+  });
 });

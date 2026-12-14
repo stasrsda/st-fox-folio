@@ -509,7 +509,11 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   const currentFloor = toFiniteNumber(safeOpts.currentFloor, defaultFloorBase + 1);
 
   const presentPeerSet = new Set();
-  if (safeOpts.presentPeers && typeof safeOpts.presentPeers[Symbol.iterator] === 'function') {
+  if (
+    safeOpts.presentPeers &&
+    typeof safeOpts.presentPeers !== 'string' &&
+    typeof safeOpts.presentPeers[Symbol.iterator] === 'function'
+  ) {
     for (const rawPid of safeOpts.presentPeers) {
       const pid = resolveCanonicalPeer(ledger, rawPid);
       if (pid && pid !== 'user') presentPeerSet.add(pid);

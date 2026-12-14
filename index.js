@@ -2054,10 +2054,16 @@ export function createArcLedgerController({
       }
       return res;
     } catch (err) {
-      recordVisibleError({
-        slot: 'reflector',
-        message: err?.message || String(err),
-      });
+      if (
+        err?.name !== 'AbortError' &&
+        err?.message !== 'ABORTED_BY_USER' &&
+        err?.message !== 'RACE_GUARD_ABORTED'
+      ) {
+        recordVisibleError({
+          slot: 'reflector',
+          message: err?.message || String(err),
+        });
+      }
       throw err;
     } finally {
       inFlightWriteControllers.delete(ctrl);
@@ -2095,10 +2101,16 @@ export function createArcLedgerController({
       }
       return res;
     } catch (err) {
-      recordVisibleError({
-        slot: 'epoch_compactor',
-        message: err?.message || String(err),
-      });
+      if (
+        err?.name !== 'AbortError' &&
+        err?.message !== 'ABORTED_BY_USER' &&
+        err?.message !== 'RACE_GUARD_ABORTED'
+      ) {
+        recordVisibleError({
+          slot: 'epoch_compactor',
+          message: err?.message || String(err),
+        });
+      }
       throw err;
     } finally {
       inFlightWriteControllers.delete(ctrl);

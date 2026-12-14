@@ -693,8 +693,30 @@ function cleanRawFloorStoryText(msg, { floor, chatLength, cleanerOptions = {}, n
   return text.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function buildRawFloorEpistemicWarning(ledger, knownByUnion, presentPeers, beliefOverrides) {
-  const baseWarning = buildEpistemicWarningForKnownBy(ledger, knownByUnion, presentPeers, beliefOverrides);
+function resolveCanonicalPeerId(ledger, rawPeerId) {
+  if (typeof rawPeerId !== 'string') return '';
+  const trimmed = rawPeerId.trim();
+  if (!trimmed) return '';
+  if (trimmed === 'user') return 'user';
+  const peers = ledger?.peers && typeof ledger.peers === 'object' ? ledger.peers : null;
+  if (!peers) return trimmed;
+  let cur = trimmed;
+  const visited = new Set();
+  while (
+    Object.prototype.hasOwnProperty.call(peers, cur) &&
+    peers[cur]?.status === 'merged' &&
+    typeof peers[cur].mergedInto === 'string' &&
+    peers[cur].mergedInto.trim()
+  ) {
+    if (visited.has(cur)) break;
+    visited.add(cur);
+    cur = peers[cur].mergedInto.trim();
+  }
+  return cur;
+}
+
+function buildRawFloorEpistemicWarning(ledger, knownBy, presentPeers, beliefOverrides) {
+  const baseWarning = buildEpistemicWarningForKnownBy(ledger, knownBy, presentPeers, beliefOverrides);
   if (!baseWarning) return '';
   if (baseWarning.includes('不知情；')) {
     return baseWarning.replace('不知情；', '不知情，禁止提前获知；');
@@ -745,11 +767,14 @@ export function selectRawFloorExcerpts({
   const cutoff = Math.max(-1, lastArchivedFloor - safeRecentWindow);
   if (cutoff < 0) return [];
 
-  const safePresentPeers = Array.isArray(presentPeers) ? presentPeers.filter(Boolean) : [];
+  const safePresentPeers = Array.isArray(presentPeers)
+    ? [...new Set(presentPeers.map(pid => resolveCanonicalPeerId(safeLedger, pid)).filter(Boolean))]
+    : [];
   const hits = hybridLocalRetrieveObservations(latestUserText, safeLedger, {
-    topK: Math.max(8, safeMaxFloors * 4),
+    topK: Math.max(32, safeMaxFloors * 16),
     presentPeers: safePresentPeers,
     includeArchived: true,
+    recentSpineCount: 0,
   });
   if (!Array.isArray(hits) || hits.length === 0) return [];
 
@@ -770,39 +795,77 @@ export function selectRawFloorExcerpts({
     group.observations.push(obs);
   }
 
+  if (floorGroups.size === 0) return [];
+
+  // Index ALL ledger observations for candidate floors (not just the subset in `hits`)
+  // so mixed public+inner_only or public+secret floors are gated by the entire floor.
+  const allObservationsByFloor = new Map();
+  if (Array.isArray(safeLedger.observations)) {
+    for (const obs of safeLedger.observations) {
+      if (!obs || typeof obs !== 'object') continue;
+      const floor = obs.sourceFloor;
+      if (!floorGroups.has(floor)) continue;
+      let list = allObservationsByFloor.get(floor);
+      if (!list) {
+        list = [];
+        allObservationsByFloor.set(floor, list);
+      }
+      list.push(obs);
+    }
+  }
+
   const activeTurnPeers = new Set([...safePresentPeers, 'user']);
   const eligible = [];
 
   for (const group of floorGroups.values()) {
-    const nonInnerObs = group.observations.filter(obs => obs.visibility !== 'inner_only');
-    if (nonInnerObs.length === 0) continue;
+    const matchedNonInner = group.observations.filter(obs => obs.visibility !== 'inner_only');
+    if (matchedNonInner.length === 0) continue;
     if (group.bestNonInnerScore < safeMinScore) continue;
 
-    const knownBySet = new Set();
-    const knownByUnion = [];
+    const floorObs = allObservationsByFloor.get(group.floor) || group.observations;
+    // If ANY observation on this floor is inner_only, strictly exclude the entire floor.
+    if (floorObs.some(obs => obs.visibility === 'inner_only')) continue;
+
+    let knownByIntersection = null;
     let mergedBeliefOverrides = null;
 
-    for (const obs of nonInnerObs) {
+    for (const obs of floorObs) {
+      const obsKnown = [];
+      const obsKnownSet = new Set();
       if (Array.isArray(obs.knownBy)) {
         for (const pid of obs.knownBy) {
-          if (typeof pid !== 'string' || !pid.trim() || knownBySet.has(pid)) continue;
-          knownBySet.add(pid);
-          knownByUnion.push(pid);
+          if (typeof pid !== 'string') continue;
+          const cleanPid = resolveCanonicalPeerId(safeLedger, pid.trim());
+          if (!cleanPid || obsKnownSet.has(cleanPid)) continue;
+          obsKnownSet.add(cleanPid);
+          obsKnown.push(cleanPid);
         }
       }
+      if (knownByIntersection === null) {
+        knownByIntersection = obsKnown;
+      } else {
+        knownByIntersection = knownByIntersection.filter(pid => obsKnownSet.has(pid));
+      }
+
       if (obs.beliefOverrides && typeof obs.beliefOverrides === 'object') {
-        for (const [pid, entry] of Object.entries(obs.beliefOverrides)) {
-          if (pid === '__proto__' || pid === 'constructor' || pid === 'prototype') continue;
+        for (const [rawPid, entry] of Object.entries(obs.beliefOverrides)) {
+          if (rawPid === '__proto__' || rawPid === 'constructor' || rawPid === 'prototype') continue;
           if (entry && typeof entry === 'object' && entry.content) {
+            const cleanPid = resolveCanonicalPeerId(safeLedger, rawPid);
+            if (!cleanPid || cleanPid === '__proto__' || cleanPid === 'constructor' || cleanPid === 'prototype') {
+              continue;
+            }
             if (!mergedBeliefOverrides) mergedBeliefOverrides = Object.create(null);
-            mergedBeliefOverrides[pid] = entry;
+            mergedBeliefOverrides[cleanPid] = entry;
           }
         }
       }
     }
 
+    if (!Array.isArray(knownByIntersection) || knownByIntersection.length === 0) continue;
+
     let hasOverlap = false;
-    for (const pid of knownByUnion) {
+    for (const pid of knownByIntersection) {
       if (activeTurnPeers.has(pid)) {
         hasOverlap = true;
         break;
@@ -812,7 +875,7 @@ export function selectRawFloorExcerpts({
 
     const epistemicWarning = buildRawFloorEpistemicWarning(
       safeLedger,
-      knownByUnion,
+      knownByIntersection,
       safePresentPeers,
       mergedBeliefOverrides,
     );
@@ -820,7 +883,7 @@ export function selectRawFloorExcerpts({
     eligible.push({
       floor: group.floor,
       bestScore: group.bestNonInnerScore,
-      matchedObsIds: nonInnerObs.map(o => o.id).filter(Boolean),
+      matchedObsIds: matchedNonInner.map(o => o.id).filter(Boolean),
       epistemicWarning,
     });
   }
@@ -861,6 +924,7 @@ export function selectRawFloorExcerpts({
     let text = item.text;
     if (text.length > remainingChars) {
       if (remainingChars <= RAW_FLOOR_TRUNCATION_SUFFIX.length) {
+        if (result.length > 0) break;
         text = text.slice(0, remainingChars);
       } else {
         text = `${text.slice(0, remainingChars - RAW_FLOOR_TRUNCATION_SUFFIX.length).trimEnd()}${RAW_FLOOR_TRUNCATION_SUFFIX}`;

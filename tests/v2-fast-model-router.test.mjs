@@ -14,6 +14,7 @@ import {
   DEFAULT_DECISION_AUDIT_PROMPT,
   DEFAULT_DECISION_RERANK_PROMPT,
   createDecisionRouter,
+  extractNativeDecisionsPayload,
 } from '../src/decision-router.js';
 import { createArcLedgerController } from '../index.js';
 
@@ -261,6 +262,45 @@ describe('Task 5: String-Literal-Aware JSON Sanitizer & Fast-Model Decision Rout
       false,
       'native Decisions API auditWriteDraft must also omit raw floorText by default',
     );
+    assert.equal(
+      nativeCaptured[0].body.questions.ok.instructions,
+      'Is this structured memory write draft internally consistent with presentPeers, properly framed, and free of hallucination or melodramatic purple prose?',
+      'native Decisions audit ok question must NOT claim floor text grounding when sendFloorTextInAudit is false',
+    );
+
+    // 3d. Native Decisions API with sendFloorTextInAudit: true uses floor-text-grounded wording
+    const nativeWithFloorCaptured = [];
+    const nativeWithFloorRouter = createDecisionRouter(
+      {
+        enabled: true,
+        apiKey: 'gk-test',
+        model: 'gemini-decision-1',
+        sendFloorTextInAudit: true,
+      },
+      {
+        fetchImpl: async (url, init) => {
+          nativeWithFloorCaptured.push({ url, body: JSON.parse(init.body) });
+          return makeJsonResponse({
+            answers: { ok: { noul: 0.9 }, frame: { choice: 'present' } },
+          });
+        },
+      },
+    );
+    await nativeWithFloorRouter.auditWriteDraft({
+      floorText: sensitiveFloorText,
+      draft: { observations: [{ id: 'o9', fact: '结构化草稿' }] },
+      presentPeers: ['user'],
+    });
+    assert.equal(
+      nativeWithFloorCaptured[0].body.questions.ok.instructions,
+      'Is this memory write draft factual, grounded in the floor text, and free of hallucination or melodramatic purple prose?',
+      'native Decisions audit ok question must reference floor text when sendFloorTextInAudit is true',
+    );
+
+    // 3e. extractNativeDecisionsPayload safely handles null / non-object / array inputs without throwing
+    assert.deepEqual(extractNativeDecisionsPayload(null), { ok: true, payload: { decisions: {} } });
+    assert.deepEqual(extractNativeDecisionsPayload(undefined), { ok: true, payload: { decisions: {} } });
+    assert.deepEqual(extractNativeDecisionsPayload([]), { ok: true, payload: { decisions: {} } });
   });
 
   it('4. Native Decisions API degrades single-question refusal ({ refused: true } / { type: "refusal" }) gracefully without failing the turn, while all-refused falls back', async () => {
