@@ -58,6 +58,9 @@ import {
 } from './src/worldbook-sync.js';
 import {
   DEFAULT_DECISION_ROUTER_CONFIG,
+  DEFAULT_DECISION_ROUTING_PROMPT,
+  DEFAULT_DECISION_AUDIT_PROMPT,
+  DEFAULT_DECISION_RERANK_PROMPT,
   createDecisionRouter,
 } from './src/decision-router.js';
 import {
@@ -160,6 +163,9 @@ function createDefaultSettingsV2() {
       schemaBootstrap: '',
       tableSeed: '',
       relationInfer: '',
+      decisionRouting: '',
+      decisionAudit: '',
+      decisionRerank: '',
     },
   };
 }
@@ -496,10 +502,20 @@ export function createArcLedgerController({
 
   function buildEnhancementSlots() {
     const settings = getSettings();
-    const decisionRouter = createDecisionRouter(settings.decisionRouterConfig || {}, {
-      fetchImpl,
-      onError: diag => recordVisibleError(diag),
-    });
+    const decisionRouter = createDecisionRouter(
+      {
+        ...(settings.decisionRouterConfig || {}),
+        customPrompts: {
+          routing: settings.customPrompts?.decisionRouting || '',
+          audit: settings.customPrompts?.decisionAudit || '',
+          rerank: settings.customPrompts?.decisionRerank || '',
+        },
+      },
+      {
+        fetchImpl,
+        onError: diag => recordVisibleError(diag),
+      },
+    );
     const embeddingRecall = createEmbeddingRecall(settings.embeddingRecallConfig || {}, {
       fetchImpl,
       onError: diag => recordVisibleError(diag),
@@ -2404,6 +2420,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       schemaBootstrap: DEFAULT_SCHEMA_BOOTSTRAP_PROMPT,
       tableSeed: DEFAULT_TABLE_SEED_PROMPT,
       relationInfer: DEFAULT_RELATION_INFER_PROMPT,
+      decisionRouting: DEFAULT_DECISION_ROUTING_PROMPT,
+      decisionAudit: DEFAULT_DECISION_AUDIT_PROMPT,
+      decisionRerank: DEFAULT_DECISION_RERANK_PROMPT,
     };
     const PROMPT_ITEMS = [
       { key: 'observer', label: '1. 写档观察员（Observer：日常填表提取事实、人物、关系、伏笔与自定义表）' },
@@ -2413,6 +2432,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       { key: 'schemaBootstrap', label: '5. AI 读卡建表向导（Schema Bootstrap：建表结构与初始行生成）' },
       { key: 'tableSeed', label: '6. 自定义表初始行补齐（Table Seed：一键补齐单张表初始数据）' },
       { key: 'relationInfer', label: '7. 人物关系连线推演（Relation Infer：一键 AI 补全关系连线）' },
+      { key: 'decisionRouting', id: 'arc-prompt-dr-routing', label: '8. 决策路由提示词（Decision Router：是否深度查档、场景切换与候选初排）' },
+      { key: 'decisionAudit', id: 'arc-prompt-dr-audit', label: '9. 写档审核提示词（Decision Audit：写档草稿认知一致性与叙事框架审核）' },
+      { key: 'decisionRerank', id: 'arc-prompt-dr-rerank', label: '10. 候选重排提示词（Decision Rerank：归档候选记忆相关性重排）' },
     ];
     let mainApiStatusMsg = '';
     let obsStatusMsg = '';
@@ -2874,6 +2896,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                       <option value="openai" ${settings.decisionRouterConfig.provider === 'openai' ? 'selected' : ''}>协议：OpenAI</option>
                     </select>
                   </div>
+                  <div class="arc-toolbar" style="margin-top:4px;">
+                    <label><input type="checkbox" id="arc-dr-send-floor-text" ${settings.decisionRouterConfig.sendFloorTextInAudit ? 'checked' : ''}/> 审核时附带原始楼层正文（默认关，仅审结构化草稿防误触）</label>
+                  </div>
                   <div class="arc-grid-2">
                     <input class="arc-input" id="arc-dr-url" placeholder="Base URL" value="${escapeHtml(settings.decisionRouterConfig.baseUrl || '')}"/>
                     <input class="arc-input" id="arc-dr-model" list="arc-dr-model-datalist" placeholder="Model" value="${escapeHtml(settings.decisionRouterConfig.model || '')}"/>
@@ -2940,8 +2965,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           <div class="arc-card">
             <details id="arc-prompt-details" ${promptPanelOpen ? 'open' : ''}>
               <summary class="arc-card-title arc-collapsible-summary">
-                <span><span class="arc-summary-chevron">▸</span>📝 提示词自定义中心（全部 7 个 AI 系统提示词）</span>
-                <span class="arc-muted" style="font-weight:400;">${Object.values(settings.customPrompts || {}).filter(v => String(v || '').trim()).length} / 7 已自定义</span>
+                <span><span class="arc-summary-chevron">▸</span>📝 提示词自定义中心（全部 ${PROMPT_ITEMS.length} 个 AI 系统提示词）</span>
+                <span class="arc-muted" style="font-weight:400;">${Object.values(settings.customPrompts || {}).filter(v => String(v || '').trim()).length} / ${PROMPT_ITEMS.length} 已自定义</span>
               </summary>
               <div class="arc-muted" style="margin:8px 0;">留空或与默认一致时自动使用内置提示词；修改后点下方「💾 保存全部提示词」即时生效，建议保留 JSON 输出结构说明以免解析失败。</div>
               ${PROMPT_ITEMS.map(item => {
@@ -2953,7 +2978,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                       <strong style="font-size:12.5px;">${escapeHtml(item.label)} ${customVal ? '<span class="arc-tag warn">已自定义</span>' : '<span class="arc-tag muted">默认</span>'}</strong>
                       <button class="arc-btn arc-prompt-reset" data-pkey="${escapeHtml(item.key)}" style="padding:2px 8px;font-size:11px;">↩️ 恢复默认</button>
                     </div>
-                    <textarea class="arc-input arc-prompt-ta" data-pkey="${escapeHtml(item.key)}" rows="5" style="width:100%;font-family:monospace;font-size:12px;line-height:1.45;resize:vertical;">${escapeHtml(shownVal)}</textarea>
+                    <textarea class="arc-input arc-prompt-ta" ${item.id ? `id="${escapeHtml(item.id)}" ` : ''}data-pkey="${escapeHtml(item.key)}" placeholder="${escapeHtml(DEFAULT_PROMPT_MAP[item.key] || '')}" rows="5" style="width:100%;font-family:monospace;font-size:12px;line-height:1.45;resize:vertical;">${escapeHtml(shownVal)}</textarea>
                   </div>
                 `;
               }).join('')}
@@ -3840,6 +3865,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           decisionRouterConfig: {
             enabled: Boolean(backdrop.querySelector('#arc-dr-enabled')?.checked),
             strictHaltOnError: Boolean(backdrop.querySelector('#arc-dr-strict')?.checked),
+            sendFloorTextInAudit: Boolean(backdrop.querySelector('#arc-dr-send-floor-text')?.checked),
             provider: backdrop.querySelector('#arc-dr-provider')?.value || 'auto',
             baseUrl: backdrop.querySelector('#arc-dr-url')?.value?.trim() || '',
             model: backdrop.querySelector('#arc-dr-model')?.value?.trim() || '',
@@ -3890,9 +3916,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             schemaBootstrap: '',
             tableSeed: '',
             relationInfer: '',
+            decisionRouting: '',
+            decisionAudit: '',
+            decisionRerank: '',
           },
         });
-        promptStatusMsg = '✅ 全部 7 个提示词已恢复为内置默认';
+        promptStatusMsg = `✅ 全部 ${PROMPT_ITEMS.length} 个提示词已恢复为内置默认`;
         render();
       });
       backdrop.querySelectorAll('.arc-prompt-reset').forEach(btn => {

@@ -14,7 +14,28 @@
  *   in strict mode, and backfill-only exponential 429 backoff (`isBackfill: true`).
  */
 
-import { detectSafetyRefusal, parseRobustJson } from './llm-agents.js';
+import { detectSafetyRefusal, parseRobustJson, FOXFOLIO_ENVELOPE_RULE } from './llm-agents.js';
+
+export const DEFAULT_DECISION_ROUTING_PROMPT = [
+  'You are a fast RP memory decision router. Output ONLY valid JSON.',
+  'Evaluate concurrently in a single JSON object:',
+  '- "trigger_deep_recall": boolean',
+  '- "scene_changed": boolean',
+  '- "cand_<id>": relevance score in [0, 1] for each candidate ID provided.',
+  FOXFOLIO_ENVELOPE_RULE,
+].join('\n');
+
+export const DEFAULT_DECISION_AUDIT_PROMPT = [
+  'You audit a structured RP memory write draft against presentPeers (and optional floorText when supplied).',
+  'Output ONLY valid JSON: { "ok": boolean, "frame"?: "present"|"flashback"|"dream"|"hypothetical"|"ooc", "knownByOverrides"?: { [obsId]: string[] }, "rejectReason"?: string }.',
+  FOXFOLIO_ENVELOPE_RULE,
+].join('\n');
+
+export const DEFAULT_DECISION_RERANK_PROMPT = [
+  'You rerank archived memory candidates against queryText.',
+  'Output ONLY valid JSON containing "cand_<id>": number in [0, 1] for each candidate.',
+  FOXFOLIO_ENVELOPE_RULE,
+].join('\n');
 
 export const DEFAULT_DECISION_ROUTER_CONFIG = Object.freeze({
   enabled: false,
@@ -23,6 +44,8 @@ export const DEFAULT_DECISION_ROUTER_CONFIG = Object.freeze({
   model: 'gemini-decision-1',
   strictHaltOnError: false,
   timeoutMs: 600000,
+  useJsonResponseFormat: false,
+  sendFloorTextInAudit: false,
 });
 
 const DEFAULT_BACKOFF_BASE_MS = 400;
@@ -284,19 +307,22 @@ function buildRouterTransport(cfg, systemPrompt, userPrompt, nativeDecisionsSpec
       : `${cleanBase}/chat/completions`;
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const body = {
+      model,
+      temperature: 0,
+      max_tokens: 1200,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+    };
+    if (cfg.useJsonResponseFormat === true) {
+      body.response_format = { type: 'json_object' };
+    }
     return {
       endpoint,
       headers,
-      body: {
-        model,
-        temperature: 0,
-        max_tokens: 600,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      },
+      body,
     };
   }
 
@@ -335,6 +361,43 @@ function buildRouterTransport(cfg, systemPrompt, userPrompt, nativeDecisionsSpec
       },
     },
   };
+}
+
+export function extractNativeDecisionsPayload(answers, status, rawText) {
+  const mapped = {};
+  let totalAnswers = 0;
+  let refusedCount = 0;
+
+  for (const [qid, ans] of Object.entries(answers)) {
+    if (!ans || typeof ans !== 'object') continue;
+    totalAnswers += 1;
+    if (ans.refused === true || ans.type === 'refusal') {
+      refusedCount += 1;
+      if (qid.startsWith('cand_')) {
+        mapped[qid] = 0;
+      }
+      continue;
+    }
+    if (typeof ans.noul === 'number') mapped[qid] = ans.noul >= 0.5;
+    else if (typeof ans.score === 'number') mapped[qid] = ans.score;
+    else if (typeof ans.choice === 'string') mapped[qid] = ans.choice;
+    else if (ans.value !== undefined) mapped[qid] = ans.value;
+  }
+
+  if (totalAnswers > 0 && refusedCount === totalAnswers) {
+    return {
+      ok: false,
+      diagnostic: buildSlotDiagnostic({
+        slot: 'decision_router',
+        status,
+        category: 'safety_refusal',
+        message: 'All native decision answers were refused by safety policy',
+        rawSnippet: rawText,
+      }),
+    };
+  }
+
+  return { ok: true, payload: { decisions: mapped } };
 }
 
 function extractRouterJsonPayload(data, status, rawText) {
@@ -393,15 +456,7 @@ function extractRouterJsonPayload(data, status, rawText) {
   }
 
   if (data.answers && typeof data.answers === 'object' && !Array.isArray(data.answers)) {
-    const mapped = {};
-    for (const [qid, ans] of Object.entries(data.answers)) {
-      if (!ans || typeof ans !== 'object') continue;
-      if (typeof ans.noul === 'number') mapped[qid] = ans.noul >= 0.5;
-      else if (typeof ans.score === 'number') mapped[qid] = ans.score;
-      else if (typeof ans.choice === 'string') mapped[qid] = ans.choice;
-      else if (ans.value !== undefined) mapped[qid] = ans.value;
-    }
-    return { ok: true, payload: { decisions: mapped } };
+    return extractNativeDecisionsPayload(data.answers, status, rawText);
   }
 
   let extractedText = null;
@@ -662,13 +717,7 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
         return makeFallback();
       }
 
-      const systemPrompt = [
-        'You are a fast RP memory decision router. Output ONLY valid JSON.',
-        'Evaluate concurrently in a single JSON object:',
-        '- "trigger_deep_recall": boolean',
-        '- "scene_changed": boolean',
-        '- "cand_<id>": relevance score in [0, 1] for each candidate ID provided.',
-      ].join('\n');
+      const systemPrompt = cfg.customPrompts?.routing?.trim() || DEFAULT_DECISION_ROUTING_PROMPT;
 
       const userPrompt = JSON.stringify({
         contextText,
@@ -759,18 +808,20 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
         return makeFallback();
       }
 
-      const systemPrompt = [
-        'You audit an RP memory write draft against the original floor text and presentPeers.',
-        'Output ONLY valid JSON: { "ok": boolean, "frame"?: "present"|"flashback"|"dream"|"hypothetical"|"ooc", "knownByOverrides"?: { [obsId]: string[] }, "rejectReason"?: string }.',
-      ].join('\n');
-
-      const userPrompt = JSON.stringify({ floorText, presentPeers, draft });
+      const systemPrompt = cfg.customPrompts?.audit?.trim() || DEFAULT_DECISION_AUDIT_PROMPT;
+      const includeFloorText = cfg.sendFloorTextInAudit === true;
+      const userPrompt = includeFloorText
+        ? JSON.stringify({ floorText, presentPeers, draft })
+        : JSON.stringify({ presentPeers, draft });
+      const nativeInput = includeFloorText
+        ? `Floor text:\n${String(floorText || '').slice(0, 32000)}\n\nPresent peers: ${JSON.stringify(presentPeers)}\n\nDraft:\n${JSON.stringify(draft).slice(0, 32000)}`
+        : `Present peers: ${JSON.stringify(presentPeers)}\n\nDraft:\n${JSON.stringify(draft).slice(0, 32000)}`;
 
       const res = await runPrompt({
         systemPrompt,
         userPrompt,
         nativeDecisionsSpec: {
-          input: `Floor text:\n${String(floorText || '').slice(0, 32000)}\n\nPresent peers: ${JSON.stringify(presentPeers)}\n\nDraft:\n${JSON.stringify(draft).slice(0, 32000)}`,
+          input: nativeInput,
           questions: {
             ok: {
               type: 'noul',
@@ -857,10 +908,7 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
         ...(extra?.aborted ? { aborted: true } : {}),
       });
 
-      const systemPrompt = [
-        'You rerank archived memory candidates against queryText.',
-        'Output ONLY valid JSON containing "cand_<id>": number in [0, 1] for each candidate.',
-      ].join('\n');
+      const systemPrompt = cfg.customPrompts?.rerank?.trim() || DEFAULT_DECISION_RERANK_PROMPT;
       const userPrompt = JSON.stringify({ queryText, candidates });
 
       const rerankQuestions = {};
