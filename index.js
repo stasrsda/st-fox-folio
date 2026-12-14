@@ -1008,6 +1008,98 @@ export function createArcLedgerController({
     });
   }
 
+  async function runPostObserverMaintenance({
+    ledger,
+    processedCount,
+    settings,
+    decisionRouter,
+    expectedSessionToken,
+    signal,
+    reflectorIntervalOverride = null,
+  }) {
+    if (
+      !processedCount ||
+      signal?.aborted ||
+      ledger !== activeLedger ||
+      ledger.sessionToken !== expectedSessionToken
+    ) {
+      return;
+    }
+
+    const rawReflInterval = reflectorIntervalOverride !== null
+      ? Number(reflectorIntervalOverride)
+      : Number(settings.reflectorInterval);
+    const interval = Number.isFinite(rawReflInterval) ? rawReflInterval : 0;
+    const lastRefl = Number.isInteger(ledger.lastReflectorFloor) ? ledger.lastReflectorFloor : -1;
+    const reflectApiCfg = getEffectiveApiConfig('reflect');
+    const reflectorEnabled = settings.reflectorEnabled !== false;
+    const epochCompactionEnabled = settings.epochCompactionEnabled !== false;
+    let reflectorAttempted = false;
+    let reflectorRan = false;
+
+    if (
+      reflectorEnabled &&
+      interval > 0 &&
+      isApiConfigured(reflectApiCfg) &&
+      ledger.lastArchivedFloor - lastRefl >= interval
+    ) {
+      reflectorAttempted = true;
+      const reflRes = await runDialecticReflector({
+        ledger,
+        currentFloor: ledger.lastArchivedFloor,
+        apiConfig: reflectApiCfg,
+        epochApiConfig: getEffectiveApiConfig('epoch'),
+        enableEpochCompaction: epochCompactionEnabled,
+        decisionRouter,
+        staticBudgetTokens: getStaticCompileOptions(ledger).budgetTokens,
+        expectedSessionToken,
+        onlyTouchedPeers: true,
+        customSystemPrompt: settings.customPrompts?.reflector || '',
+        customEpochPrompt: settings.customPrompts?.epochCompactor || '',
+        signal,
+      });
+      reflectorRan = Boolean(reflRes?.ran);
+      if (reflRes?.ran && !signal?.aborted && ledger === activeLedger && ledger.sessionToken === expectedSessionToken) {
+        ledger.lastReflectorFloor = ledger.lastArchivedFloor;
+        ledger.staticPrefixSnapshot = null; // refresh frozen static prefix on next turn
+      }
+    }
+
+    if (
+      !reflectorRan &&
+      !signal?.aborted &&
+      ledger === activeLedger &&
+      ledger.sessionToken === expectedSessionToken
+    ) {
+      const epochApiCfg = (!reflectorAttempted && epochCompactionEnabled)
+        ? getEffectiveApiConfig('epoch')
+        : null;
+      if (epochApiCfg && isApiConfigured(epochApiCfg)) {
+        try {
+          // runStandaloneEpochCompaction runs applyPeerLifecycleTransitions internally
+          await runStandaloneEpochCompaction({
+            ledger,
+            currentFloor: ledger.lastArchivedFloor,
+            apiConfig: epochApiCfg,
+            staticBudgetTokens: getStaticCompileOptions(ledger).budgetTokens,
+            expectedSessionToken,
+            customEpochPrompt: settings.customPrompts?.epochCompactor || '',
+            signal,
+          });
+        } catch (epochErr) {
+          if (epochErr?.name !== 'AbortError' && epochErr?.message !== 'ABORTED_BY_USER') {
+            recordVisibleError({
+              slot: 'epoch_compactor',
+              message: epochErr?.message || String(epochErr),
+            });
+          }
+        }
+      } else {
+        applyPeerLifecycleTransitions(ledger, ledger.lastArchivedFloor);
+      }
+    }
+  }
+
   function scheduleAsyncObserver({ ledger, chatSnapshot, floors, expectedSessionToken, expectedChatId }) {
     if (!ledger || !Array.isArray(floors) || floors.length === 0) return null;
     const writeApiCfg = getEffectiveApiConfig('write');
@@ -1059,75 +1151,14 @@ export function createArcLedgerController({
           return res;
         }
 
-        const rawReflInterval = Number(settings.reflectorInterval);
-        const interval = Number.isFinite(rawReflInterval) ? rawReflInterval : 0;
-        const lastRefl = Number.isInteger(ledger.lastReflectorFloor) ? ledger.lastReflectorFloor : -1;
-        const reflectApiCfg = getEffectiveApiConfig('reflect');
-        const reflectorEnabled = settings.reflectorEnabled !== false;
-        const epochCompactionEnabled = settings.epochCompactionEnabled !== false;
-        let reflectorAttempted = false;
-        let reflectorRan = false;
-        if (
-          reflectorEnabled &&
-          interval > 0 &&
-          isApiConfigured(reflectApiCfg) &&
-          res.processedFloors.length > 0 &&
-          ledger.lastArchivedFloor - lastRefl >= interval
-        ) {
-          reflectorAttempted = true;
-          const reflRes = await runDialecticReflector({
-            ledger,
-            currentFloor: ledger.lastArchivedFloor,
-            apiConfig: reflectApiCfg,
-            epochApiConfig: getEffectiveApiConfig('epoch'),
-            enableEpochCompaction: epochCompactionEnabled,
-            decisionRouter,
-            staticBudgetTokens: getStaticCompileOptions(ledger).budgetTokens,
-            expectedSessionToken,
-            onlyTouchedPeers: true,
-            customSystemPrompt: settings.customPrompts?.reflector || '',
-            customEpochPrompt: settings.customPrompts?.epochCompactor || '',
-            signal: ctrl.signal,
-          });
-          reflectorRan = Boolean(reflRes?.ran);
-          if (reflRes?.ran && !ctrl.signal.aborted && ledger === activeLedger && ledger.sessionToken === expectedSessionToken) {
-            ledger.lastReflectorFloor = ledger.lastArchivedFloor;
-            ledger.staticPrefixSnapshot = null; // refresh frozen static prefix on next turn
-          }
-        }
-
-        if (
-          !reflectorRan &&
-          res.processedFloors.length > 0 &&
-          !ctrl.signal.aborted &&
-          ledger === activeLedger &&
-          ledger.sessionToken === expectedSessionToken
-        ) {
-          applyPeerLifecycleTransitions(ledger, ledger.lastArchivedFloor);
-          if (!reflectorAttempted && epochCompactionEnabled) {
-            const epochApiCfg = getEffectiveApiConfig('epoch');
-            if (isApiConfigured(epochApiCfg)) {
-              try {
-                await runStandaloneEpochCompaction({
-                  ledger,
-                  currentFloor: ledger.lastArchivedFloor,
-                  apiConfig: epochApiCfg,
-                  staticBudgetTokens: getStaticCompileOptions(ledger).budgetTokens,
-                  expectedSessionToken,
-                  customEpochPrompt: settings.customPrompts?.epochCompactor || '',
-                  signal: ctrl.signal,
-                });
-              } catch (epochErr) {
-                if (epochErr?.name !== 'AbortError' && epochErr?.message !== 'ABORTED_BY_USER') {
-                  recordVisibleError({
-                    slot: 'epoch_compactor',
-                    message: epochErr?.message || String(epochErr),
-                  });
-                }
-              }
-            }
-          }
-        }
+        await runPostObserverMaintenance({
+          ledger,
+          processedCount: res.processedFloors.length,
+          settings,
+          decisionRouter,
+          expectedSessionToken,
+          signal: ctrl.signal,
+        });
 
         if (
           res.processedFloors.length > 0 &&
@@ -1638,73 +1669,15 @@ export function createArcLedgerController({
         backfillProgress.processed += slice.length;
         runtimeStatus.backfillProgress = { ...backfillProgress };
 
-        const lastRefl = Number.isInteger(ledgerRef.lastReflectorFloor) ? ledgerRef.lastReflectorFloor : -1;
-        const reflectApiCfg = getEffectiveApiConfig('reflect');
-        const reflectorEnabled = settings.reflectorEnabled !== false;
-        const epochCompactionEnabled = settings.epochCompactionEnabled !== false;
-        let reflectorAttempted = false;
-        let reflectorRan = false;
-        if (
-          reflectorEnabled &&
-          reflectorInterval > 0 &&
-          isApiConfigured(reflectApiCfg) &&
-          res.processedFloors.length > 0 &&
-          ledgerRef.lastArchivedFloor - lastRefl >= reflectorInterval
-        ) {
-          reflectorAttempted = true;
-          const reflRes = await runDialecticReflector({
-            ledger: ledgerRef,
-            currentFloor: ledgerRef.lastArchivedFloor,
-            apiConfig: reflectApiCfg,
-            epochApiConfig: getEffectiveApiConfig('epoch'),
-            enableEpochCompaction: epochCompactionEnabled,
-            decisionRouter,
-            staticBudgetTokens: getStaticCompileOptions(ledgerRef).budgetTokens,
-            expectedSessionToken,
-            onlyTouchedPeers: true,
-            customSystemPrompt: settings.customPrompts?.reflector || '',
-            customEpochPrompt: settings.customPrompts?.epochCompactor || '',
-            signal: ctrl.signal,
-          });
-          reflectorRan = Boolean(reflRes?.ran);
-          if (reflRes?.ran && !ctrl.signal.aborted && ledgerRef === activeLedger && ledgerRef.sessionToken === expectedSessionToken) {
-            ledgerRef.lastReflectorFloor = ledgerRef.lastArchivedFloor;
-            ledgerRef.staticPrefixSnapshot = null;
-          }
-        }
-
-        if (
-          !reflectorRan &&
-          res.processedFloors.length > 0 &&
-          !ctrl.signal.aborted &&
-          ledgerRef === activeLedger &&
-          ledgerRef.sessionToken === expectedSessionToken
-        ) {
-          applyPeerLifecycleTransitions(ledgerRef, ledgerRef.lastArchivedFloor);
-          if (!reflectorAttempted && epochCompactionEnabled) {
-            const epochApiCfg = getEffectiveApiConfig('epoch');
-            if (isApiConfigured(epochApiCfg)) {
-              try {
-                await runStandaloneEpochCompaction({
-                  ledger: ledgerRef,
-                  currentFloor: ledgerRef.lastArchivedFloor,
-                  apiConfig: epochApiCfg,
-                  staticBudgetTokens: getStaticCompileOptions(ledgerRef).budgetTokens,
-                  expectedSessionToken,
-                  customEpochPrompt: settings.customPrompts?.epochCompactor || '',
-                  signal: ctrl.signal,
-                });
-              } catch (epochErr) {
-                if (epochErr?.name !== 'AbortError' && epochErr?.message !== 'ABORTED_BY_USER') {
-                  recordVisibleError({
-                    slot: 'epoch_compactor',
-                    message: epochErr?.message || String(epochErr),
-                  });
-                }
-              }
-            }
-          }
-        }
+        await runPostObserverMaintenance({
+          ledger: ledgerRef,
+          processedCount: res.processedFloors.length,
+          settings,
+          decisionRouter,
+          expectedSessionToken,
+          signal: ctrl.signal,
+          reflectorIntervalOverride: reflectorInterval,
+        });
 
         if (
           res.processedFloors.length > 0 &&
@@ -4113,6 +4086,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             alert(`篇章压缩完成：已生成新篇章 ${res.createdEpochId || ''}${res.dormantPeers?.length ? `，休眠角色 ${res.dormantPeers.length} 位` : ''}`);
           } else if (res?.skippedBySafety) {
             alert('本次篇章压缩被模型安全策略拦截，未修改现有记录。');
+          } else if (res?.stale) {
+            alert('聊天会话已切换或重置，本次篇章压缩已取消。');
           } else {
             alert(`当前活跃观察词元尚未达到压缩阈值，无需压缩${res?.dormantPeers?.length ? `（已完成 ${res.dormantPeers.length} 位角色休眠转换）` : ''}。`);
           }

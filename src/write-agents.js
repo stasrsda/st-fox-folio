@@ -554,7 +554,7 @@ export function buildPerPeerVisibleInput(ledger, peerId) {
       visibleObservations.push(projected);
     } else if (override && typeof override === 'object' && typeof override.content === 'string' && override.content.trim()) {
       const projected = deepClone(obs);
-      projected.fact = override.content;
+      projected.fact = override.content.trim();
       projected.beliefSourceType = override.sourceType || 'distorted';
       projected.isDistortedBelief = true;
       projected.verifiedQuotes = [];

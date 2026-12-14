@@ -1773,6 +1773,9 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
         obs.conflictRumors[canonicalTargetId] = mergedList;
       }
       delete obs.conflictRumors[sourcePeerId];
+      if (Object.keys(obs.conflictRumors).length === 0) {
+        delete obs.conflictRumors;
+      }
       redirectedCount++;
     }
   }

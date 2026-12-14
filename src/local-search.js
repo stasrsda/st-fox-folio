@@ -285,9 +285,20 @@ const GENERAL_TEMPORAL_PATTERNS = [
   /(?:初[一二三四五六七八九十]|十[一二三四五六七八九]|廿[一二三四五六七八九]|三十)/g,
 ];
 
+const ENGLISH_CUE_REGEX_CACHE = new Map(
+  [...RECENT_TEMPORAL_CUES_EN, ...EARLIER_TEMPORAL_CUES_EN].map(phrase => {
+    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    return [phrase, new RegExp(`\\b${escaped}\\b`, 'gi')];
+  }),
+);
+
 function matchEnglishCue(text, phrase) {
-  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
-  const re = new RegExp(`\\b${escaped}\\b`, 'gi');
+  let re = ENGLISH_CUE_REGEX_CACHE.get(phrase);
+  if (!re) {
+    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    re = new RegExp(`\\b${escaped}\\b`, 'gi');
+    ENGLISH_CUE_REGEX_CACHE.set(phrase, re);
+  }
   return text.match(re) || [];
 }
 
