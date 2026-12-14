@@ -8,7 +8,11 @@
  */
 
 import { cleanChatRange } from './regex-cleaner.js';
-import { extractSearchGrams, scoreQueryOverlap } from './local-search.js';
+import {
+  extractSearchGrams,
+  scoreQueryOverlap,
+  hybridLocalRetrieveObservations,
+} from './local-search.js';
 
 const MAX_FLOORS_PER_CALL = 6;
 const MAX_TOTAL_TEXT_CHARS = 12000;
@@ -613,6 +617,41 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
         sources: query ? ['lexical'] : ['filter'],
         rec,
       });
+    }
+  }
+
+  if (query && enabledTypes.has('observations')) {
+    const hybridHits = hybridLocalRetrieveObservations(query, ledger, {
+      topK: Math.max(limit * 2, 12),
+      includeArchived,
+    });
+    for (const hit of hybridHits) {
+      const hitId = hit?.obs?.id;
+      if (!hitId || !eligibleRecords.has(hitId)) continue;
+      const lexPart = Number.isFinite(hit.lexicalScore) ? hit.lexicalScore : 0;
+      const graphPart = Number.isFinite(hit.graphScore) ? hit.graphScore : 0;
+      const blended = lexPart + graphPart;
+      const hasGraph = graphPart > 0;
+      const existing = candidateMap.get(hitId);
+      if (existing) {
+        existing.score += blended;
+        if (hasGraph && !existing.sources.includes('hybrid_graph')) {
+          existing.sources = [...existing.sources, 'hybrid_graph'];
+        }
+      } else if (blended > 0 || (Number.isFinite(hit.score) && hit.score > 0)) {
+        const rec = eligibleRecords.get(hitId);
+        const sources = [];
+        if (lexPart > 0) sources.push('lexical');
+        if (hasGraph) sources.push('hybrid_graph');
+        if (sources.length === 0) sources.push('lexical');
+        candidateMap.set(hitId, {
+          id: hitId,
+          score: blended > 0 ? blended : hit.score,
+          recency: rec.recency,
+          sources,
+          rec,
+        });
+      }
     }
   }
 
