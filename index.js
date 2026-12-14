@@ -104,6 +104,9 @@ function createDefaultSettingsV2() {
     useNativeRegex: true,
     customRegexPatterns: [],
     mvuDedup: true,
+    rawFloorRecallEnabled: true,
+    rawFloorRecallMaxFloors: 2,
+    rawFloorRecallMaxChars: 18000,
     apiConfig: {
       channel: 'direct', // 'direct' | 'profile'
       baseUrl: '',
@@ -1297,6 +1300,15 @@ export function createArcLedgerController({
         currentChatLength: activeChat.length,
         mode: runtimeStatus.effectiveReadMode || settings.readMode,
         mvuMirror,
+        chat: activeChat,
+        options: {
+          recentWindow: settings.recentWindow ?? 12,
+          enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
+          rawRecallMaxFloors: settings.rawFloorRecallMaxFloors ?? 2,
+          rawRecallMaxChars: settings.rawFloorRecallMaxChars ?? 18000,
+          cleanerOptions: buildCleanerOptions(),
+          nativeRegex: settings.useNativeRegex ? nativeRegexEngine : null,
+        },
       });
       injectPrompts(ctx, staticRes.snapshot.text, dynRes.text, settings.injectionDepth ?? 1);
       return;
@@ -1452,7 +1464,16 @@ export function createArcLedgerController({
       mode: effectiveMode,
       subagentBriefing,
       mvuMirror,
-      options: { mutateHabitCooldown: true },
+      chat: activeChat,
+      options: {
+        mutateHabitCooldown: true,
+        recentWindow: settings.recentWindow ?? 12,
+        enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
+        rawRecallMaxFloors: settings.rawFloorRecallMaxFloors ?? 2,
+        rawRecallMaxChars: settings.rawFloorRecallMaxChars ?? 18000,
+        cleanerOptions: buildCleanerOptions(),
+        nativeRegex: settings.useNativeRegex ? nativeRegexEngine : null,
+      },
     });
 
     injectPrompts(ctx, snapshot.text, dynamicRes.text, settings.injectionDepth ?? 1);
@@ -2485,6 +2506,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-observer-wb-init" ${settings.observerWorldbookInit === true ? 'checked' : ''}/> 填表/重填附带出场角色世界书初始化</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-auto-sync-wb" ${settings.autoSyncDynamicWorldbook === true ? 'checked' : ''}/> 自动同步动态世界书副本（角色记忆+世界变化）</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-native-regex" ${settings.useNativeRegex ? 'checked' : ''}/> 优先调用酒馆原生正则清洗</label>
+              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-raw-recall" ${settings.rawFloorRecallEnabled !== false ? 'checked' : ''}/> 精准命中旧事时直传完整原楼正文（进 @D1，不毁前缀缓存）</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-show-orb" ${settings.showFloatingOrb !== false ? 'checked' : ''}/> 显示悬浮玉狐球入口</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-show-wand" ${settings.showWandMenuEntry !== false ? 'checked' : ''}/> 在魔法棒菜单显示入口</label>
             </div>
@@ -2554,6 +2576,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                   <input class="arc-input" type="number" id="arc-cfg-timeout-sec" min="10" max="3600" style="flex:1;" value="${escapeHtml(Math.max(10, Math.round((Number(settings.requestTimeoutSec) || Math.round((Number(settings.observerApiConfig?.timeoutMs) || 600000) / 1000)))))}"/>
                   <input class="arc-input" type="number" id="arc-cfg-custom-budget" style="flex:1;${settings.budgetPreset === 'custom' ? '' : 'display:none;'}" title="自定义预算词元数" value="${escapeHtml(settings.customBudgetTokens)}"/>
                 </div>
+              </label>
+            </div>
+            <div class="arc-grid-2" style="margin-top:8px;">
+              <label class="arc-field">
+                <span>旧楼原文回捞上限楼数（1~4 楼）</span>
+                <input class="arc-input" type="number" id="arc-cfg-raw-recall-floors" min="1" max="4" value="${escapeHtml(Math.max(1, Math.min(4, Math.floor(Number(settings.rawFloorRecallMaxFloors) || 2))))}"/>
+              </label>
+              <label class="arc-field">
+                <span>单次回捞原文总字数上限（4000~40000 字）</span>
+                <input class="arc-input" type="number" id="arc-cfg-raw-recall-chars" min="4000" max="40000" step="1000" value="${escapeHtml(Math.max(4000, Math.min(40000, Math.floor(Number(settings.rawFloorRecallMaxChars) || 18000))))}"/>
               </label>
             </div>
           </div>
@@ -3615,6 +3647,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           customBudgetTokens: Number(backdrop.querySelector('#arc-cfg-custom-budget')?.value) || 18000,
           subagentGateMode: backdrop.querySelector('#arc-cfg-gate')?.value || 'auto',
           useNativeRegex: Boolean(backdrop.querySelector('#arc-cfg-native-regex')?.checked),
+          rawFloorRecallEnabled: backdrop.querySelector('#arc-cfg-raw-recall') ? Boolean(backdrop.querySelector('#arc-cfg-raw-recall').checked) : (controller.getSettings().rawFloorRecallEnabled !== false),
+          rawFloorRecallMaxFloors: Math.max(1, Math.min(4, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-floors')?.value) || 2))),
+          rawFloorRecallMaxChars: Math.max(4000, Math.min(40000, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-chars')?.value) || 18000))),
           autoArchiveEnabled: Boolean(backdrop.querySelector('#arc-cfg-auto-archive')?.checked),
           archiveEveryNFloors: Math.max(1, Math.min(50, Math.floor(Number(backdrop.querySelector('#arc-cfg-archive-every')?.value) || 1))),
           skipLatestFloor: Boolean(backdrop.querySelector('#arc-cfg-skip-latest')?.checked),
@@ -3750,7 +3785,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           render();
         });
       }
-      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-native-regex', '#arc-cfg-auto-archive', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
+      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
         backdrop.querySelector(sel)?.addEventListener('change', async () => {
           saveOverviewForm();
           await controller.syncWaterlineNow();

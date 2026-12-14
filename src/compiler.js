@@ -20,7 +20,9 @@ import {
   estimateTokens,
   extractSearchGrams,
   scoreQueryOverlap,
+  hybridLocalRetrieveObservations,
 } from './local-search.js';
+import { cleanFloorText } from './regex-cleaner.js';
 
 export const BUDGET_PRESETS = Object.freeze({
   light: 6000,
@@ -33,6 +35,17 @@ const MODE1_BRIEFING_CAP = 4;
 const MODE2_BRIEFING_CAP = 5;
 const ANTI_RECITATION_INSTRUCTION =
   '以下为幕后事实与情绪参考，请自然融入语气与细节，切勿一次罗列全部记忆';
+const RAW_FLOOR_TRUNCATION_SUFFIX = '…(已达单次原文上限截断)';
+const RAW_FLOOR_NON_STORY_STRIP_PATTERNS = [
+  /<think(?:\s[^>]*)?>[\s\S]*?<\/think>/gi,
+  /<thinking(?:\s[^>]*)?>[\s\S]*?<\/thinking>/gi,
+  /<thought(?:\s[^>]*)?>[\s\S]*?<\/thought>/gi,
+  /<UpdateVariable(?:\s[^>]*)?>[\s\S]*?<\/UpdateVariable>/gi,
+  /<JSONPatch(?:\s[^>]*)?>[\s\S]*?<\/JSONPatch>/gi,
+  /<VariableUpdate(?:\s[^>]*)?>[\s\S]*?<\/VariableUpdate>/gi,
+  /<style(?:\s[^>]*)?>[\s\S]*?<\/style>/gi,
+  /<script(?:\s[^>]*)?>[\s\S]*?<\/script>/gi,
+];
 
 function resolveBudgetTokens(options = {}) {
   if (Number.isFinite(options?.budgetTokens) && Number(options.budgetTokens) > 0) {
@@ -655,15 +668,228 @@ function formatSubagentBriefingItems(subagentBriefing) {
   return lines;
 }
 
+function cleanRawFloorStoryText(msg, { floor, chatLength, cleanerOptions = {}, nativeRegex = null } = {}) {
+  if (!msg || typeof msg !== 'object' || msg.is_system === true) return '';
+  const activeSwipe = Array.isArray(msg.swipes) ? msg.swipes[msg.swipe_id ?? 0] : undefined;
+  const rawText = String(msg.mes ?? activeSwipe ?? msg.text ?? '');
+  if (!rawText.trim()) return '';
+
+  const safeCleanerOpts = cleanerOptions && typeof cleanerOptions === 'object' ? cleanerOptions : {};
+  const effectiveNativeRegex = nativeRegex ?? safeCleanerOpts.nativeRegex ?? null;
+  const cleaned = cleanFloorText(rawText, {
+    ...safeCleanerOpts,
+    isUser: Boolean(msg.is_user),
+    depth: Number.isFinite(safeCleanerOpts.depth)
+      ? safeCleanerOpts.depth
+      : Math.max(0, chatLength - 1 - floor),
+    nativeRegex: effectiveNativeRegex,
+  });
+
+  let text = typeof cleaned?.text === 'string' ? cleaned.text : '';
+  for (const pattern of RAW_FLOOR_NON_STORY_STRIP_PATTERNS) {
+    pattern.lastIndex = 0;
+    text = text.replace(pattern, '');
+  }
+  return text.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function buildRawFloorEpistemicWarning(ledger, knownByUnion, presentPeers, beliefOverrides) {
+  const baseWarning = buildEpistemicWarningForKnownBy(ledger, knownByUnion, presentPeers, beliefOverrides);
+  if (!baseWarning) return '';
+  if (baseWarning.includes('不知情；')) {
+    return baseWarning.replace('不知情；', '不知情，禁止提前获知；');
+  }
+  return `${baseWarning}，禁止提前获知`;
+}
+
+/**
+ * Selects high-confidence out-of-window raw chat floors gated by per-peer epistemic rules
+ * (`knownBy` & `visibility !== 'inner_only'`), stripping only non-story metadata tags while
+ * preserving complete story prose up to `maxChars`.
+ *
+ * @param {object} [params]
+ * @returns {Array<{ floor: number, speaker: string, text: string, matchedObsIds: string[], epistemicWarning: string }>}
+ */
+export function selectRawFloorExcerpts({
+  ledger = {},
+  chat = [],
+  latestUserText = '',
+  presentPeers = [],
+  recentWindow = DEFAULT_RECENT_WINDOW,
+  maxFloors = 2,
+  maxChars = 18000,
+  minScore = 0.85,
+  cleanerOptions = {},
+  nativeRegex = null,
+} = {}) {
+  if (
+    !Array.isArray(chat) ||
+    chat.length === 0 ||
+    !String(latestUserText || '').trim() ||
+    !Number.isFinite(Number(maxFloors)) ||
+    Number(maxFloors) <= 0 ||
+    !Number.isFinite(Number(maxChars)) ||
+    Number(maxChars) <= 0
+  ) {
+    return [];
+  }
+
+  const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
+  const safeRecentWindow = Number.isFinite(Number(recentWindow))
+    ? Math.max(0, Math.floor(Number(recentWindow)))
+    : DEFAULT_RECENT_WINDOW;
+  const safeMaxFloors = Math.floor(Number(maxFloors));
+  const safeMaxChars = Math.floor(Number(maxChars));
+  const safeMinScore = Number.isFinite(Number(minScore)) ? Number(minScore) : 0.85;
+  const lastArchivedFloor = Number.isFinite(safeLedger.lastArchivedFloor) ? safeLedger.lastArchivedFloor : -1;
+  const cutoff = Math.max(-1, lastArchivedFloor - safeRecentWindow);
+  if (cutoff < 0) return [];
+
+  const safePresentPeers = Array.isArray(presentPeers) ? presentPeers.filter(Boolean) : [];
+  const hits = hybridLocalRetrieveObservations(latestUserText, safeLedger, {
+    topK: Math.max(8, safeMaxFloors * 4),
+    presentPeers: safePresentPeers,
+    includeArchived: true,
+  });
+  if (!Array.isArray(hits) || hits.length === 0) return [];
+
+  const floorGroups = new Map();
+  for (const hit of hits) {
+    const obs = hit?.obs;
+    const floor = obs?.sourceFloor;
+    if (!Number.isInteger(floor) || floor < 0 || floor > cutoff || floor >= chat.length) continue;
+    const score = Number.isFinite(hit?.score) ? hit.score : 0;
+    let group = floorGroups.get(floor);
+    if (!group) {
+      group = { floor, bestNonInnerScore: -Infinity, observations: [] };
+      floorGroups.set(floor, group);
+    }
+    if (obs.visibility !== 'inner_only' && score > group.bestNonInnerScore) {
+      group.bestNonInnerScore = score;
+    }
+    group.observations.push(obs);
+  }
+
+  const activeTurnPeers = new Set([...safePresentPeers, 'user']);
+  const eligible = [];
+
+  for (const group of floorGroups.values()) {
+    const nonInnerObs = group.observations.filter(obs => obs.visibility !== 'inner_only');
+    if (nonInnerObs.length === 0) continue;
+    if (group.bestNonInnerScore < safeMinScore) continue;
+
+    const knownBySet = new Set();
+    const knownByUnion = [];
+    let mergedBeliefOverrides = null;
+
+    for (const obs of nonInnerObs) {
+      if (Array.isArray(obs.knownBy)) {
+        for (const pid of obs.knownBy) {
+          if (typeof pid !== 'string' || !pid.trim() || knownBySet.has(pid)) continue;
+          knownBySet.add(pid);
+          knownByUnion.push(pid);
+        }
+      }
+      if (obs.beliefOverrides && typeof obs.beliefOverrides === 'object') {
+        for (const [pid, entry] of Object.entries(obs.beliefOverrides)) {
+          if (pid === '__proto__' || pid === 'constructor' || pid === 'prototype') continue;
+          if (entry && typeof entry === 'object' && entry.content) {
+            if (!mergedBeliefOverrides) mergedBeliefOverrides = Object.create(null);
+            mergedBeliefOverrides[pid] = entry;
+          }
+        }
+      }
+    }
+
+    let hasOverlap = false;
+    for (const pid of knownByUnion) {
+      if (activeTurnPeers.has(pid)) {
+        hasOverlap = true;
+        break;
+      }
+    }
+    if (!hasOverlap) continue;
+
+    const epistemicWarning = buildRawFloorEpistemicWarning(
+      safeLedger,
+      knownByUnion,
+      safePresentPeers,
+      mergedBeliefOverrides,
+    );
+
+    eligible.push({
+      floor: group.floor,
+      bestScore: group.bestNonInnerScore,
+      matchedObsIds: nonInnerObs.map(o => o.id).filter(Boolean),
+      epistemicWarning,
+    });
+  }
+
+  if (eligible.length === 0) return [];
+
+  eligible.sort((a, b) => (b.bestScore - a.bestScore) || (a.floor - b.floor));
+
+  const picked = [];
+  for (const cand of eligible) {
+    if (picked.length >= safeMaxFloors) break;
+    const msg = chat[cand.floor];
+    const cleanedText = cleanRawFloorStoryText(msg, {
+      floor: cand.floor,
+      chatLength: chat.length,
+      cleanerOptions,
+      nativeRegex,
+    });
+    if (!cleanedText) continue;
+    const speaker = msg.name || (msg.is_user ? 'User' : 'Char');
+    picked.push({
+      floor: cand.floor,
+      speaker,
+      text: cleanedText,
+      matchedObsIds: cand.matchedObsIds,
+      epistemicWarning: cand.epistemicWarning,
+    });
+  }
+
+  if (picked.length === 0) return [];
+
+  picked.sort((a, b) => a.floor - b.floor);
+
+  let remainingChars = safeMaxChars;
+  const result = [];
+  for (const item of picked) {
+    if (remainingChars <= 0) break;
+    let text = item.text;
+    if (text.length > remainingChars) {
+      if (remainingChars <= RAW_FLOOR_TRUNCATION_SUFFIX.length) {
+        text = text.slice(0, remainingChars);
+      } else {
+        text = `${text.slice(0, remainingChars - RAW_FLOOR_TRUNCATION_SUFFIX.length).trimEnd()}${RAW_FLOOR_TRUNCATION_SUFFIX}`;
+      }
+    }
+    if (!text) continue;
+    remainingChars -= text.length;
+    result.push({
+      floor: item.floor,
+      speaker: item.speaker,
+      text,
+      matchedObsIds: item.matchedObsIds,
+      epistemicWarning: item.epistemicWarning,
+    });
+  }
+
+  return result;
+}
+
 /**
  * Compiles the volatile @D1 dynamic injection (<arc_ledger_dynamic>) consisting of:
  *   1. Header: worldState.sceneState + post-checkpoint observation deltas + MVU recent deltas
  *      (never counts against the anti-recitation briefing cap).
  *   2. Restrained Recall / Tension Briefing: Mode 1 (<= 4) or Mode 2/3 (<= 5), with inline
  *      epistemic warnings and anti-recitation playing instruction.
+ *   3. Optional selective knownBy-gated raw-floor story excerpts (<recalled_raw_excerpts>).
  *
  * @param {object} params
- * @returns {{ text: string, tokenEstimate: number, deltaCount: number, briefingCount: number }}
+ * @returns {{ text: string, tokenEstimate: number, deltaCount: number, briefingCount: number, rawExcerptCount: number, rawExcerptFloors: number[] }}
  */
 export function compileDynamicInjection({
   ledger = {},
@@ -672,6 +898,7 @@ export function compileDynamicInjection({
   mode = 'pure_wide_prefix',
   subagentBriefing = null,
   mvuMirror = null,
+  chat = null,
   options = {},
 } = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
@@ -735,12 +962,38 @@ export function compileDynamicInjection({
       mutateHabitCooldown: Boolean(options?.mutateHabitCooldown),
     });
 
+  // Section 3: Optional selective knownBy-gated raw-floor story recall
+  let rawExcerpts = [];
+  if (options?.enableRawFloorRecall !== false && Array.isArray(chat) && chat.length > 0) {
+    rawExcerpts = selectRawFloorExcerpts({
+      ledger: safeLedger,
+      chat,
+      latestUserText,
+      presentPeers,
+      recentWindow: options?.recentWindow ?? DEFAULT_RECENT_WINDOW,
+      maxFloors: options?.rawRecallMaxFloors ?? 2,
+      maxChars: options?.rawRecallMaxChars ?? 18000,
+      minScore: options?.rawRecallMinScore ?? 0.85,
+      cleanerOptions: options?.cleanerOptions,
+      nativeRegex: options?.nativeRegex,
+    });
+  }
+
   const sections = [];
   if (headerLines.length > 0) {
     sections.push(`【当前场景与近期增量】\n${headerLines.join('\n')}`);
   }
   if (briefingLines.length > 0) {
     sections.push(`【克制情绪与伏笔简报】\n（${ANTI_RECITATION_INSTRUCTION}）\n${briefingLines.join('\n')}`);
+  }
+  if (rawExcerpts.length > 0) {
+    const excerptBlocks = rawExcerpts.map(ex => {
+      const header = ex.epistemicWarning
+        ? `[第${ex.floor}楼 · ${ex.speaker}] (${ex.epistemicWarning})`
+        : `[第${ex.floor}楼 · ${ex.speaker}]`;
+      return `${header}\n${ex.text}`;
+    });
+    sections.push(`【精准回捞旧楼原文】\n<recalled_raw_excerpts>\n${excerptBlocks.join('\n\n')}\n</recalled_raw_excerpts>`);
   }
 
   const text = sections.length > 0
@@ -752,5 +1005,7 @@ export function compileDynamicInjection({
     tokenEstimate: estimateTokens(text),
     deltaCount: postCheckpointObs.length,
     briefingCount: briefingLines.length,
+    rawExcerptCount: rawExcerpts.length,
+    rawExcerptFloors: rawExcerpts.map(ex => ex.floor),
   };
 }
