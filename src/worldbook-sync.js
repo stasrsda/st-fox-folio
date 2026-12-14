@@ -242,9 +242,14 @@ function buildPeerEntryContent(ledger, peer, userName) {
   // 4. Epistemically-isolated personal memories & shared experiences (chronological)
   const personalObs = (Array.isArray(ledger.observations) ? ledger.observations : [])
     .filter(o => {
-      if (!o || !o.fact) return false;
+      if (!o) return false;
       const kb = Array.isArray(o.knownBy) ? o.knownBy : [];
-      return kb.includes(peer.id);
+      if (kb.includes(peer.id)) return Boolean(o.fact);
+      if (o.visibility === 'inner_only') return false;
+      const override = o.beliefOverrides && Object.prototype.hasOwnProperty.call(o.beliefOverrides, peer.id)
+        ? o.beliefOverrides[peer.id]
+        : null;
+      return Boolean(override?.content);
     })
     .sort((a, b) => (a.sourceFloor ?? 0) - (b.sourceFloor ?? 0));
 
@@ -253,10 +258,27 @@ function buildPeerEntryContent(ledger, peer, userName) {
     for (const o of personalObs) {
       const floorTag = o.sourceFloor !== null && o.sourceFloor !== undefined ? `#${o.sourceFloor}楼` : '初始';
       const frameTag = o.frame && o.frame !== 'present' ? `[${o.frame}]` : '';
+      const kb = Array.isArray(o.knownBy) ? o.knownBy : [];
+      const override = o.beliefOverrides && Object.prototype.hasOwnProperty.call(o.beliefOverrides, peer.id)
+        ? o.beliefOverrides[peer.id]
+        : null;
+      if (!kb.includes(peer.id) && override?.content) {
+        memLines.push(`- [${floorTag}${frameTag}][传闻/误信] ${override.content}`);
+        continue;
+      }
       const quoteStr = Array.isArray(o.verifiedQuotes) && o.verifiedQuotes.length > 0
         ? `（原话：“${o.verifiedQuotes[0].text.slice(0, 60)}”）`
         : '';
-      memLines.push(`- [${floorTag}${frameTag}] ${o.fact}${quoteStr}`);
+      const rawRumors = o.conflictRumors && Object.prototype.hasOwnProperty.call(o.conflictRumors, peer.id)
+        ? o.conflictRumors[peer.id]
+        : null;
+      const rumors = Array.isArray(rawRumors)
+        ? rawRumors.filter(r => r && r.content)
+        : [];
+      const rumorStr = rumors.length > 0
+        ? `（另有冲突传闻：${rumors.map(r => r.content).join('；')}）`
+        : '';
+      memLines.push(`- [${floorTag}${frameTag}] ${o.fact}${quoteStr}${rumorStr}`);
     }
     sections.push(memLines.join('\n'));
   }

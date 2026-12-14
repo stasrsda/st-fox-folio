@@ -101,6 +101,123 @@ function extractBalancedJsonObject(str, firstBrace) {
   throw new Error('LLM_OUTPUT_TRUNCATED: JSON 对象或字符串未闭合，输出已截断，拒绝写入');
 }
 
+/**
+ * String-literal-aware JSON sanitizer for fast/small LLM outputs:
+ * - Inside double-quoted strings: escapes raw control chars (\n, \r, \t, <0x20),
+ *   strips stray backslashes from invalid escapes (\s, \', \ , malformed \u),
+ *   and preserves Chinese quotes (「」『』“”) & punctuation (，：) verbatim.
+ * - Outside double-quoted strings: normalizes stray full-width structural punctuation
+ *   (，->,, ：->:, “/”->") and strips trailing commas before } or ] while preserving whitespace.
+ * - NEVER auto-closes unclosed strings or braces so truncation guards remain intact.
+ */
+export function sanitizeJsonStringAware(str) {
+  const s = String(str ?? '');
+  let out = '';
+  let inString = false;
+  let fullWidthDelimited = false;
+  let escaped = false;
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        if (i + 1 >= s.length) {
+          out += '\\';
+          continue;
+        }
+        const next = s[i + 1];
+        if (
+          next === '"' ||
+          next === '\\' ||
+          next === '/' ||
+          next === 'b' ||
+          next === 'f' ||
+          next === 'n' ||
+          next === 'r' ||
+          next === 't'
+        ) {
+          out += '\\' + next;
+          escaped = true;
+          continue;
+        }
+        if (next === 'u') {
+          const hex = s.slice(i + 2, i + 6);
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            out += '\\u' + hex;
+            i += 5;
+            continue;
+          }
+        }
+        // Invalid escape \X -> strip stray backslash and keep X on next iteration
+        continue;
+      }
+
+      if (ch === '"') {
+        inString = false;
+        fullWidthDelimited = false;
+        out += '"';
+        continue;
+      }
+      if (fullWidthDelimited && (ch === '\u201d' || ch === '\u201c')) {
+        inString = false;
+        fullWidthDelimited = false;
+        out += '"';
+        continue;
+      }
+
+      const code = ch.charCodeAt(0);
+      if (ch === '\n') {
+        out += '\\n';
+      } else if (ch === '\r') {
+        out += '\\r';
+      } else if (ch === '\t') {
+        out += '\\t';
+      } else if (code < 0x20) {
+        out += '\\u' + code.toString(16).padStart(4, '0');
+      } else {
+        out += ch;
+      }
+      continue;
+    }
+
+    // Outside double-quoted strings
+    if (ch === '"') {
+      inString = true;
+      fullWidthDelimited = false;
+      out += '"';
+      continue;
+    }
+    if (ch === '\u201c' || ch === '\u201d') {
+      inString = true;
+      fullWidthDelimited = true;
+      out += '"';
+      continue;
+    }
+    if (ch === '\uff1a') {
+      out += ':';
+      continue;
+    }
+    if (ch === ',' || ch === '\uff0c') {
+      let j = i + 1;
+      while (j < s.length && (s[j] === ' ' || s[j] === '\t' || s[j] === '\r' || s[j] === '\n')) {
+        j += 1;
+      }
+      if (j < s.length && (s[j] === '}' || s[j] === ']')) {
+        continue;
+      }
+      out += ',';
+      continue;
+    }
+    out += ch;
+  }
+
+  return out;
+}
+
 export function parseRobustJson(rawOutput, options = {}) {
   if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) return rawOutput;
   const requireEnvelope = Boolean(options?.requireEnvelope);
@@ -142,7 +259,7 @@ export function parseRobustJson(rawOutput, options = {}) {
   }
 
   const candidate = extractBalancedJsonObject(s, firstBrace);
-  const cleaned = candidate.replace(/,\s*([}\]])/g, '$1');
+  const cleaned = sanitizeJsonStringAware(candidate);
   let parsed;
   try {
     parsed = JSON.parse(cleaned);

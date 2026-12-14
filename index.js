@@ -20,6 +20,7 @@ import {
   upsertCustomTableSchema,
   deleteCustomTableSchema,
   upsertCustomTableRow,
+  applyPeerLifecycleTransitions,
 } from './src/ledger-store.js';
 import { detectMVUEnvironment, computeMvuDeltas } from './src/mvu-bridge.js';
 import { callSecondaryLLM, fetchAvailableModels } from './src/llm-agents.js';
@@ -38,6 +39,7 @@ import {
 import {
   runObserverBatch,
   runDialecticReflector,
+  runStandaloneEpochCompaction,
   buildObserverSystemPrompt,
   buildReflectorSystemPrompt,
   buildEpochCompactorSystemPrompt,
@@ -56,6 +58,9 @@ import {
 } from './src/worldbook-sync.js';
 import {
   DEFAULT_DECISION_ROUTER_CONFIG,
+  DEFAULT_DECISION_ROUTING_PROMPT,
+  DEFAULT_DECISION_AUDIT_PROMPT,
+  DEFAULT_DECISION_RERANK_PROMPT,
   createDecisionRouter,
 } from './src/decision-router.js';
 import {
@@ -90,6 +95,8 @@ function createDefaultSettingsV2() {
     budgetPreset: 'standard', // 'light' | 'standard' | 'deep_sandbox' | 'custom'
     customBudgetTokens: 18000,
     injectionDepth: 1,
+    reflectorEnabled: true,
+    epochCompactionEnabled: true,
     reflectorInterval: 0,
     recentWindow: 12,
     autoArchiveEnabled: true,
@@ -104,6 +111,9 @@ function createDefaultSettingsV2() {
     useNativeRegex: true,
     customRegexPatterns: [],
     mvuDedup: true,
+    rawFloorRecallEnabled: true,
+    rawFloorRecallMaxFloors: 2,
+    rawFloorRecallMaxChars: 18000,
     apiConfig: {
       channel: 'direct', // 'direct' | 'profile'
       baseUrl: '',
@@ -153,6 +163,9 @@ function createDefaultSettingsV2() {
       schemaBootstrap: '',
       tableSeed: '',
       relationInfer: '',
+      decisionRouting: '',
+      decisionAudit: '',
+      decisionRerank: '',
     },
   };
 }
@@ -474,10 +487,10 @@ export function createArcLedgerController({
     } else if (kind === 'epoch') {
       if (settings.epochApiConfig && settings.epochApiConfig.useSameAsReflector === false) {
         base = settings.epochApiConfig;
-      } else if (settings.reflectorApiConfig && settings.reflectorApiConfig.useSameAsObserver === false) {
-        base = settings.reflectorApiConfig;
-      } else if (settings.observerApiConfig && !settings.observerApiConfig.useSameAsMain) {
-        base = settings.observerApiConfig;
+      } else if (settings.reflectorEnabled !== false) {
+        return getEffectiveApiConfig('reflect');
+      } else {
+        return getEffectiveApiConfig('write');
       }
     }
     return {
@@ -489,10 +502,20 @@ export function createArcLedgerController({
 
   function buildEnhancementSlots() {
     const settings = getSettings();
-    const decisionRouter = createDecisionRouter(settings.decisionRouterConfig || {}, {
-      fetchImpl,
-      onError: diag => recordVisibleError(diag),
-    });
+    const decisionRouter = createDecisionRouter(
+      {
+        ...(settings.decisionRouterConfig || {}),
+        customPrompts: {
+          routing: settings.customPrompts?.decisionRouting || '',
+          audit: settings.customPrompts?.decisionAudit || '',
+          rerank: settings.customPrompts?.decisionRerank || '',
+        },
+      },
+      {
+        fetchImpl,
+        onError: diag => recordVisibleError(diag),
+      },
+    );
     const embeddingRecall = createEmbeddingRecall(settings.embeddingRecallConfig || {}, {
       fetchImpl,
       onError: diag => recordVisibleError(diag),
@@ -985,6 +1008,98 @@ export function createArcLedgerController({
     });
   }
 
+  async function runPostObserverMaintenance({
+    ledger,
+    processedCount,
+    settings,
+    decisionRouter,
+    expectedSessionToken,
+    signal,
+    reflectorIntervalOverride = null,
+  }) {
+    if (
+      !processedCount ||
+      signal?.aborted ||
+      ledger !== activeLedger ||
+      ledger.sessionToken !== expectedSessionToken
+    ) {
+      return;
+    }
+
+    const rawReflInterval = reflectorIntervalOverride !== null
+      ? Number(reflectorIntervalOverride)
+      : Number(settings.reflectorInterval);
+    const interval = Number.isFinite(rawReflInterval) ? rawReflInterval : 0;
+    const lastRefl = Number.isInteger(ledger.lastReflectorFloor) ? ledger.lastReflectorFloor : -1;
+    const reflectApiCfg = getEffectiveApiConfig('reflect');
+    const reflectorEnabled = settings.reflectorEnabled !== false;
+    const epochCompactionEnabled = settings.epochCompactionEnabled !== false;
+    let reflectorAttempted = false;
+    let reflectorRan = false;
+
+    if (
+      reflectorEnabled &&
+      interval > 0 &&
+      isApiConfigured(reflectApiCfg) &&
+      ledger.lastArchivedFloor - lastRefl >= interval
+    ) {
+      reflectorAttempted = true;
+      const reflRes = await runDialecticReflector({
+        ledger,
+        currentFloor: ledger.lastArchivedFloor,
+        apiConfig: reflectApiCfg,
+        epochApiConfig: getEffectiveApiConfig('epoch'),
+        enableEpochCompaction: epochCompactionEnabled,
+        decisionRouter,
+        staticBudgetTokens: getStaticCompileOptions(ledger).budgetTokens,
+        expectedSessionToken,
+        onlyTouchedPeers: true,
+        customSystemPrompt: settings.customPrompts?.reflector || '',
+        customEpochPrompt: settings.customPrompts?.epochCompactor || '',
+        signal,
+      });
+      reflectorRan = Boolean(reflRes?.ran);
+      if (reflRes?.ran && !signal?.aborted && ledger === activeLedger && ledger.sessionToken === expectedSessionToken) {
+        ledger.lastReflectorFloor = ledger.lastArchivedFloor;
+        ledger.staticPrefixSnapshot = null; // refresh frozen static prefix on next turn
+      }
+    }
+
+    if (
+      !reflectorRan &&
+      !signal?.aborted &&
+      ledger === activeLedger &&
+      ledger.sessionToken === expectedSessionToken
+    ) {
+      const epochApiCfg = (!reflectorAttempted && epochCompactionEnabled)
+        ? getEffectiveApiConfig('epoch')
+        : null;
+      if (epochApiCfg && isApiConfigured(epochApiCfg)) {
+        try {
+          // runStandaloneEpochCompaction runs applyPeerLifecycleTransitions internally
+          await runStandaloneEpochCompaction({
+            ledger,
+            currentFloor: ledger.lastArchivedFloor,
+            apiConfig: epochApiCfg,
+            staticBudgetTokens: getStaticCompileOptions(ledger).budgetTokens,
+            expectedSessionToken,
+            customEpochPrompt: settings.customPrompts?.epochCompactor || '',
+            signal,
+          });
+        } catch (epochErr) {
+          if (epochErr?.name !== 'AbortError' && epochErr?.message !== 'ABORTED_BY_USER') {
+            recordVisibleError({
+              slot: 'epoch_compactor',
+              message: epochErr?.message || String(epochErr),
+            });
+          }
+        }
+      } else {
+        applyPeerLifecycleTransitions(ledger, ledger.lastArchivedFloor);
+      }
+    }
+  }
+
   function scheduleAsyncObserver({ ledger, chatSnapshot, floors, expectedSessionToken, expectedChatId }) {
     if (!ledger || !Array.isArray(floors) || floors.length === 0) return null;
     const writeApiCfg = getEffectiveApiConfig('write');
@@ -1036,34 +1151,14 @@ export function createArcLedgerController({
           return res;
         }
 
-        const rawReflInterval = Number(settings.reflectorInterval);
-        const interval = Number.isFinite(rawReflInterval) ? rawReflInterval : 0;
-        const lastRefl = Number.isInteger(ledger.lastReflectorFloor) ? ledger.lastReflectorFloor : -1;
-        const reflectApiCfg = getEffectiveApiConfig('reflect');
-        if (
-          interval > 0 &&
-          isApiConfigured(reflectApiCfg) &&
-          res.processedFloors.length > 0 &&
-          ledger.lastArchivedFloor - lastRefl >= interval
-        ) {
-          const reflRes = await runDialecticReflector({
-            ledger,
-            currentFloor: ledger.lastArchivedFloor,
-            apiConfig: reflectApiCfg,
-            epochApiConfig: getEffectiveApiConfig('epoch'),
-            decisionRouter,
-            staticBudgetTokens: getStaticCompileOptions(ledger).budgetTokens,
-            expectedSessionToken,
-            onlyTouchedPeers: true,
-            customSystemPrompt: settings.customPrompts?.reflector || '',
-            customEpochPrompt: settings.customPrompts?.epochCompactor || '',
-            signal: ctrl.signal,
-          });
-          if (reflRes?.ran && !ctrl.signal.aborted && ledger === activeLedger && ledger.sessionToken === expectedSessionToken) {
-            ledger.lastReflectorFloor = ledger.lastArchivedFloor;
-            ledger.staticPrefixSnapshot = null; // refresh frozen static prefix on next turn
-          }
-        }
+        await runPostObserverMaintenance({
+          ledger,
+          processedCount: res.processedFloors.length,
+          settings,
+          decisionRouter,
+          expectedSessionToken,
+          signal: ctrl.signal,
+        });
 
         if (
           res.processedFloors.length > 0 &&
@@ -1297,6 +1392,15 @@ export function createArcLedgerController({
         currentChatLength: activeChat.length,
         mode: runtimeStatus.effectiveReadMode || settings.readMode,
         mvuMirror,
+        chat: activeChat,
+        options: {
+          recentWindow: settings.recentWindow ?? 12,
+          enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
+          rawRecallMaxFloors: settings.rawFloorRecallMaxFloors ?? 2,
+          rawRecallMaxChars: settings.rawFloorRecallMaxChars ?? 18000,
+          cleanerOptions: buildCleanerOptions(),
+          nativeRegex: settings.useNativeRegex ? nativeRegexEngine : null,
+        },
       });
       injectPrompts(ctx, staticRes.snapshot.text, dynRes.text, settings.injectionDepth ?? 1);
       return;
@@ -1452,7 +1556,16 @@ export function createArcLedgerController({
       mode: effectiveMode,
       subagentBriefing,
       mvuMirror,
-      options: { mutateHabitCooldown: true },
+      chat: activeChat,
+      options: {
+        mutateHabitCooldown: true,
+        recentWindow: settings.recentWindow ?? 12,
+        enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
+        rawRecallMaxFloors: settings.rawFloorRecallMaxFloors ?? 2,
+        rawRecallMaxChars: settings.rawFloorRecallMaxChars ?? 18000,
+        cleanerOptions: buildCleanerOptions(),
+        nativeRegex: settings.useNativeRegex ? nativeRegexEngine : null,
+      },
     });
 
     injectPrompts(ctx, snapshot.text, dynamicRes.text, settings.injectionDepth ?? 1);
@@ -1556,32 +1669,15 @@ export function createArcLedgerController({
         backfillProgress.processed += slice.length;
         runtimeStatus.backfillProgress = { ...backfillProgress };
 
-        const lastRefl = Number.isInteger(ledgerRef.lastReflectorFloor) ? ledgerRef.lastReflectorFloor : -1;
-        const reflectApiCfg = getEffectiveApiConfig('reflect');
-        if (
-          reflectorInterval > 0 &&
-          isApiConfigured(reflectApiCfg) &&
-          res.processedFloors.length > 0 &&
-          ledgerRef.lastArchivedFloor - lastRefl >= reflectorInterval
-        ) {
-          const reflRes = await runDialecticReflector({
-            ledger: ledgerRef,
-            currentFloor: ledgerRef.lastArchivedFloor,
-            apiConfig: reflectApiCfg,
-            epochApiConfig: getEffectiveApiConfig('epoch'),
-            decisionRouter,
-            staticBudgetTokens: getStaticCompileOptions(ledgerRef).budgetTokens,
-            expectedSessionToken,
-            onlyTouchedPeers: true,
-            customSystemPrompt: settings.customPrompts?.reflector || '',
-            customEpochPrompt: settings.customPrompts?.epochCompactor || '',
-            signal: ctrl.signal,
-          });
-          if (reflRes?.ran && !ctrl.signal.aborted && ledgerRef === activeLedger && ledgerRef.sessionToken === expectedSessionToken) {
-            ledgerRef.lastReflectorFloor = ledgerRef.lastArchivedFloor;
-            ledgerRef.staticPrefixSnapshot = null;
-          }
-        }
+        await runPostObserverMaintenance({
+          ledger: ledgerRef,
+          processedCount: res.processedFloors.length,
+          settings,
+          decisionRouter,
+          expectedSessionToken,
+          signal: ctrl.signal,
+          reflectorIntervalOverride: reflectorInterval,
+        });
 
         if (
           res.processedFloors.length > 0 &&
@@ -1889,6 +1985,9 @@ export function createArcLedgerController({
   }
 
   async function runManualReflector({ onlyTouchedPeers = true } = {}) {
+    if (getSettings().reflectorEnabled === false) {
+      return { ran: false, disabled: true, error: '周期反思已关闭（可在「1. 控制台与配置」重新开启）' };
+    }
     const ctx = getContext();
     if (!ctx || ctx.groupId || !activeLedger) return { ran: false, error: '无活跃账本' };
     const reflectApiCfg = getEffectiveApiConfig('reflect');
@@ -1904,6 +2003,7 @@ export function createArcLedgerController({
         currentFloor: Math.max(0, ledgerRef.lastArchivedFloor ?? 0),
         apiConfig: reflectApiCfg,
         epochApiConfig: getEffectiveApiConfig('epoch'),
+        enableEpochCompaction: getSettings().epochCompactionEnabled !== false,
         decisionRouter,
         staticBudgetTokens: getStaticCompileOptions(ledgerRef).budgetTokens,
         expectedSessionToken,
@@ -1927,10 +2027,63 @@ export function createArcLedgerController({
       }
       return res;
     } catch (err) {
-      recordVisibleError({
-        slot: 'reflector',
-        message: err?.message || String(err),
+      if (
+        err?.name !== 'AbortError' &&
+        err?.message !== 'ABORTED_BY_USER' &&
+        err?.message !== 'RACE_GUARD_ABORTED'
+      ) {
+        recordVisibleError({
+          slot: 'reflector',
+          message: err?.message || String(err),
+        });
+      }
+      throw err;
+    } finally {
+      inFlightWriteControllers.delete(ctrl);
+    }
+  }
+
+  async function runManualEpochCompaction({ dormancyThreshold = 40 } = {}) {
+    const ctx = getContext();
+    if (!ctx || ctx.groupId || !activeLedger) return { ran: false, error: '无活跃账本' };
+    const epochApiCfg = getEffectiveApiConfig('epoch');
+    if (!isApiConfigured(epochApiCfg)) return { ran: false, error: '未配置宏观压缩模型 API' };
+    const ledgerRef = activeLedger;
+    const expectedSessionToken = ledgerRef.sessionToken;
+    const ctrl = new AbortController();
+    inFlightWriteControllers.add(ctrl);
+    try {
+      const res = await runStandaloneEpochCompaction({
+        ledger: ledgerRef,
+        currentFloor: Math.max(0, ledgerRef.lastArchivedFloor ?? 0),
+        apiConfig: epochApiCfg,
+        staticBudgetTokens: getStaticCompileOptions(ledgerRef).budgetTokens,
+        expectedSessionToken,
+        customEpochPrompt: getSettings().customPrompts?.epochCompactor || '',
+        dormancyThreshold,
+        signal: ctrl.signal,
       });
+      if (
+        (res?.ran || (res?.promotedPeers?.length > 0) || (res?.dormantPeers?.length > 0)) &&
+        ledgerRef === activeLedger &&
+        ledgerRef.sessionToken === expectedSessionToken &&
+        !ctrl.signal.aborted
+      ) {
+        await persistLedger(ledgerRef, { immediate: true });
+        emitStatusChange();
+      }
+      return res;
+    } catch (err) {
+      if (
+        err?.name !== 'AbortError' &&
+        err?.message !== 'ABORTED_BY_USER' &&
+        err?.message !== 'RACE_GUARD_ABORTED'
+      ) {
+        recordVisibleError({
+          slot: 'epoch_compactor',
+          message: err?.message || String(err),
+        });
+      }
       throw err;
     } finally {
       inFlightWriteControllers.delete(ctrl);
@@ -2113,6 +2266,7 @@ export function createArcLedgerController({
   return {
     getSettings,
     updateSettings,
+    getEffectiveApiConfig,
     getActiveLedger,
     getRuntimeStatus,
     getTraceLog,
@@ -2127,6 +2281,7 @@ export function createArcLedgerController({
     refreshMvuNow,
     runBackfill,
     runManualReflector,
+    runManualEpochCompaction,
     pauseBackfill,
     resumeBackfill,
     triggerTruncateRefill,
@@ -2250,6 +2405,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       schemaBootstrap: DEFAULT_SCHEMA_BOOTSTRAP_PROMPT,
       tableSeed: DEFAULT_TABLE_SEED_PROMPT,
       relationInfer: DEFAULT_RELATION_INFER_PROMPT,
+      decisionRouting: DEFAULT_DECISION_ROUTING_PROMPT,
+      decisionAudit: DEFAULT_DECISION_AUDIT_PROMPT,
+      decisionRerank: DEFAULT_DECISION_RERANK_PROMPT,
     };
     const PROMPT_ITEMS = [
       { key: 'observer', label: '1. 写档观察员（Observer：日常填表提取事实、人物、关系、伏笔与自定义表）' },
@@ -2259,6 +2417,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       { key: 'schemaBootstrap', label: '5. AI 读卡建表向导（Schema Bootstrap：建表结构与初始行生成）' },
       { key: 'tableSeed', label: '6. 自定义表初始行补齐（Table Seed：一键补齐单张表初始数据）' },
       { key: 'relationInfer', label: '7. 人物关系连线推演（Relation Infer：一键 AI 补全关系连线）' },
+      { key: 'decisionRouting', id: 'arc-prompt-dr-routing', label: '8. 决策路由提示词（Decision Router：是否深度查档、场景切换与候选初排）' },
+      { key: 'decisionAudit', id: 'arc-prompt-dr-audit', label: '9. 写档审核提示词（Decision Audit：写档草稿认知一致性与叙事框架审核）' },
+      { key: 'decisionRerank', id: 'arc-prompt-dr-rerank', label: '10. 候选重排提示词（Decision Rerank：归档候选记忆相关性重排）' },
     ];
     let mainApiStatusMsg = '';
     let obsStatusMsg = '';
@@ -2463,12 +2624,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const writeModelLabel = settings.observerApiConfig.useSameAsMain
           ? '同查档'
           : `${settings.observerApiConfig.model || '未填'}${settings.observerApiConfig.stream ? ' · SSE' : ''}`;
-        const reflModelLabel = settings.reflectorApiConfig?.useSameAsObserver !== false
-          ? '同写档'
-          : (settings.reflectorApiConfig?.model || '未填');
-        const epochModelLabel = settings.epochApiConfig?.useSameAsReflector !== false
-          ? '同反思'
-          : (settings.epochApiConfig?.model || '未填');
+        const reflModelLabel = settings.reflectorEnabled === false
+          ? '已关闭'
+          : (settings.reflectorApiConfig?.useSameAsObserver !== false
+            ? '同写档'
+            : (settings.reflectorApiConfig?.model || '未填'));
+        const epochModelLabel = settings.epochCompactionEnabled === false
+          ? '已关闭'
+          : (settings.epochApiConfig?.useSameAsReflector !== false
+            ? (settings.reflectorEnabled === false ? '同写档' : '同反思')
+            : (settings.epochApiConfig?.model || '未填'));
         const apiSummaryText = `查档: ${readModelLabel} · 写档: ${writeModelLabel} · 反思: ${reflModelLabel} · 压缩: ${epochModelLabel}${settings.decisionRouterConfig.enabled ? ' · 决策槽开' : ''}${settings.embeddingRecallConfig.enabled ? ' · 向量槽开' : ''}`;
 
         body.innerHTML = `
@@ -2480,18 +2645,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             <div class="arc-switch-grid">
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-enabled" ${settings.enabled ? 'checked' : ''}/> 启用 狐影笺 · FoxFolio 总开关</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-auto-archive" ${settings.autoArchiveEnabled !== false ? 'checked' : ''}/> 对话时后台自动归档填表</label>
+              <label class="arc-switch-pill"><input type="checkbox" id="arc-reflector-enabled" ${settings.reflectorEnabled !== false ? 'checked' : ''}/> 启用周期反思 (Reflector)（可关闭，不影响宏观篇章压缩）</label>
+              <label class="arc-switch-pill"><input type="checkbox" id="arc-epoch-enabled" ${settings.epochCompactionEnabled !== false ? 'checked' : ''}/> 启用宏观篇章自动压缩 (Epoch Compactor)</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-skip-latest" ${settings.skipLatestFloor !== false ? 'checked' : ''}/> 跳过最新楼（方便刷 Swipe）</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-auto-refresh-static" ${settings.autoRefreshStaticPrefix !== false ? 'checked' : ''}/> 改动后自动刷新静态快照</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-observer-wb-init" ${settings.observerWorldbookInit === true ? 'checked' : ''}/> 填表/重填附带出场角色世界书初始化</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-auto-sync-wb" ${settings.autoSyncDynamicWorldbook === true ? 'checked' : ''}/> 自动同步动态世界书副本（角色记忆+世界变化）</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-native-regex" ${settings.useNativeRegex ? 'checked' : ''}/> 优先调用酒馆原生正则清洗</label>
+              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-raw-recall" ${settings.rawFloorRecallEnabled !== false ? 'checked' : ''}/> 精准命中旧事时直传完整原楼正文（进 @D1，不毁前缀缓存）</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-show-orb" ${settings.showFloatingOrb !== false ? 'checked' : ''}/> 显示悬浮玉狐球入口</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-show-wand" ${settings.showWandMenuEntry !== false ? 'checked' : ''}/> 在魔法棒菜单显示入口</label>
             </div>
             <div class="arc-action-split">
               <div class="arc-action-group">
                 <button class="arc-btn primary" id="arc-run-backfill" ${status.backfillRunning ? 'disabled' : ''}>▶️ 立即补档 (${status.pendingFloors.length} 待归档)</button>
-                <button class="arc-btn" id="arc-run-manual-reflector">🧠 手动反思/压缩</button>
+                <button class="arc-btn" id="arc-run-manual-reflector" ${settings.reflectorEnabled === false ? 'disabled title="周期反思已关闭（可在上方重新开启）"' : ''}>🧠 手动反思</button>
+                <button class="arc-btn" id="arc-manual-epoch-compact">📦 手动压缩篇章</button>
                 <button class="arc-btn" id="arc-sync-wb-now" title="把角色记忆、历史变化与世界演化同步为当前聊天专属世界书副本">📚 同步动态世界书</button>
                 <button class="arc-btn warn" id="arc-toggle-pause">${status.backfillPaused ? '▶️ 恢复补档' : '⏸️ 暂停补档'}</button>
                 <button class="arc-btn" id="arc-run-selfcheck">🧪 宿主自检</button>
@@ -2554,6 +2723,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                   <input class="arc-input" type="number" id="arc-cfg-timeout-sec" min="10" max="3600" style="flex:1;" value="${escapeHtml(Math.max(10, Math.round((Number(settings.requestTimeoutSec) || Math.round((Number(settings.observerApiConfig?.timeoutMs) || 600000) / 1000)))))}"/>
                   <input class="arc-input" type="number" id="arc-cfg-custom-budget" style="flex:1;${settings.budgetPreset === 'custom' ? '' : 'display:none;'}" title="自定义预算词元数" value="${escapeHtml(settings.customBudgetTokens)}"/>
                 </div>
+              </label>
+            </div>
+            <div class="arc-grid-2" style="margin-top:8px;">
+              <label class="arc-field">
+                <span>旧楼原文回捞上限楼数（1~4 楼）</span>
+                <input class="arc-input" type="number" id="arc-cfg-raw-recall-floors" min="1" max="4" value="${escapeHtml(Math.max(1, Math.min(4, Math.floor(Number(settings.rawFloorRecallMaxFloors) || 2))))}"/>
+              </label>
+              <label class="arc-field">
+                <span>单次回捞原文总字数上限（4000~40000 字）</span>
+                <input class="arc-input" type="number" id="arc-cfg-raw-recall-chars" min="4000" max="40000" step="1000" value="${escapeHtml(Math.max(4000, Math.min(40000, Math.floor(Number(settings.rawFloorRecallMaxChars) || 18000))))}"/>
               </label>
             </div>
           </div>
@@ -2661,7 +2840,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                   </div>
                 ` : ''}
                 <div class="arc-toolbar" style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(196,152,74,0.3);">
-                  <label><input type="checkbox" id="arc-epoch-same" ${settings.epochApiConfig?.useSameAsReflector !== false ? 'checked' : ''}/> 宏观压缩 Epoch Compactor 复用反思模型（取消可单独指定高质量大模型）</label>
+                  <label><input type="checkbox" id="arc-epoch-same" ${settings.epochApiConfig?.useSameAsReflector !== false ? 'checked' : ''}/> 宏观压缩 Epoch Compactor 复用反思模型（反思关闭时自动回退写档模型；取消可单独指定高质量大模型）</label>
                 </div>
                 ${settings.epochApiConfig?.useSameAsReflector === false ? `
                   <div class="arc-grid-3" style="margin-top:6px;">
@@ -2701,6 +2880,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                       <option value="gemini" ${settings.decisionRouterConfig.provider === 'gemini' ? 'selected' : ''}>协议：Gemini</option>
                       <option value="openai" ${settings.decisionRouterConfig.provider === 'openai' ? 'selected' : ''}>协议：OpenAI</option>
                     </select>
+                  </div>
+                  <div class="arc-toolbar" style="margin-top:4px;">
+                    <label><input type="checkbox" id="arc-dr-send-floor-text" ${settings.decisionRouterConfig.sendFloorTextInAudit ? 'checked' : ''}/> 审核时附带原始楼层正文（默认关，仅审结构化草稿防误触）</label>
                   </div>
                   <div class="arc-grid-2">
                     <input class="arc-input" id="arc-dr-url" placeholder="Base URL" value="${escapeHtml(settings.decisionRouterConfig.baseUrl || '')}"/>
@@ -2768,8 +2950,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           <div class="arc-card">
             <details id="arc-prompt-details" ${promptPanelOpen ? 'open' : ''}>
               <summary class="arc-card-title arc-collapsible-summary">
-                <span><span class="arc-summary-chevron">▸</span>📝 提示词自定义中心（全部 7 个 AI 系统提示词）</span>
-                <span class="arc-muted" style="font-weight:400;">${Object.values(settings.customPrompts || {}).filter(v => String(v || '').trim()).length} / 7 已自定义</span>
+                <span><span class="arc-summary-chevron">▸</span>📝 提示词自定义中心（全部 ${PROMPT_ITEMS.length} 个 AI 系统提示词）</span>
+                <span class="arc-muted" style="font-weight:400;">${Object.values(settings.customPrompts || {}).filter(v => String(v || '').trim()).length} / ${PROMPT_ITEMS.length} 已自定义</span>
               </summary>
               <div class="arc-muted" style="margin:8px 0;">留空或与默认一致时自动使用内置提示词；修改后点下方「💾 保存全部提示词」即时生效，建议保留 JSON 输出结构说明以免解析失败。</div>
               ${PROMPT_ITEMS.map(item => {
@@ -2781,7 +2963,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                       <strong style="font-size:12.5px;">${escapeHtml(item.label)} ${customVal ? '<span class="arc-tag warn">已自定义</span>' : '<span class="arc-tag muted">默认</span>'}</strong>
                       <button class="arc-btn arc-prompt-reset" data-pkey="${escapeHtml(item.key)}" style="padding:2px 8px;font-size:11px;">↩️ 恢复默认</button>
                     </div>
-                    <textarea class="arc-input arc-prompt-ta" data-pkey="${escapeHtml(item.key)}" rows="5" style="width:100%;font-family:monospace;font-size:12px;line-height:1.45;resize:vertical;">${escapeHtml(shownVal)}</textarea>
+                    <textarea class="arc-input arc-prompt-ta" ${item.id ? `id="${escapeHtml(item.id)}" ` : ''}data-pkey="${escapeHtml(item.key)}" placeholder="${escapeHtml(DEFAULT_PROMPT_MAP[item.key] || '')}" rows="5" style="width:100%;font-family:monospace;font-size:12px;line-height:1.45;resize:vertical;">${escapeHtml(shownVal)}</textarea>
                   </div>
                 `;
               }).join('')}
@@ -3615,6 +3797,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           customBudgetTokens: Number(backdrop.querySelector('#arc-cfg-custom-budget')?.value) || 18000,
           subagentGateMode: backdrop.querySelector('#arc-cfg-gate')?.value || 'auto',
           useNativeRegex: Boolean(backdrop.querySelector('#arc-cfg-native-regex')?.checked),
+          rawFloorRecallEnabled: backdrop.querySelector('#arc-cfg-raw-recall') ? Boolean(backdrop.querySelector('#arc-cfg-raw-recall').checked) : (controller.getSettings().rawFloorRecallEnabled !== false),
+          rawFloorRecallMaxFloors: Math.max(1, Math.min(4, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-floors')?.value) || 2))),
+          rawFloorRecallMaxChars: Math.max(4000, Math.min(40000, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-chars')?.value) || 18000))),
           autoArchiveEnabled: Boolean(backdrop.querySelector('#arc-cfg-auto-archive')?.checked),
           archiveEveryNFloors: Math.max(1, Math.min(50, Math.floor(Number(backdrop.querySelector('#arc-cfg-archive-every')?.value) || 1))),
           skipLatestFloor: Boolean(backdrop.querySelector('#arc-cfg-skip-latest')?.checked),
@@ -3623,6 +3808,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           autoSyncDynamicWorldbook: Boolean(backdrop.querySelector('#arc-cfg-auto-sync-wb')?.checked),
           showFloatingOrb: backdrop.querySelector('#arc-cfg-show-orb') ? Boolean(backdrop.querySelector('#arc-cfg-show-orb').checked) : (controller.getSettings().showFloatingOrb !== false),
           showWandMenuEntry: backdrop.querySelector('#arc-cfg-show-wand') ? Boolean(backdrop.querySelector('#arc-cfg-show-wand').checked) : (controller.getSettings().showWandMenuEntry !== false),
+          reflectorEnabled: backdrop.querySelector('#arc-reflector-enabled') ? Boolean(backdrop.querySelector('#arc-reflector-enabled').checked) : (controller.getSettings().reflectorEnabled !== false),
+          epochCompactionEnabled: backdrop.querySelector('#arc-epoch-enabled') ? Boolean(backdrop.querySelector('#arc-epoch-enabled').checked) : (controller.getSettings().epochCompactionEnabled !== false),
           reflectorInterval: Math.max(0, Math.min(100, Math.floor(Number(backdrop.querySelector('#arc-cfg-reflector-interval')?.value) || 0))),
           requestTimeoutSec: timeoutSec,
           apiConfig: {
@@ -3663,6 +3850,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           decisionRouterConfig: {
             enabled: Boolean(backdrop.querySelector('#arc-dr-enabled')?.checked),
             strictHaltOnError: Boolean(backdrop.querySelector('#arc-dr-strict')?.checked),
+            sendFloorTextInAudit: Boolean(backdrop.querySelector('#arc-dr-send-floor-text')?.checked),
             provider: backdrop.querySelector('#arc-dr-provider')?.value || 'auto',
             baseUrl: backdrop.querySelector('#arc-dr-url')?.value?.trim() || '',
             model: backdrop.querySelector('#arc-dr-model')?.value?.trim() || '',
@@ -3713,9 +3901,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             schemaBootstrap: '',
             tableSeed: '',
             relationInfer: '',
+            decisionRouting: '',
+            decisionAudit: '',
+            decisionRerank: '',
           },
         });
-        promptStatusMsg = '✅ 全部 7 个提示词已恢复为内置默认';
+        promptStatusMsg = `✅ 全部 ${PROMPT_ITEMS.length} 个提示词已恢复为内置默认`;
         render();
       });
       backdrop.querySelectorAll('.arc-prompt-reset').forEach(btn => {
@@ -3750,7 +3941,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           render();
         });
       }
-      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-native-regex', '#arc-cfg-auto-archive', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
+      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
         backdrop.querySelector(sel)?.addEventListener('change', async () => {
           saveOverviewForm();
           await controller.syncWaterlineNow();
@@ -3861,10 +4052,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const btn = e.currentTarget;
         const orig = btn.textContent;
         btn.disabled = true;
-        btn.textContent = '⏳ 反思/压缩中...';
+        btn.textContent = '⏳ 反思中...';
         try {
           const res = await controller.runManualReflector({ onlyTouchedPeers: true });
-          if (res?.error) {
+          if (res?.disabled) {
+            btn.disabled = false;
+            btn.textContent = orig;
+          } else if (res?.error) {
             alert(`反思失败: ${res.error}`);
           } else {
             alert(res?.ran
@@ -3874,6 +4068,32 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           render();
         } catch (err) {
           alert(`反思失败: ${err.message}`);
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      });
+      backdrop.querySelector('#arc-manual-epoch-compact')?.addEventListener('click', async e => {
+        saveOverviewForm();
+        const btn = e.currentTarget;
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '⏳ 压缩篇章中...';
+        try {
+          const res = await controller.runManualEpochCompaction();
+          if (res?.error) {
+            alert(`篇章压缩失败: ${res.error}`);
+          } else if (res?.ran) {
+            alert(`篇章压缩完成：已生成新篇章 ${res.createdEpochId || ''}${res.dormantPeers?.length ? `，休眠角色 ${res.dormantPeers.length} 位` : ''}`);
+          } else if (res?.skippedBySafety) {
+            alert('本次篇章压缩被模型安全策略拦截，未修改现有记录。');
+          } else if (res?.stale) {
+            alert('聊天会话已切换或重置，本次篇章压缩已取消。');
+          } else {
+            alert(`当前活跃观察词元尚未达到压缩阈值，无需压缩${res?.dormantPeers?.length ? `（已完成 ${res.dormantPeers.length} 位角色休眠转换）` : ''}。`);
+          }
+          render();
+        } catch (err) {
+          alert(`篇章压缩失败: ${err.message}`);
           btn.disabled = false;
           btn.textContent = orig;
         }
@@ -4805,7 +5025,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           <span>📚 同步动态世界书</span>
         </button>
         <button type="button" class="arc-qm-btn" id="arc-qm-reflect">
-          <span>🧠 手动反思 / 压缩</span>
+          <span>🧠 手动反思</span>
+        </button>
+        <button type="button" class="arc-qm-btn" id="arc-qm-epoch-compact">
+          <span>📦 手动压缩篇章</span>
         </button>
         <div class="arc-qm-msg" id="arc-qm-msg" style="display:none;"></div>
       `;
@@ -4892,13 +5115,31 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       menu.querySelector('#arc-qm-reflect')?.addEventListener('click', async e => {
         const btn = e.currentTarget;
         btn.disabled = true;
-        setMsg('⏳ 正在反思 / 压缩...');
+        setMsg('⏳ 正在反思...');
         try {
           const res = await controller.runManualReflector({ onlyTouchedPeers: true });
-          if (res?.error) setMsg(`❌ ${res.error}`);
+          if (res?.disabled) setMsg(`ℹ️ ${res.error}`);
+          else if (res?.error) setMsg(`❌ ${res.error}`);
           else setMsg(res?.ran ? `✅ 反思完成（更新关系 ${res.updatedRelations || 0} 条）` : 'ℹ️ 暂无新出场角色需反思');
         } catch (err) {
           setMsg(`❌ 反思失败：${err.message}`);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      menu.querySelector('#arc-qm-epoch-compact')?.addEventListener('click', async e => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        setMsg('⏳ 正在压缩篇章...');
+        try {
+          const res = await controller.runManualEpochCompaction();
+          if (res?.error) setMsg(`❌ ${res.error}`);
+          else if (res?.ran) setMsg(`✅ 已生成新篇章 ${res.createdEpochId || ''}`);
+          else if (res?.skippedBySafety) setMsg('⚠️ 压缩输出被安全策略拦截，未修改账本');
+          else setMsg('ℹ️ 当前活跃观察词元未达压缩阈值，无需压缩');
+        } catch (err) {
+          setMsg(`❌ 压缩失败：${err.message}`);
         } finally {
           btn.disabled = false;
         }

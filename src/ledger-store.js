@@ -13,6 +13,7 @@ import {
 
 const NON_PRESENT_FRAMES = new Set(['flashback', 'dream', 'hypothetical', 'ooc']);
 const VALID_PEER_STATUSES = new Set(['active', 'dormant', 'deceased', 'merged']);
+const VALID_BELIEF_SOURCE_TYPES = new Set(['hearsay', 'rumor_false', 'inferred', 'distorted']);
 const TIER_RANK = { transient: 0, recurring: 1, core: 2 };
 const ROW_META_KEYS = new Set(['sourceFloor', 'updatedFloor', 'lockedFields', 'fieldLockFloors', 'userLocked', 'updatedAt', '_fieldBackups']);
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -105,6 +106,124 @@ function resolveCanonicalPeerId(ledger, peerId) {
 function redirectPeerIdList(ledger, list) {
   if (!Array.isArray(list)) return [];
   return dedupeStrings(list.map(id => resolveCanonicalPeerId(ledger, id)));
+}
+
+function resolveBeliefPeerKey(ledger, rawKey) {
+  if (typeof rawKey !== 'string') return null;
+  const trimmed = rawKey.trim();
+  if (!trimmed || UNSAFE_KEYS.has(trimmed)) return null;
+  if (trimmed === 'user') return 'user';
+  const canonical = resolveCanonicalPeerId(ledger, trimmed);
+  if (
+    canonical &&
+    !UNSAFE_KEYS.has(canonical) &&
+    ledger?.peers &&
+    Object.prototype.hasOwnProperty.call(ledger.peers, canonical) &&
+    ledger.peers[canonical]
+  ) {
+    return canonical;
+  }
+  const peers = Object.values(ledger?.peers || {});
+  const matchedActive = peers.find(
+    p => p && p.status !== 'merged' && (p.name === trimmed || (Array.isArray(p.aliases) && p.aliases.includes(trimmed))),
+  );
+  if (matchedActive) {
+    const resolved = resolveCanonicalPeerId(ledger, matchedActive.id);
+    return resolved && !UNSAFE_KEYS.has(resolved) ? resolved : null;
+  }
+  const matchedAny = peers.find(
+    p => p && (p.name === trimmed || (Array.isArray(p.aliases) && p.aliases.includes(trimmed))),
+  );
+  if (matchedAny) {
+    const resolved = resolveCanonicalPeerId(ledger, matchedAny.id);
+    return resolved && !UNSAFE_KEYS.has(resolved) ? resolved : null;
+  }
+  return canonical && !UNSAFE_KEYS.has(canonical) ? canonical : null;
+}
+
+function normalizeBeliefOverrides(ledger, raw, floorNum) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [rawKey, entry] of Object.entries(raw)) {
+    if (UNSAFE_KEYS.has(rawKey)) continue;
+    const peerId = resolveBeliefPeerKey(ledger, rawKey);
+    if (!peerId || UNSAFE_KEYS.has(peerId)) continue;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    if (typeof entry.content !== 'string') continue;
+    const content = entry.content.trim();
+    if (!content) continue;
+    const rawSourceType = typeof entry.sourceType === 'string' ? entry.sourceType.trim() : '';
+    const sourceType = VALID_BELIEF_SOURCE_TYPES.has(rawSourceType) ? rawSourceType : 'distorted';
+    const sourcePeerId = typeof entry.sourcePeerId === 'string'
+      ? resolveBeliefPeerKey(ledger, entry.sourcePeerId)
+      : null;
+    const resolvedFloor = entry.floor !== undefined && Number.isFinite(Number(entry.floor))
+      ? Math.floor(Number(entry.floor))
+      : (Number.isFinite(floorNum) ? floorNum : undefined);
+    out[peerId] = {
+      content,
+      sourceType,
+      ...(sourcePeerId ? { sourcePeerId } : {}),
+      ...(resolvedFloor !== undefined ? { floor: resolvedFloor } : {}),
+    };
+  }
+  return out;
+}
+
+function normalizeConflictRumors(ledger, raw, floorNum) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [rawKey, list] of Object.entries(raw)) {
+    if (UNSAFE_KEYS.has(rawKey)) continue;
+    const peerId = resolveBeliefPeerKey(ledger, rawKey);
+    if (!peerId || UNSAFE_KEYS.has(peerId)) continue;
+    if (!Array.isArray(list)) continue;
+    const targetList = Array.isArray(out[peerId]) ? out[peerId] : [];
+    const seenContent = new Set(targetList.map(r => r.content));
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      if (typeof item.content !== 'string') continue;
+      const content = item.content.trim();
+      if (!content || seenContent.has(content)) continue;
+      seenContent.add(content);
+      const rawSourceType = typeof item.sourceType === 'string' ? item.sourceType.trim() : '';
+      const sourceType = VALID_BELIEF_SOURCE_TYPES.has(rawSourceType) ? rawSourceType : 'distorted';
+      const resolvedFloor = item.floor !== undefined && Number.isFinite(Number(item.floor))
+        ? Math.floor(Number(item.floor))
+        : (Number.isFinite(floorNum) ? floorNum : undefined);
+      targetList.push({
+        content,
+        sourceType,
+        ...(resolvedFloor !== undefined ? { floor: resolvedFloor } : {}),
+      });
+    }
+    if (targetList.length > 0) {
+      out[peerId] = targetList;
+    }
+  }
+  return out;
+}
+
+function mergeConflictRumorsMaps(existingMap, incomingMap) {
+  const out = {};
+  for (const [pid, list] of Object.entries(existingMap && typeof existingMap === 'object' ? existingMap : {})) {
+    if (UNSAFE_KEYS.has(pid) || !Array.isArray(list)) continue;
+    out[pid] = list.map(r => ({ ...r }));
+  }
+  for (const [pid, list] of Object.entries(incomingMap && typeof incomingMap === 'object' ? incomingMap : {})) {
+    if (UNSAFE_KEYS.has(pid) || !Array.isArray(list)) continue;
+    const existingList = Array.isArray(out[pid]) ? out[pid] : [];
+    const seenContent = new Set(existingList.map(r => r?.content));
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || !item.content || seenContent.has(item.content)) continue;
+      seenContent.add(item.content);
+      existingList.push({ ...item });
+    }
+    if (existingList.length > 0) {
+      out[pid] = existingList;
+    }
+  }
+  return out;
 }
 
 function normalizeFingerprintInput(fp) {
@@ -1139,6 +1258,8 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     if (!raw || typeof raw !== 'object') continue;
     const id = raw.id || generateShortUid('obs');
     const knownBy = redirectPeerIdList(ledger, raw.knownBy || ['user']);
+    const beliefOverrides = normalizeBeliefOverrides(ledger, raw.beliefOverrides, floorNum);
+    const conflictRumors = normalizeConflictRumors(ledger, raw.conflictRumors, floorNum);
     const normalized = {
       id,
       sourceFloor: floorNum,
@@ -1156,6 +1277,8 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
           floor: q.floor !== undefined ? q.floor : floorNum,
         }))
         : [],
+      ...(Object.keys(beliefOverrides).length > 0 ? { beliefOverrides } : {}),
+      ...(Object.keys(conflictRumors).length > 0 ? { conflictRumors } : {}),
       priority: raw.priority || 'normal',
       pinned: Boolean(raw.pinned),
       archived: Boolean(raw.archived),
@@ -1172,6 +1295,15 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
           'storyTime', 'frame', 'category', 'visibility', 'knownBy',
           'fact', 'claims', 'verifiedQuotes', 'priority', 'pinned', 'archived',
         ]);
+        if (!isFieldLocked(existing, 'beliefOverrides') && Object.keys(beliefOverrides).length > 0) {
+          existing.beliefOverrides = {
+            ...(existing.beliefOverrides && typeof existing.beliefOverrides === 'object' ? existing.beliefOverrides : {}),
+            ...beliefOverrides,
+          };
+        }
+        if (!isFieldLocked(existing, 'conflictRumors') && Object.keys(conflictRumors).length > 0) {
+          existing.conflictRumors = mergeConflictRumorsMaps(existing.conflictRumors, conflictRumors);
+        }
         if (existing.sourceFloor !== null) existing.sourceFloor = floorNum;
         existing.updatedFloor = floorNum;
       }
@@ -1283,6 +1415,89 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
   return { applied: true };
 }
 
+export function applyPeerLifecycleTransitions(ledger, currentFloor, dormancyThreshold = 40) {
+  if (!ledger || typeof ledger !== 'object') {
+    return { promotedPeers: [], dormantPeers: [] };
+  }
+  const floorNum = Number.isFinite(currentFloor) ? Math.floor(currentFloor) : Math.max(0, ledger.lastArchivedFloor ?? 0);
+  const threshold = Number.isFinite(dormancyThreshold) ? dormancyThreshold : 40;
+
+  const promotedPeers = evaluatePeerPromotions(ledger);
+
+  const dormantPeers = [];
+  for (const peer of Object.values(ledger.peers || {})) {
+    if (!peer || peer.status !== 'active') continue;
+    if (peer.tier !== 'recurring' && peer.tier !== 'core') continue;
+    if (peer.userLocked === true || isFieldLocked(peer, 'status')) continue;
+
+    const inactiveGap = floorNum - (peer.lastSeenFloor ?? -1);
+    if (inactiveGap > threshold && !peerHasOpenKnotOrActiveThread(ledger, peer.id)) {
+      peer.status = 'dormant';
+      dormantPeers.push(peer.id);
+    }
+  }
+
+  if (promotedPeers.length > 0 || dormantPeers.length > 0) {
+    ledger.staticPrefixSnapshot = null;
+    ledger.updatedAt = Date.now();
+  }
+
+  return { promotedPeers, dormantPeers };
+}
+
+export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSessionToken } = {}) {
+  if (expectedSessionToken && ledger?.sessionToken && expectedSessionToken !== ledger.sessionToken) {
+    return { applied: false, reason: 'stale_session_token' };
+  }
+  if (!ledger || typeof ledger !== 'object' || !epoch || typeof epoch !== 'object') {
+    return { applied: false, reason: 'invalid_epoch' };
+  }
+
+  const floorNum = Number.isFinite(currentFloor) ? Math.floor(currentFloor) : Math.max(0, ledger.lastArchivedFloor ?? 0);
+  if (!Array.isArray(ledger.epochs)) ledger.epochs = [];
+  if (!Array.isArray(ledger.observations)) ledger.observations = [];
+
+  const epochId = epoch.id || generateShortUid('ep');
+  const foldedIds = new Set(Array.isArray(epoch.foldedObservationIds) ? epoch.foldedObservationIds : []);
+  const startFloor = epoch.startFloor ?? 0;
+  const endFloor = epoch.endFloor ?? floorNum;
+
+  if (epoch.archiveRange === true) {
+    for (const obs of ledger.observations) {
+      if (obs.sourceFloor != null && obs.sourceFloor >= startFloor && obs.sourceFloor <= endFloor) {
+        foldedIds.add(obs.id);
+      }
+    }
+  }
+
+  for (const obs of ledger.observations) {
+    if (foldedIds.has(obs.id)) {
+      obs.archived = true;
+      obs.epochId = epochId;
+    }
+  }
+
+  ledger.epochs.push({
+    id: epochId,
+    title: epoch.title || `Epoch ${ledger.epochs.length + 1}`,
+    startFloor,
+    endFloor,
+    summary: epoch.summary || '',
+    keyTurns: Array.isArray(epoch.keyTurns) ? [...epoch.keyTurns] : [],
+    consequences: Array.isArray(epoch.consequences) ? [...epoch.consequences] : [],
+    representativeQuoteIds: Array.isArray(epoch.representativeQuoteIds) ? [...epoch.representativeQuoteIds] : [],
+    foldedObservationIds: [...foldedIds],
+    sourceFloor: floorNum,
+    createdAt: Date.now(),
+    userLocked: Boolean(epoch.userLocked),
+  });
+
+  ledger.staticPrefixSnapshot = null;
+  ledger.updatedAt = Date.now();
+
+  return { applied: true, createdEpochId: epochId };
+}
+
 export function applyReflectorUpdate(ledger, update = {}, options = {}) {
   const { currentFloor, dormancyThreshold = 40, expectedSessionToken } = options || {};
   if (expectedSessionToken && ledger.sessionToken && expectedSessionToken !== ledger.sessionToken) {
@@ -1334,45 +1549,14 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
   let createdEpochId;
   const epochDraft = safeUpdate.epoch || safeUpdate.createEpoch;
   if (epochDraft && typeof epochDraft === 'object') {
-    const epochId = epochDraft.id || generateShortUid('ep');
-    const foldedIds = new Set(Array.isArray(epochDraft.foldedObservationIds) ? epochDraft.foldedObservationIds : []);
-    const startFloor = epochDraft.startFloor ?? 0;
-    const endFloor = epochDraft.endFloor ?? floorNum;
-
-    if (epochDraft.archiveRange === true) {
-      for (const obs of ledger.observations) {
-        if (obs.sourceFloor != null && obs.sourceFloor >= startFloor && obs.sourceFloor <= endFloor) {
-          foldedIds.add(obs.id);
-        }
-      }
+    const epochRes = applyEpochCompaction(ledger, epochDraft, { currentFloor: floorNum, expectedSessionToken });
+    if (epochRes.applied) {
+      createdEpochId = epochRes.createdEpochId;
     }
-
-    for (const obs of ledger.observations) {
-      if (foldedIds.has(obs.id)) {
-        obs.archived = true;
-        obs.epochId = epochId;
-      }
-    }
-
-    ledger.epochs.push({
-      id: epochId,
-      title: epochDraft.title || `Epoch ${ledger.epochs.length + 1}`,
-      startFloor,
-      endFloor,
-      summary: epochDraft.summary || '',
-      keyTurns: Array.isArray(epochDraft.keyTurns) ? [...epochDraft.keyTurns] : [],
-      consequences: Array.isArray(epochDraft.consequences) ? [...epochDraft.consequences] : [],
-      representativeQuoteIds: Array.isArray(epochDraft.representativeQuoteIds) ? [...epochDraft.representativeQuoteIds] : [],
-      foldedObservationIds: [...foldedIds],
-      sourceFloor: floorNum,
-      createdAt: Date.now(),
-      userLocked: Boolean(epochDraft.userLocked),
-    });
-    createdEpochId = epochId;
   }
 
-  // 5. Explicit & rule-based peer promotions
-  const promotedPeers = evaluatePeerPromotions(ledger);
+  // 5. Explicit & rule-based peer promotions + 6. Dormancy sweep
+  const explicitPromoted = [];
   if (Array.isArray(safeUpdate.promotePeers)) {
     for (const item of safeUpdate.promotePeers) {
       const pid = resolveCanonicalPeerId(ledger, typeof item === 'string' ? item : item?.peerId);
@@ -1381,23 +1565,14 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
       if (!peer || peer.userLocked || isFieldLocked(peer, 'tier')) continue;
       if ((TIER_RANK[targetTier] ?? 0) > (TIER_RANK[peer.tier] ?? 0)) {
         peer.tier = targetTier;
-        if (!promotedPeers.includes(pid)) promotedPeers.push(pid);
+        if (!explicitPromoted.includes(pid)) explicitPromoted.push(pid);
       }
     }
   }
-
-  // 6. Dormancy sweep for active recurring/core peers inactive > dormancyThreshold with zero open knots / active threads
-  const dormantPeers = [];
-  for (const peer of Object.values(ledger.peers || {})) {
-    if (!peer || peer.status !== 'active') continue;
-    if (peer.tier !== 'recurring' && peer.tier !== 'core') continue;
-    if (peer.userLocked === true || isFieldLocked(peer, 'status')) continue;
-
-    const inactiveGap = floorNum - (peer.lastSeenFloor ?? -1);
-    if (inactiveGap > threshold && !peerHasOpenKnotOrActiveThread(ledger, peer.id)) {
-      peer.status = 'dormant';
-      dormantPeers.push(peer.id);
-    }
+  const { promotedPeers: rulePromoted, dormantPeers } = applyPeerLifecycleTransitions(ledger, floorNum, threshold);
+  const promotedPeers = [...rulePromoted];
+  for (const pid of explicitPromoted) {
+    if (!promotedPeers.includes(pid)) promotedPeers.push(pid);
   }
 
   // 7. Reflector cycle invalidates frozen static prefix snapshot
@@ -1564,6 +1739,44 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
           redirectedCount++;
         }
       }
+    }
+    if (obs.beliefOverrides && typeof obs.beliefOverrides === 'object') {
+      if (Object.prototype.hasOwnProperty.call(obs.beliefOverrides, sourcePeerId)) {
+        if (!Object.prototype.hasOwnProperty.call(obs.beliefOverrides, canonicalTargetId)) {
+          obs.beliefOverrides[canonicalTargetId] = obs.beliefOverrides[sourcePeerId];
+        }
+        delete obs.beliefOverrides[sourcePeerId];
+        redirectedCount++;
+      }
+      for (const override of Object.values(obs.beliefOverrides)) {
+        if (override && typeof override === 'object' && override.sourcePeerId === sourcePeerId) {
+          override.sourcePeerId = canonicalTargetId;
+          redirectedCount++;
+        }
+      }
+    }
+    if (
+      obs.conflictRumors &&
+      typeof obs.conflictRumors === 'object' &&
+      Object.prototype.hasOwnProperty.call(obs.conflictRumors, sourcePeerId)
+    ) {
+      const srcList = Array.isArray(obs.conflictRumors[sourcePeerId]) ? obs.conflictRumors[sourcePeerId] : [];
+      const tgtList = Array.isArray(obs.conflictRumors[canonicalTargetId]) ? obs.conflictRumors[canonicalTargetId] : [];
+      const seenContent = new Set(tgtList.map(r => r?.content));
+      const mergedList = [...tgtList];
+      for (const r of srcList) {
+        if (!r || typeof r !== 'object' || !r.content || seenContent.has(r.content)) continue;
+        seenContent.add(r.content);
+        mergedList.push(r);
+      }
+      if (mergedList.length > 0) {
+        obs.conflictRumors[canonicalTargetId] = mergedList;
+      }
+      delete obs.conflictRumors[sourcePeerId];
+      if (Object.keys(obs.conflictRumors).length === 0) {
+        delete obs.conflictRumors;
+      }
+      redirectedCount++;
     }
   }
 
