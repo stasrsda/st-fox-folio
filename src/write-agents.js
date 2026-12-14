@@ -33,6 +33,8 @@ import {
 import {
   applyObserverDelta,
   applyReflectorUpdate,
+  applyEpochCompaction,
+  applyPeerLifecycleTransitions,
 } from './ledger-store.js';
 
 const VALID_FRAMES = new Set(['present', 'flashback', 'dream', 'hypothetical', 'ooc']);
@@ -899,7 +901,7 @@ async function runEpochCompactionIfNeeded({
   });
 
   if (llmOutcome.stale) return { stale: true };
-  if (llmOutcome.skippedBySafety) return { epoch: null };
+  if (llmOutcome.skippedBySafety) return { epoch: null, skippedBySafety: true };
 
   const parsed = llmOutcome.parsed;
   return {
@@ -920,6 +922,71 @@ async function runEpochCompactionIfNeeded({
 }
 
 /**
+ * Runs standalone deterministic peer lifecycle transitions and optional Epoch compaction
+ * without invoking any Dialectic Reflector LLM calls.
+ *
+ * @param {object} params
+ * @returns {Promise<{ ran: boolean, stale?: boolean, skippedBySafety?: boolean, createdEpochId?: string, promotedPeers: string[], dormantPeers: string[] }>}
+ */
+export async function runStandaloneEpochCompaction({
+  ledger,
+  currentFloor,
+  apiConfig,
+  staticBudgetTokens = DEFAULT_STATIC_BUDGET_TOKENS,
+  expectedSessionToken,
+  customEpochPrompt = '',
+  dormancyThreshold = 40,
+  signal,
+} = {}) {
+  if (isSessionTokenStale(ledger, expectedSessionToken)) {
+    return { ran: false, stale: true, promotedPeers: [], dormantPeers: [] };
+  }
+  if (!ledger || !apiConfig) {
+    return { ran: false, promotedPeers: [], dormantPeers: [] };
+  }
+
+  const floorNum = Number.isFinite(currentFloor) ? Math.floor(currentFloor) : Math.max(0, ledger.lastArchivedFloor ?? 0);
+  const { promotedPeers, dormantPeers } = ledger.peers
+    ? applyPeerLifecycleTransitions(ledger, floorNum, dormancyThreshold)
+    : { promotedPeers: [], dormantPeers: [] };
+
+  const compactionOutcome = await runEpochCompactionIfNeeded({
+    ledger,
+    currentFloor: floorNum,
+    apiConfig,
+    staticBudgetTokens,
+    expectedSessionToken,
+    customEpochPrompt,
+    signal,
+  });
+
+  if (compactionOutcome.stale || isSessionTokenStale(ledger, expectedSessionToken)) {
+    return { ran: false, stale: true, promotedPeers, dormantPeers };
+  }
+  if (compactionOutcome.skippedBySafety) {
+    return { ran: false, skippedBySafety: true, promotedPeers, dormantPeers };
+  }
+  if (!compactionOutcome.epoch) {
+    return { ran: false, promotedPeers, dormantPeers };
+  }
+
+  const commitRes = applyEpochCompaction(ledger, compactionOutcome.epoch, {
+    currentFloor: floorNum,
+    expectedSessionToken,
+  });
+  if (commitRes.reason === 'stale_session_token') {
+    return { ran: false, stale: true, promotedPeers, dormantPeers };
+  }
+
+  return {
+    ran: Boolean(commitRes.applied),
+    ...(commitRes.createdEpochId ? { createdEpochId: commitRes.createdEpochId } : {}),
+    promotedPeers,
+    dormantPeers,
+  };
+}
+
+/**
  * Runs per-peer knownBy-isolated Dialectic Reflection and optional Epoch compaction.
  *
  * @param {object} params
@@ -930,6 +997,7 @@ export async function runDialecticReflector({
   currentFloor,
   apiConfig,
   epochApiConfig = null,
+  enableEpochCompaction = true,
   decisionRouter,
   staticBudgetTokens = DEFAULT_STATIC_BUDGET_TOKENS,
   expectedSessionToken,
@@ -1067,15 +1135,17 @@ export async function runDialecticReflector({
     return emptyResult;
   }
 
-  const compactionOutcome = await runEpochCompactionIfNeeded({
-    ledger,
-    currentFloor,
-    apiConfig: epochApiConfig || apiConfig,
-    staticBudgetTokens,
-    expectedSessionToken,
-    customEpochPrompt,
-    signal,
-  });
+  const compactionOutcome = enableEpochCompaction
+    ? await runEpochCompactionIfNeeded({
+        ledger,
+        currentFloor,
+        apiConfig: epochApiConfig || apiConfig,
+        staticBudgetTokens,
+        expectedSessionToken,
+        customEpochPrompt,
+        signal,
+      })
+    : { epoch: null };
 
   if (compactionOutcome.stale || isSessionTokenStale(ledger, expectedSessionToken)) {
     return emptyResult;

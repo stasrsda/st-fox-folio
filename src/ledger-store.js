@@ -1409,6 +1409,89 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
   return { applied: true };
 }
 
+export function applyPeerLifecycleTransitions(ledger, currentFloor, dormancyThreshold = 40) {
+  if (!ledger || typeof ledger !== 'object') {
+    return { promotedPeers: [], dormantPeers: [] };
+  }
+  const floorNum = Number.isFinite(currentFloor) ? Math.floor(currentFloor) : Math.max(0, ledger.lastArchivedFloor ?? 0);
+  const threshold = Number.isFinite(dormancyThreshold) ? dormancyThreshold : 40;
+
+  const promotedPeers = evaluatePeerPromotions(ledger);
+
+  const dormantPeers = [];
+  for (const peer of Object.values(ledger.peers || {})) {
+    if (!peer || peer.status !== 'active') continue;
+    if (peer.tier !== 'recurring' && peer.tier !== 'core') continue;
+    if (peer.userLocked === true || isFieldLocked(peer, 'status')) continue;
+
+    const inactiveGap = floorNum - (peer.lastSeenFloor ?? -1);
+    if (inactiveGap > threshold && !peerHasOpenKnotOrActiveThread(ledger, peer.id)) {
+      peer.status = 'dormant';
+      dormantPeers.push(peer.id);
+    }
+  }
+
+  if (promotedPeers.length > 0 || dormantPeers.length > 0) {
+    ledger.staticPrefixSnapshot = null;
+    ledger.updatedAt = Date.now();
+  }
+
+  return { promotedPeers, dormantPeers };
+}
+
+export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSessionToken } = {}) {
+  if (expectedSessionToken && ledger?.sessionToken && expectedSessionToken !== ledger.sessionToken) {
+    return { applied: false, reason: 'stale_session_token' };
+  }
+  if (!ledger || typeof ledger !== 'object' || !epoch || typeof epoch !== 'object') {
+    return { applied: false, reason: 'invalid_epoch' };
+  }
+
+  const floorNum = Number.isFinite(currentFloor) ? Math.floor(currentFloor) : Math.max(0, ledger.lastArchivedFloor ?? 0);
+  if (!Array.isArray(ledger.epochs)) ledger.epochs = [];
+  if (!Array.isArray(ledger.observations)) ledger.observations = [];
+
+  const epochId = epoch.id || generateShortUid('ep');
+  const foldedIds = new Set(Array.isArray(epoch.foldedObservationIds) ? epoch.foldedObservationIds : []);
+  const startFloor = epoch.startFloor ?? 0;
+  const endFloor = epoch.endFloor ?? floorNum;
+
+  if (epoch.archiveRange === true) {
+    for (const obs of ledger.observations) {
+      if (obs.sourceFloor != null && obs.sourceFloor >= startFloor && obs.sourceFloor <= endFloor) {
+        foldedIds.add(obs.id);
+      }
+    }
+  }
+
+  for (const obs of ledger.observations) {
+    if (foldedIds.has(obs.id)) {
+      obs.archived = true;
+      obs.epochId = epochId;
+    }
+  }
+
+  ledger.epochs.push({
+    id: epochId,
+    title: epoch.title || `Epoch ${ledger.epochs.length + 1}`,
+    startFloor,
+    endFloor,
+    summary: epoch.summary || '',
+    keyTurns: Array.isArray(epoch.keyTurns) ? [...epoch.keyTurns] : [],
+    consequences: Array.isArray(epoch.consequences) ? [...epoch.consequences] : [],
+    representativeQuoteIds: Array.isArray(epoch.representativeQuoteIds) ? [...epoch.representativeQuoteIds] : [],
+    foldedObservationIds: [...foldedIds],
+    sourceFloor: floorNum,
+    createdAt: Date.now(),
+    userLocked: Boolean(epoch.userLocked),
+  });
+
+  ledger.staticPrefixSnapshot = null;
+  ledger.updatedAt = Date.now();
+
+  return { applied: true, createdEpochId: epochId };
+}
+
 export function applyReflectorUpdate(ledger, update = {}, options = {}) {
   const { currentFloor, dormancyThreshold = 40, expectedSessionToken } = options || {};
   if (expectedSessionToken && ledger.sessionToken && expectedSessionToken !== ledger.sessionToken) {
@@ -1460,45 +1543,14 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
   let createdEpochId;
   const epochDraft = safeUpdate.epoch || safeUpdate.createEpoch;
   if (epochDraft && typeof epochDraft === 'object') {
-    const epochId = epochDraft.id || generateShortUid('ep');
-    const foldedIds = new Set(Array.isArray(epochDraft.foldedObservationIds) ? epochDraft.foldedObservationIds : []);
-    const startFloor = epochDraft.startFloor ?? 0;
-    const endFloor = epochDraft.endFloor ?? floorNum;
-
-    if (epochDraft.archiveRange === true) {
-      for (const obs of ledger.observations) {
-        if (obs.sourceFloor != null && obs.sourceFloor >= startFloor && obs.sourceFloor <= endFloor) {
-          foldedIds.add(obs.id);
-        }
-      }
+    const epochRes = applyEpochCompaction(ledger, epochDraft, { currentFloor: floorNum, expectedSessionToken });
+    if (epochRes.applied) {
+      createdEpochId = epochRes.createdEpochId;
     }
-
-    for (const obs of ledger.observations) {
-      if (foldedIds.has(obs.id)) {
-        obs.archived = true;
-        obs.epochId = epochId;
-      }
-    }
-
-    ledger.epochs.push({
-      id: epochId,
-      title: epochDraft.title || `Epoch ${ledger.epochs.length + 1}`,
-      startFloor,
-      endFloor,
-      summary: epochDraft.summary || '',
-      keyTurns: Array.isArray(epochDraft.keyTurns) ? [...epochDraft.keyTurns] : [],
-      consequences: Array.isArray(epochDraft.consequences) ? [...epochDraft.consequences] : [],
-      representativeQuoteIds: Array.isArray(epochDraft.representativeQuoteIds) ? [...epochDraft.representativeQuoteIds] : [],
-      foldedObservationIds: [...foldedIds],
-      sourceFloor: floorNum,
-      createdAt: Date.now(),
-      userLocked: Boolean(epochDraft.userLocked),
-    });
-    createdEpochId = epochId;
   }
 
-  // 5. Explicit & rule-based peer promotions
-  const promotedPeers = evaluatePeerPromotions(ledger);
+  // 5. Explicit & rule-based peer promotions + 6. Dormancy sweep
+  const explicitPromoted = [];
   if (Array.isArray(safeUpdate.promotePeers)) {
     for (const item of safeUpdate.promotePeers) {
       const pid = resolveCanonicalPeerId(ledger, typeof item === 'string' ? item : item?.peerId);
@@ -1507,23 +1559,14 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
       if (!peer || peer.userLocked || isFieldLocked(peer, 'tier')) continue;
       if ((TIER_RANK[targetTier] ?? 0) > (TIER_RANK[peer.tier] ?? 0)) {
         peer.tier = targetTier;
-        if (!promotedPeers.includes(pid)) promotedPeers.push(pid);
+        if (!explicitPromoted.includes(pid)) explicitPromoted.push(pid);
       }
     }
   }
-
-  // 6. Dormancy sweep for active recurring/core peers inactive > dormancyThreshold with zero open knots / active threads
-  const dormantPeers = [];
-  for (const peer of Object.values(ledger.peers || {})) {
-    if (!peer || peer.status !== 'active') continue;
-    if (peer.tier !== 'recurring' && peer.tier !== 'core') continue;
-    if (peer.userLocked === true || isFieldLocked(peer, 'status')) continue;
-
-    const inactiveGap = floorNum - (peer.lastSeenFloor ?? -1);
-    if (inactiveGap > threshold && !peerHasOpenKnotOrActiveThread(ledger, peer.id)) {
-      peer.status = 'dormant';
-      dormantPeers.push(peer.id);
-    }
+  const { promotedPeers: rulePromoted, dormantPeers } = applyPeerLifecycleTransitions(ledger, floorNum, threshold);
+  const promotedPeers = [...rulePromoted];
+  for (const pid of explicitPromoted) {
+    if (!promotedPeers.includes(pid)) promotedPeers.push(pid);
   }
 
   // 7. Reflector cycle invalidates frozen static prefix snapshot
