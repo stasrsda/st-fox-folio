@@ -252,10 +252,75 @@ describe('One-Click Setup (New Card & Old Card Takeover)', () => {
     }
   });
 
-  it('4. UI exposes one-click buttons in both Tab 1 and Orb Quick Menu', () => {
+  it('4. UI exposes one-click buttons, takeover switch, and segmented API console', () => {
     const indexSrc = fs.readFileSync(path.join(repoRoot, 'index.js'), 'utf8');
     assert.ok(indexSrc.includes('id="arc-oneclick-new"'));
     assert.ok(indexSrc.includes('id="arc-oneclick-takeover"'));
     assert.ok(indexSrc.includes('id="arc-qm-oneclick"'));
+    assert.ok(indexSrc.includes('id="arc-qm-toggle-enabled"'));
+    assert.ok(indexSrc.includes('id="arc-ext-enabled"'));
+    assert.ok(indexSrc.includes('arc-api-subtab'));
+    assert.ok(indexSrc.includes('arc-mode-seg-btn'));
+  });
+
+  it('5. Takeover switch clears injected prompts when disabled and restores on re-enable', async () => {
+    const ctx = makeMockCtx([{ is_user: false, mes: '开场白' }]);
+    const controller = createArcLedgerController({
+      getContext: () => ctx,
+      storageAdapter: createMemoryStorageAdapter(),
+    });
+    await controller.onChatChanged();
+    await controller.refreshStaticPrefix();
+    assert.ok(ctx._prompts.size > 0);
+
+    controller.updateSettings({ enabled: false });
+    assert.equal(controller.getRuntimeStatus().label, '未接管（已暂停）');
+    for (const val of ctx._prompts.values()) {
+      assert.equal(val, '');
+    }
+
+    controller.updateSettings({ enabled: true });
+    assert.equal(controller.getRuntimeStatus().label, '就绪');
+  });
+
+  it('6. Auto-update checks /api/extensions/version and auto-installs via /api/extensions/update when enabled', async () => {
+    const ctx = makeMockCtx([{ is_user: false, mes: '开场白' }]);
+    ctx.getRequestHeaders = () => ({ 'X-CSRF-Token': 'test-token' });
+    const calls = [];
+    const mockFetch = async (url, init) => {
+      calls.push({ url, body: JSON.parse(init?.body || '{}') });
+      if (url === '/api/extensions/version') {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { currentBranchName: 'main', currentCommitHash: '1111111', isUpToDate: false };
+          },
+        };
+      }
+      if (url === '/api/extensions/update') {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { isUpToDate: false, shortCommitHash: '2222222' };
+          },
+        };
+      }
+      throw new Error(`Unexpected url: ${url}`);
+    };
+
+    const controller = createArcLedgerController({
+      getContext: () => ctx,
+      storageAdapter: createMemoryStorageAdapter(),
+      fetchImpl: mockFetch,
+    });
+    controller.updateSettings({ autoInstallUpdate: true });
+
+    const info = await controller.checkForPluginUpdate({ force: true });
+    assert.equal(info.ok, true);
+    assert.equal(info.justUpdated, true);
+    assert.equal(info.currentCommitHash, '2222222');
+    assert.deepEqual(calls.map(c => c.url), ['/api/extensions/version', '/api/extensions/update']);
   });
 });

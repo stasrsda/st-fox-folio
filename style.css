@@ -1038,6 +1038,105 @@
 }
 
 /* Command Deck & Grouped Toggle Switches (Tab 1) */
+.arc-api-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.arc-api-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--arc-gold-line);
+  background: var(--arc-ivory-soft);
+  color: var(--arc-ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.arc-api-subtab:hover {
+  border-color: var(--arc-gold);
+}
+.arc-api-subtab.active {
+  background: var(--arc-jade-deep);
+  border-color: var(--arc-gold);
+  color: #fffdf7;
+  font-weight: 600;
+}
+:root[data-arc-theme="midnight_star"] .arc-api-subtab.active,
+:root[data-arc-theme="crimson_sakura"] .arc-api-subtab.active,
+:root[data-arc-theme="cyber_nebula"] .arc-api-subtab.active {
+  background: var(--arc-primary-grad);
+  color: var(--arc-primary-ink);
+}
+.arc-api-pane {
+  padding: 12px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--arc-gold-line);
+  background: var(--arc-ivory-card);
+}
+.arc-api-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.arc-mode-seg {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--arc-ivory-soft);
+  border: 1px solid var(--arc-gold-line);
+  gap: 4px;
+}
+.arc-mode-seg-btn {
+  padding: 5px 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--arc-ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.arc-mode-seg-btn:hover {
+  color: var(--arc-ink);
+}
+.arc-mode-seg-btn.active {
+  background: var(--arc-jade-deep);
+  border-color: var(--arc-gold);
+  color: #fffdf7;
+  font-weight: 600;
+}
+:root[data-arc-theme="midnight_star"] .arc-mode-seg-btn.active,
+:root[data-arc-theme="crimson_sakura"] .arc-mode-seg-btn.active,
+:root[data-arc-theme="cyber_nebula"] .arc-mode-seg-btn.active {
+  background: var(--arc-primary-grad);
+  color: var(--arc-primary-ink);
+}
+.arc-api-inherit-hint {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--arc-gold-line);
+  background: var(--arc-ivory-soft);
+  color: var(--arc-ink-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.arc-api-inherit-hint strong {
+  color: var(--arc-jade-deep);
+}
+#arc-ledger-topbar-badge.has-update .arc-dot {
+  background: #3b82f6;
+  box-shadow: 0 0 10px #3b82f6;
+}
 .arc-command-deck {
   background: linear-gradient(135deg, rgba(242, 248, 244, 0.94), rgba(255, 252, 245, 0.96));
   border-color: rgba(53, 104, 87, 0.34);

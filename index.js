@@ -107,6 +107,8 @@ function createDefaultSettingsV2() {
     autoSyncDynamicWorldbook: false,
     showFloatingOrb: true,
     showWandMenuEntry: true,
+    autoCheckUpdate: true,
+    autoInstallUpdate: false,
     uiTheme: 'ivory_jade',
     requestTimeoutSec: 600,
     useNativeRegex: true,
@@ -299,6 +301,9 @@ export function createArcLedgerController({
     oneClickRunning: false,
     oneClickStep: '',
     oneClickProgress: { current: 0, total: 0 },
+    updateChecking: false,
+    updateInstalling: false,
+    updateInfo: null, // { checkedAt, isUpToDate, hasUpdate, justUpdated, currentCommitHash, currentBranchName, remoteUrl, extensionName, error }
     recallInFlight: false,
     lastErrorSummary: null,
   };
@@ -472,6 +477,25 @@ export function createArcLedgerController({
     const ctx = getContext();
     if (patch && typeof patch === 'object' && ('readMode' in patch || 'enabled' in patch)) {
       syncMode3Tools(ctx, activeLedger);
+    }
+    if (patch && typeof patch === 'object' && 'enabled' in patch) {
+      if (settings.enabled === false) {
+        abortCurrentRecall();
+        if (ctx && !ctx.groupId) {
+          injectPrompts(ctx, '', '', settings.injectionDepth ?? 1);
+        }
+        if (!runtimeStatus.sleeping) {
+          runtimeStatus.state = 'idle';
+          runtimeStatus.label = '未接管（已暂停）';
+        }
+      } else {
+        if (!runtimeStatus.sleeping) {
+          runtimeStatus.label = '就绪';
+          if (activeLedger && ctx && !ctx.groupId) {
+            runAutoStaticRefresh({ force: activeLedger.staticPrefixSnapshot === null });
+          }
+        }
+      }
     }
     ctx?.saveSettingsDebounced?.();
     emitStatusChange();
@@ -2105,19 +2129,20 @@ export function createArcLedgerController({
       }
       if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
 
-      // Step 5 (Takeover only): Infer missing peer relations when sparse
-      if (effectiveMode === 'takeover') {
+      // Step 5: Infer missing peer relations when sparse (both new card & takeover)
+      {
         const activePeers = Object.values(ledgerRef.peers || {}).filter(p => p && p.status !== 'merged');
         const relCount = (ledgerRef.relations || []).length;
+        const stepIdx = effectiveMode === 'takeover' ? 5 : 4;
         if (activePeers.length >= 2 && relCount < Math.max(1, activePeers.length - 1)) {
-          report(5, '正在补全人物关系连线...');
+          report(stepIdx, '正在读世界书补全人物关系连线...');
           try {
             const relRes = await inferMissingRelations();
             result.addedRelations = relRes?.added || 0;
           } catch (err) {
             result.warnings.push(`关系连线补全跳过：${err?.message || err}`);
           }
-        } else {
+        } else if (effectiveMode === 'takeover') {
           report(5, `关系网已有 ${relCount} 条连线，跳过补全...`);
         }
         if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
@@ -2151,6 +2176,178 @@ export function createArcLedgerController({
       runtimeStatus.oneClickRunning = false;
       runtimeStatus.oneClickStep = '';
       runtimeStatus.oneClickProgress = { current: 0, total: 0 };
+      emitStatusChange();
+    }
+  }
+
+  function detectSelfExtensionInfo() {
+    try {
+      const urlPath = decodeURIComponent(new URL(import.meta.url).pathname || '');
+      const thirdPartyMatch = urlPath.match(/\/scripts\/extensions\/third-party\/([^/]+)\//i);
+      if (thirdPartyMatch?.[1]) {
+        return { extensionName: thirdPartyMatch[1], global: false };
+      }
+      const globalMatch = urlPath.match(/\/scripts\/extensions\/([^/]+)\//i);
+      if (globalMatch?.[1] && globalMatch[1] !== 'third-party') {
+        return { extensionName: globalMatch[1], global: true };
+      }
+    } catch {
+      // ignore URL parsing errors in non-browser tests
+    }
+    return { extensionName: 'st-fox-folio', global: false };
+  }
+
+  async function checkForPluginUpdate({ force = false, throttleMs = 30 * 60 * 1000 } = {}) {
+    if (runtimeStatus.updateChecking) {
+      return runtimeStatus.updateInfo || { ok: false, error: '正在检查更新中...' };
+    }
+    const LAST_CHECK_KEY = 'arc_ledger_v2_last_update_check';
+    if (!force) {
+      try {
+        const last = Number(localStorage.getItem(LAST_CHECK_KEY) || 0);
+        if (last > 0 && Date.now() - last < throttleMs && runtimeStatus.updateInfo) {
+          return runtimeStatus.updateInfo;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    const ctx = getContext();
+    const doFetch = fetchImpl || globalThis?.fetch;
+    if (typeof doFetch !== 'function') {
+      return { ok: false, error: '当前环境不支持网络请求' };
+    }
+    const extInfo = detectSelfExtensionInfo();
+    const headers = typeof ctx?.getRequestHeaders === 'function'
+      ? { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' }
+      : { 'Content-Type': 'application/json' };
+
+    runtimeStatus.updateChecking = true;
+    emitStatusChange();
+    try {
+      const resp = await doFetch('/api/extensions/version', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ extensionName: extInfo.extensionName, global: extInfo.global }),
+      });
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => '');
+        const info = {
+          ok: false,
+          checkedAt: Date.now(),
+          hasUpdate: false,
+          isUpToDate: true,
+          extensionName: extInfo.extensionName,
+          error: `HTTP ${resp.status}${txt ? `: ${txt.slice(0, 120)}` : ''}`,
+        };
+        runtimeStatus.updateInfo = info;
+        return info;
+      }
+      const data = await resp.json();
+      const isUpToDate = data?.isUpToDate !== false;
+      const info = {
+        ok: true,
+        checkedAt: Date.now(),
+        isUpToDate,
+        hasUpdate: !isUpToDate,
+        justUpdated: false,
+        currentCommitHash: String(data?.currentCommitHash || ''),
+        currentBranchName: String(data?.currentBranchName || 'main'),
+        remoteUrl: String(data?.remoteUrl || ''),
+        extensionName: extInfo.extensionName,
+        error: null,
+      };
+      runtimeStatus.updateInfo = info;
+      try {
+        localStorage.setItem(LAST_CHECK_KEY, String(info.checkedAt));
+      } catch {
+        // ignore
+      }
+      if (info.hasUpdate && getSettings().autoInstallUpdate === true) {
+        await installPluginUpdate();
+      }
+      return runtimeStatus.updateInfo;
+    } catch (err) {
+      const info = {
+        ok: false,
+        checkedAt: Date.now(),
+        hasUpdate: false,
+        isUpToDate: true,
+        extensionName: extInfo.extensionName,
+        error: err?.message || String(err),
+      };
+      runtimeStatus.updateInfo = info;
+      return info;
+    } finally {
+      runtimeStatus.updateChecking = false;
+      emitStatusChange();
+    }
+  }
+
+  async function installPluginUpdate() {
+    if (runtimeStatus.updateInstalling) {
+      return { ok: false, error: '正在拉取更新中，请稍候...' };
+    }
+    const ctx = getContext();
+    const doFetch = fetchImpl || globalThis?.fetch;
+    if (typeof doFetch !== 'function') {
+      return { ok: false, error: '当前环境不支持网络请求' };
+    }
+    const extInfo = detectSelfExtensionInfo();
+    const headers = typeof ctx?.getRequestHeaders === 'function'
+      ? { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' }
+      : { 'Content-Type': 'application/json' };
+
+    runtimeStatus.updateInstalling = true;
+    emitStatusChange();
+    try {
+      const resp = await doFetch('/api/extensions/update', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ extensionName: extInfo.extensionName, global: extInfo.global }),
+      });
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => '');
+        const errMsg = `更新失败 (HTTP ${resp.status})${txt ? `: ${txt.slice(0, 140)}` : ''}`;
+        runtimeStatus.updateInfo = {
+          ...(runtimeStatus.updateInfo || {}),
+          ok: false,
+          error: errMsg,
+        };
+        return { ok: false, error: errMsg };
+      }
+      const data = await resp.json().catch(() => ({}));
+      const shortHash = String(data?.shortCommitHash || data?.currentCommitHash || '').slice(0, 7);
+      const alreadyLatest = data?.isUpToDate === true;
+      runtimeStatus.updateInfo = {
+        ...(runtimeStatus.updateInfo || {}),
+        ok: true,
+        checkedAt: Date.now(),
+        isUpToDate: true,
+        hasUpdate: false,
+        justUpdated: !alreadyLatest,
+        currentCommitHash: shortHash || runtimeStatus.updateInfo?.currentCommitHash || '',
+        extensionName: extInfo.extensionName,
+        error: null,
+      };
+      return {
+        ok: true,
+        updated: !alreadyLatest,
+        shortCommitHash: shortHash,
+        message: alreadyLatest
+          ? '当前已是最新版本，无需更新。'
+          : `✅ 已拉取最新更新${shortHash ? ` (${shortHash})` : ''}，刷新酒馆页面即可生效！`,
+      };
+    } catch (err) {
+      const errMsg = `更新请求出错：${err?.message || err}`;
+      runtimeStatus.updateInfo = {
+        ...(runtimeStatus.updateInfo || {}),
+        ok: false,
+        error: errMsg,
+      };
+      return { ok: false, error: errMsg };
+    } finally {
+      runtimeStatus.updateInstalling = false;
       emitStatusChange();
     }
   }
@@ -2504,6 +2701,9 @@ export function createArcLedgerController({
     confirmSchemaProposal,
     getOneClickRecommendation,
     runOneClickSetup,
+    detectSelfExtensionInfo,
+    checkForPluginUpdate,
+    installPluginUpdate,
     abortCurrentRecall,
     resolveConflict,
     purgeLegacyMetadata,
@@ -2542,14 +2742,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const el = document.getElementById('arc-ledger-topbar-badge');
     if (!el) return;
     const isDragging = el.classList.contains('dragging');
-    const isHidden = controller.getSettings().showFloatingOrb === false;
+    const settings = controller.getSettings();
+    const isHidden = settings.showFloatingOrb === false;
+    const isPaused = settings.enabled === false;
+    const hasUpdate = Boolean(status.updateInfo?.hasUpdate);
     el.className = [
-      status.sleeping ? 'sleeping' : (status.state === 'busy' ? 'busy' : (status.state === 'error' ? 'error' : '')),
+      (status.sleeping || isPaused) ? 'sleeping' : (status.state === 'busy' ? 'busy' : (status.state === 'error' ? 'error' : '')),
       isDragging ? 'dragging' : '',
       isHidden ? 'arc-hidden' : '',
+      hasUpdate ? 'has-update' : '',
     ].filter(Boolean).join(' ');
-    const fullLabel = `狐影笺 0.1测试版 · ${status.label || '就绪'}`;
-    el.title = `${fullLabel}（单击打开工作台，拖动可移动位置）`;
+    const fullLabel = isPaused
+      ? '狐影笺 0.1测试版 · 未接管（已暂停）'
+      : `狐影笺 0.1测试版 · ${status.label || '就绪'}${status.pendingFloors?.length ? ` · 待归档 ${status.pendingFloors.length} 楼` : ''}${hasUpdate ? ' · 有新版本可用' : ''}`;
+    el.title = `${fullLabel}（单击打开快捷菜单，拖动可移动位置）`;
     const textSpan = el.querySelector('.arc-badge-text');
     if (textSpan) {
       textSpan.textContent = fullLabel;
@@ -2686,6 +2892,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let hostCheckOutput = '';
     let wbSyncStatusMsg = '';
     let oneClickStatusMsg = '';
+    let updateStatusMsg = '';
+    let activeApiSubTab = 'main'; // 'main' | 'observer' | 'reflector' | 'epoch' | 'enhance'
     let fetchedMainModels = [];
     let fetchedObsModels = [];
     let fetchedReflModels = [];
@@ -2777,6 +2985,30 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     const renderBanners = (status, ctx) => {
       const banners = [];
+      const curSettings = controller.getSettings();
+      if (curSettings.enabled === false) {
+        banners.push(`
+          <div class="arc-banner warn">
+            <span>⏸️ 狐影笺当前未接管对话（零注入、零自动填表、不干预回复）。</span>
+            <button type="button" class="arc-btn primary" id="arc-banner-enable-takeover">▶️ 开启插件接管</button>
+          </div>
+        `);
+      }
+      if (status.updateInfo?.justUpdated) {
+        banners.push(`
+          <div class="arc-banner info">
+            <span>✅ 狐影笺已拉取最新更新${status.updateInfo.currentCommitHash ? ` (${escapeHtml(status.updateInfo.currentCommitHash.slice(0, 7))})` : ''}，刷新酒馆页面即可生效。</span>
+            <button type="button" class="arc-btn primary" id="arc-banner-reload-page">🔄 立即刷新页面</button>
+          </div>
+        `);
+      } else if (status.updateInfo?.hasUpdate) {
+        banners.push(`
+          <div class="arc-banner info">
+            <span>🆕 检测到狐影笺新版本（分支 ${escapeHtml(status.updateInfo.currentBranchName || 'main')}），点击一键拉取更新。</span>
+            <button type="button" class="arc-btn primary" id="arc-banner-install-update" ${status.updateInstalling ? 'disabled' : ''}>${status.updateInstalling ? '⏳ 更新中...' : '⬇️ 一键更新'}</button>
+          </div>
+        `);
+      }
       if (status.sleeping) {
         banners.push(`
           <div class="arc-banner sleep">
@@ -3035,8 +3267,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 <input type="checkbox" class="arc-toggle-input" id="arc-cfg-enabled" ${settings.enabled ? 'checked' : ''}/>
                 <span class="arc-toggle-track" aria-hidden="true"></span>
                 <span class="arc-master-label">
-                  <strong>狐影笺 · FoxFolio 总开关</strong>
-                  <span class="arc-muted">${settings.enabled ? (settings.autoArchiveEnabled !== false ? `运行中 · 每 ${Math.max(1, Number(settings.archiveEveryNFloors) || 1)} 楼自动归档 · ${settings.skipLatestFloor !== false ? '跳过最新楼' : '含最新楼'}` : '运行中 · 仅手动补档') : '已暂停注入与后台归档'}</span>
+                  <strong>狐影笺插件接管总开关</strong>
+                  <span class="arc-muted">${settings.enabled ? (settings.autoArchiveEnabled !== false ? `已接管 · 每 ${Math.max(1, Number(settings.archiveEveryNFloors) || 1)} 楼自动归档 · ${settings.skipLatestFloor !== false ? '跳过最新楼' : '含最新楼'}` : '已接管 · 仅手动补档') : '未接管 · 已关闭注入与后台归档（不干预对话）'}</span>
                 </span>
               </label>
               <div class="arc-danger-zone">
@@ -3052,8 +3284,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <button type="button" class="arc-btn" id="arc-run-manual-reflector" ${settings.reflectorEnabled === false ? 'disabled title="周期反思已关闭（可在下方重新开启）"' : ''}>🧠 手动反思</button>
               <button type="button" class="arc-btn" id="arc-manual-epoch-compact">📦 手动压缩篇章</button>
               <button type="button" class="arc-btn warn" id="arc-toggle-pause">${status.backfillPaused ? '▶️ 恢复补档' : '⏸️ 暂停补档'}</button>
+              <button type="button" class="arc-btn ${status.updateInfo?.hasUpdate ? 'primary' : ''}" id="arc-check-update-btn" ${(status.updateChecking || status.updateInstalling) ? 'disabled' : ''}>${status.updateInstalling ? '⏳ 更新中...' : (status.updateChecking ? '⏳ 检查中...' : (status.updateInfo?.hasUpdate ? '⬇️ 一键更新插件' : '🔄 检查更新'))}</button>
               <button type="button" class="arc-btn" id="arc-run-selfcheck">🧪 宿主自检</button>
             </div>
+            ${updateStatusMsg ? `<div class="arc-muted" style="margin-top:8px;">${escapeHtml(updateStatusMsg)}</div>` : ''}
             ${wbSyncStatusMsg ? `<div class="arc-muted" style="margin-top:8px;">${escapeHtml(wbSyncStatusMsg)}</div>` : ''}
             ${hostCheckOutput ? `<pre class="arc-pre" style="margin-top:10px;">${escapeHtml(hostCheckOutput)}</pre>` : ''}
           </div>
@@ -3108,7 +3342,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             </section>
 
             <section class="arc-card arc-toggle-group">
-              <div class="arc-card-title"><span>📚 世界书与快捷入口</span></div>
+              <div class="arc-card-title"><span>📚 世界书、更新与入口</span></div>
               <label class="arc-toggle-row">
                 <span class="arc-toggle-text"><strong>出场角色世界书初始化</strong><small>填表/重填时附带角色原始设定</small></span>
                 <input type="checkbox" class="arc-toggle-input" id="arc-cfg-observer-wb-init" ${settings.observerWorldbookInit === true ? 'checked' : ''}/>
@@ -3117,6 +3351,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <label class="arc-toggle-row">
                 <span class="arc-toggle-text"><strong>自动同步动态世界书副本</strong><small>角色记忆与世界演化写入聊天专属书</small></span>
                 <input type="checkbox" class="arc-toggle-input" id="arc-cfg-auto-sync-wb" ${settings.autoSyncDynamicWorldbook === true ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>启动时自动检查更新</strong><small>走酒馆原生扩展接口，每30分钟至多检查1次</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-auto-check-update" ${settings.autoCheckUpdate !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>发现更新时自动拉取</strong><small>静默拉取最新代码，刷新酒馆即可生效</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-auto-install-update" ${settings.autoInstallUpdate === true ? 'checked' : ''}/>
                 <span class="arc-toggle-track" aria-hidden="true"></span>
               </label>
               <label class="arc-toggle-row">
@@ -3220,210 +3464,308 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           <div class="arc-card">
             <details id="arc-api-details" ${apiPanelOpen ? 'open' : ''}>
               <summary class="arc-card-title arc-collapsible-summary">
-                <span><span class="arc-summary-chevron">▸</span>🔌 模型路由与密钥配置（槽 1 查/写/反思 · 槽 2 决策 · 槽 3 向量）</span>
+                <span><span class="arc-summary-chevron">▸</span>🔌 模型路由与密钥配置（分角色槽位配置）</span>
                 <span class="arc-muted" style="font-weight:400;">${escapeHtml(apiSummaryText)}</span>
               </summary>
 
-              <div class="arc-card" style="margin-bottom:10px;">
-                <div class="arc-card-title">
-                  <span>🔌 模型槽 1：必填副 API（查档 / 观察归档 / 反思分流）</span>
-                  <button class="arc-btn primary" id="arc-save-main-key">💾 保存密钥与配置</button>
-                </div>
-                <div class="arc-grid-2">
-                  <label class="arc-field">
-                    <span>通道模式</span>
-                    <select class="arc-select" id="arc-api-channel">
-                      <option value="direct" ${settings.apiConfig.channel === 'direct' ? 'selected' : ''}>独立 OpenAI 兼容直连</option>
-                      <option value="profile" ${settings.apiConfig.channel === 'profile' ? 'selected' : ''}>复用酒馆 Connection Profile（免跨域推荐）</option>
-                    </select>
-                  </label>
-                  <label class="arc-field">
-                    <span>${settings.apiConfig.channel === 'profile' ? '酒馆连接预设 ID' : '模型名称'}</span>
-                    <input class="arc-input" id="arc-api-model" list="arc-main-model-datalist" value="${escapeHtml(settings.apiConfig.channel === 'profile' ? settings.apiConfig.profileId : settings.apiConfig.model)}"/>
-                    <datalist id="arc-main-model-datalist">
-                      ${settings.apiConfig.channel === 'profile'
-                        ? (ctx?.extensionSettings?.connectionManager?.profiles || []).map(p => `<option value="${escapeHtml(p.id || p.name || '')}">${escapeHtml(p.name || p.id || '')}</option>`).join('')
-                        : fetchedMainModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
-                    </datalist>
-                  </label>
-                  <label class="arc-field">
-                    <span>接口地址（Base URL）</span>
-                    <input class="arc-input" id="arc-api-url" placeholder="https://api.example.com/v1" value="${escapeHtml(settings.apiConfig.baseUrl)}"/>
-                  </label>
-                  <label class="arc-field">
-                    <span>API 密钥</span>
-                    <input class="arc-input" type="password" id="arc-api-key" placeholder="sk-..." value="${escapeHtml(settings.apiConfig.apiKey)}"/>
-                  </label>
-                </div>
-                ${fetchedMainModels.length > 0 && settings.apiConfig.channel !== 'profile' ? `
-                  <div class="arc-toolbar" style="margin-top:6px;">
-                    <span class="arc-muted">已拉取 ${fetchedMainModels.length} 个模型，快速选择：</span>
-                    <select class="arc-select" id="arc-fetched-model-pick">
-                      <option value="">-- 选择已拉取的模型 --</option>
-                      ${fetchedMainModels.map(m => `<option value="${escapeHtml(m)}" ${settings.apiConfig.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
-                    </select>
+              <div class="arc-api-subtabs" role="tablist" aria-label="模型槽位切换">
+                <button type="button" class="arc-api-subtab ${activeApiSubTab === 'main' ? 'active' : ''}" data-api-tab="main">
+                  <span>🔎 主副 API（查档·必填）</span>
+                  <span class="arc-tag ${isApiConfigured(settings.apiConfig) ? 'ok' : 'warn'}" style="margin:0;">${isApiConfigured(settings.apiConfig) ? '已填' : '待填'}</span>
+                </button>
+                <button type="button" class="arc-api-subtab ${activeApiSubTab === 'observer' ? 'active' : ''}" data-api-tab="observer">
+                  <span>✍️ 写档 Observer</span>
+                  <span class="arc-tag ${settings.observerApiConfig.useSameAsMain ? 'muted' : 'ok'}" style="margin:0;">${settings.observerApiConfig.useSameAsMain ? '复用主副' : '独立'}</span>
+                </button>
+                <button type="button" class="arc-api-subtab ${activeApiSubTab === 'reflector' ? 'active' : ''}" data-api-tab="reflector">
+                  <span>🧠 周期反思</span>
+                  <span class="arc-tag ${settings.reflectorEnabled === false ? 'muted' : (settings.reflectorApiConfig?.useSameAsObserver !== false ? 'muted' : 'ok')}" style="margin:0;">${settings.reflectorEnabled === false ? '已关' : (settings.reflectorApiConfig?.useSameAsObserver !== false ? '复用写档' : '独立')}</span>
+                </button>
+                <button type="button" class="arc-api-subtab ${activeApiSubTab === 'epoch' ? 'active' : ''}" data-api-tab="epoch">
+                  <span>📦 宏观压缩</span>
+                  <span class="arc-tag ${settings.epochCompactionEnabled === false ? 'muted' : (settings.epochApiConfig?.useSameAsReflector !== false ? 'muted' : 'ok')}" style="margin:0;">${settings.epochCompactionEnabled === false ? '已关' : (settings.epochApiConfig?.useSameAsReflector !== false ? '复用上层' : '独立')}</span>
+                </button>
+                <button type="button" class="arc-api-subtab ${activeApiSubTab === 'enhance' ? 'active' : ''}" data-api-tab="enhance">
+                  <span>⚡ 增强槽（决策 / 向量）</span>
+                  <span class="arc-tag ${(settings.decisionRouterConfig.enabled || settings.embeddingRecallConfig.enabled) ? 'ok' : 'muted'}" style="margin:0;">${(settings.decisionRouterConfig.enabled ? 1 : 0) + (settings.embeddingRecallConfig.enabled ? 1 : 0)}/2开</span>
+                </button>
+              </div>
+
+              ${activeApiSubTab === 'main' ? `
+                <div class="arc-api-pane">
+                  <div class="arc-card-title">
+                    <span>🔎 主副 API（默认同时用于查档、写档与建表；只需填这里就能开玩）</span>
+                    <button type="button" class="arc-btn primary" id="arc-save-main-key">💾 保存配置</button>
                   </div>
-                ` : ''}
-                <div class="arc-toolbar" style="margin-top:8px;">
-                  <label><input type="checkbox" id="arc-obs-same" ${settings.observerApiConfig.useSameAsMain ? 'checked' : ''}/> 写档 Observer 复用上方主副 API（取消可写查分设）</label>
-                  <button class="arc-btn" id="arc-fetch-models">📥 拉取 /models</button>
-                  <button class="arc-btn" id="arc-test-main-api">🧪 测试连接</button>
-                  <span id="arc-main-api-msg" class="arc-muted">${escapeHtml(mainApiStatusMsg)}</span>
-                </div>
-                ${!settings.observerApiConfig.useSameAsMain ? `
-                  <div class="arc-grid-3" style="margin-top:8px;">
-                    <input class="arc-input" id="arc-obs-url" placeholder="Observer Base URL" value="${escapeHtml(settings.observerApiConfig.baseUrl)}"/>
-                    <input class="arc-input" type="password" id="arc-obs-key" placeholder="Observer API Key" value="${escapeHtml(settings.observerApiConfig.apiKey)}"/>
-                    <input class="arc-input" id="arc-obs-model" list="arc-obs-model-datalist" placeholder="Observer Model" value="${escapeHtml(settings.observerApiConfig.model)}"/>
-                    <datalist id="arc-obs-model-datalist">
-                      ${fetchedObsModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
-                    </datalist>
-                  </div>
-                  <div class="arc-toolbar" style="margin-top:6px;">
-                    <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
-                      <input type="checkbox" id="arc-obs-stream" ${settings.observerApiConfig?.stream === true ? 'checked' : ''}/> 流式传输 SSE（防中转 100s~120s 网关超时）
+                  <div class="arc-grid-2">
+                    <label class="arc-field">
+                      <span>通道模式</span>
+                      <select class="arc-select" id="arc-api-channel">
+                        <option value="direct" ${settings.apiConfig.channel === 'direct' ? 'selected' : ''}>独立 OpenAI 兼容直连</option>
+                        <option value="profile" ${settings.apiConfig.channel === 'profile' ? 'selected' : ''}>复用酒馆 Connection Profile（免跨域推荐）</option>
+                      </select>
                     </label>
-                    <button class="arc-btn" id="arc-fetch-obs-models">📥 拉取 Observer /models</button>
-                    <button class="arc-btn" id="arc-test-obs-api">🧪 测试 Observer</button>
-                    ${fetchedObsModels.length > 0 ? `
-                      <select class="arc-select" id="arc-fetched-obs-pick">
-                        <option value="">-- 选择 Observer 模型 (${fetchedObsModels.length}) --</option>
-                        ${fetchedObsModels.map(m => `<option value="${escapeHtml(m)}" ${settings.observerApiConfig.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
-                      </select>
-                    ` : ''}
-                    <span id="arc-obs-api-msg" class="arc-muted">${escapeHtml(obsStatusMsg)}</span>
+                    <label class="arc-field">
+                      <span>${settings.apiConfig.channel === 'profile' ? '酒馆连接预设 ID' : '模型名称'}</span>
+                      <input class="arc-input" id="arc-api-model" list="arc-main-model-datalist" placeholder="${settings.apiConfig.channel === 'profile' ? '选择或输入预设 ID' : '如 gemini-2.5-flash / gpt-4o-mini'}" value="${escapeHtml(settings.apiConfig.channel === 'profile' ? settings.apiConfig.profileId : settings.apiConfig.model)}"/>
+                      <datalist id="arc-main-model-datalist">
+                        ${settings.apiConfig.channel === 'profile'
+                          ? (ctx?.extensionSettings?.connectionManager?.profiles || []).map(p => `<option value="${escapeHtml(p.id || p.name || '')}">${escapeHtml(p.name || p.id || '')}</option>`).join('')
+                          : fetchedMainModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+                      </datalist>
+                    </label>
+                    <label class="arc-field">
+                      <span>接口地址（Base URL）</span>
+                      <input class="arc-input" id="arc-api-url" placeholder="https://api.example.com/v1" value="${escapeHtml(settings.apiConfig.baseUrl)}"/>
+                    </label>
+                    <label class="arc-field">
+                      <span>API 密钥</span>
+                      <input class="arc-input" type="password" id="arc-api-key" placeholder="sk-..." value="${escapeHtml(settings.apiConfig.apiKey)}"/>
+                    </label>
                   </div>
-                ` : ''}
-                <div class="arc-toolbar" style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(196,152,74,0.3);">
-                  <label><input type="checkbox" id="arc-refl-same" ${settings.reflectorApiConfig?.useSameAsObserver !== false ? 'checked' : ''}/> 周期反思 Reflector 复用写档模型（取消可单独自定义反思模型）</label>
-                </div>
-                ${settings.reflectorApiConfig?.useSameAsObserver === false ? `
-                  <div class="arc-grid-3" style="margin-top:6px;">
-                    <input class="arc-input" id="arc-refl-url" placeholder="Reflector Base URL" value="${escapeHtml(settings.reflectorApiConfig?.baseUrl || '')}"/>
-                    <input class="arc-input" type="password" id="arc-refl-key" placeholder="Reflector API Key" value="${escapeHtml(settings.reflectorApiConfig?.apiKey || '')}"/>
-                    <input class="arc-input" id="arc-refl-model" list="arc-refl-model-datalist" placeholder="Reflector 模型名" value="${escapeHtml(settings.reflectorApiConfig?.model || '')}"/>
-                    <datalist id="arc-refl-model-datalist">
-                      ${fetchedReflModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
-                    </datalist>
-                  </div>
-                  <div class="arc-toolbar" style="margin-top:6px;">
-                    <button class="arc-btn" id="arc-save-refl-key">💾 保存反思模型</button>
-                    <button class="arc-btn" id="arc-fetch-refl-models">📥 拉取反思 /models</button>
-                    <button class="arc-btn" id="arc-test-refl-api">🧪 测试反思模型</button>
-                    ${fetchedReflModels.length > 0 ? `
-                      <select class="arc-select" id="arc-fetched-refl-pick">
-                        <option value="">-- 选择反思模型 (${fetchedReflModels.length}) --</option>
-                        ${fetchedReflModels.map(m => `<option value="${escapeHtml(m)}" ${settings.reflectorApiConfig?.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
-                      </select>
-                    ` : ''}
-                    <span id="arc-refl-api-msg" class="arc-muted">${escapeHtml(reflStatusMsg)}</span>
-                  </div>
-                ` : ''}
-                <div class="arc-toolbar" style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(196,152,74,0.3);">
-                  <label><input type="checkbox" id="arc-epoch-same" ${settings.epochApiConfig?.useSameAsReflector !== false ? 'checked' : ''}/> 宏观压缩 Epoch Compactor 复用反思模型（反思关闭时自动回退写档模型；取消可单独指定高质量大模型）</label>
-                </div>
-                ${settings.epochApiConfig?.useSameAsReflector === false ? `
-                  <div class="arc-grid-3" style="margin-top:6px;">
-                    <input class="arc-input" id="arc-epoch-url" placeholder="压缩模型 Base URL" value="${escapeHtml(settings.epochApiConfig?.baseUrl || '')}"/>
-                    <input class="arc-input" type="password" id="arc-epoch-key" placeholder="压缩模型 API Key" value="${escapeHtml(settings.epochApiConfig?.apiKey || '')}"/>
-                    <input class="arc-input" id="arc-epoch-model" list="arc-epoch-model-datalist" placeholder="压缩模型名（推荐高质量大模型）" value="${escapeHtml(settings.epochApiConfig?.model || '')}"/>
-                    <datalist id="arc-epoch-model-datalist">
-                      ${fetchedEpochModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
-                    </datalist>
-                  </div>
-                  <div class="arc-toolbar" style="margin-top:6px;">
-                    <button class="arc-btn" id="arc-save-epoch-key">💾 保存压缩模型</button>
-                    <button class="arc-btn" id="arc-fetch-epoch-models">📥 拉取压缩 /models</button>
-                    <button class="arc-btn" id="arc-test-epoch-api">🧪 测试压缩模型</button>
-                    ${fetchedEpochModels.length > 0 ? `
-                      <select class="arc-select" id="arc-fetched-epoch-pick">
-                        <option value="">-- 选择压缩模型 (${fetchedEpochModels.length}) --</option>
-                        ${fetchedEpochModels.map(m => `<option value="${escapeHtml(m)}" ${settings.epochApiConfig?.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
-                      </select>
-                    ` : ''}
-                    <span id="arc-epoch-api-msg" class="arc-muted">${escapeHtml(epochStatusMsg)}</span>
-                  </div>
-                ` : ''}
-              </div>
-
-              <div class="arc-grid-2">
-                <div class="arc-card" style="margin-bottom:0;">
-                  <div class="arc-card-title">
-                    <span>⚡ 模型槽 2（可选）：快速决策路由</span>
-                    <button class="arc-btn" id="arc-save-dr-key">💾 保存密钥</button>
-                  </div>
-                  <div class="arc-toolbar">
-                    <label><input type="checkbox" id="arc-dr-enabled" ${settings.decisionRouterConfig.enabled ? 'checked' : ''}/> 启用决策路由</label>
-                    <label><input type="checkbox" id="arc-dr-strict" ${settings.decisionRouterConfig.strictHaltOnError ? 'checked' : ''}/> 严格报错中断</label>
-                    <select class="arc-select" id="arc-dr-provider">
-                      <option value="auto" ${(settings.decisionRouterConfig.provider || 'auto') === 'auto' ? 'selected' : ''}>协议：自动</option>
-                      <option value="gemini" ${settings.decisionRouterConfig.provider === 'gemini' ? 'selected' : ''}>协议：Gemini</option>
-                      <option value="openai" ${settings.decisionRouterConfig.provider === 'openai' ? 'selected' : ''}>协议：OpenAI</option>
-                    </select>
-                  </div>
-                  <div class="arc-toolbar" style="margin-top:4px;">
-                    <label><input type="checkbox" id="arc-dr-send-floor-text" ${settings.decisionRouterConfig.sendFloorTextInAudit ? 'checked' : ''}/> 审核时附带原始楼层正文（默认关，仅审结构化草稿防误触）</label>
-                  </div>
-                  <div class="arc-grid-2">
-                    <input class="arc-input" id="arc-dr-url" placeholder="Base URL" value="${escapeHtml(settings.decisionRouterConfig.baseUrl || '')}"/>
-                    <input class="arc-input" id="arc-dr-model" list="arc-dr-model-datalist" placeholder="Model" value="${escapeHtml(settings.decisionRouterConfig.model || '')}"/>
-                    <datalist id="arc-dr-model-datalist">
-                      ${fetchedDrModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
-                    </datalist>
-                    <input class="arc-input" type="password" id="arc-dr-key" placeholder="API Key" value="${escapeHtml(settings.decisionRouterConfig.apiKey || '')}"/>
-                    <div class="arc-toolbar" style="margin:0;">
-                      <button class="arc-btn" id="arc-fetch-dr-models">📥 拉取</button>
-                      <button class="arc-btn" id="arc-test-dr">🧪 测试</button>
-                    </div>
-                  </div>
-                  ${fetchedDrModels.length > 0 ? `
-                    <div class="arc-toolbar" style="margin-top:6px;">
-                      <select class="arc-select" id="arc-fetched-dr-pick">
-                        <option value="">-- 选择决策模型 (${fetchedDrModels.length}) --</option>
-                        ${fetchedDrModels.map(m => `<option value="${escapeHtml(m)}" ${settings.decisionRouterConfig.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                  ${fetchedMainModels.length > 0 && settings.apiConfig.channel !== 'profile' ? `
+                    <div class="arc-toolbar" style="margin-top:8px;">
+                      <span class="arc-muted">已拉取 ${fetchedMainModels.length} 个模型：</span>
+                      <select class="arc-select" id="arc-fetched-model-pick">
+                        <option value="">-- 快速选择模型 --</option>
+                        ${fetchedMainModels.map(m => `<option value="${escapeHtml(m)}" ${settings.apiConfig.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
                       </select>
                     </div>
                   ` : ''}
-                  ${drStatusMsg ? `<div class="arc-muted" style="margin-top:6px;">${escapeHtml(drStatusMsg)}</div>` : ''}
+                  <div class="arc-toolbar" style="margin-top:8px;margin-bottom:0;">
+                    <button type="button" class="arc-btn" id="arc-fetch-models">📥 拉取 /models</button>
+                    <button type="button" class="arc-btn" id="arc-test-main-api">🧪 测试连接</button>
+                    <span id="arc-main-api-msg" class="arc-muted">${escapeHtml(mainApiStatusMsg)}</span>
+                  </div>
                 </div>
+              ` : ''}
 
-                <div class="arc-card" style="margin-bottom:0;">
-                  <div class="arc-card-title">
-                    <span>🧲 模型槽 3（可选）：Embedding 向量召回</span>
-                    <button class="arc-btn" id="arc-save-emb-key">💾 保存密钥</button>
-                  </div>
-                  <div class="arc-toolbar">
-                    <label><input type="checkbox" id="arc-emb-enabled" ${settings.embeddingRecallConfig.enabled ? 'checked' : ''}/> 启用向量召回</label>
-                    <label><input type="checkbox" id="arc-emb-strict" ${settings.embeddingRecallConfig.strictHaltOnError ? 'checked' : ''}/> 严格报错中断</label>
-                    <select class="arc-select" id="arc-emb-provider">
-                      <option value="auto" ${(settings.embeddingRecallConfig.provider || 'gemini') === 'auto' ? 'selected' : ''}>协议：自动</option>
-                      <option value="gemini" ${(settings.embeddingRecallConfig.provider || 'gemini') === 'gemini' ? 'selected' : ''}>协议：Gemini</option>
-                      <option value="openai" ${settings.embeddingRecallConfig.provider === 'openai' ? 'selected' : ''}>协议：OpenAI</option>
-                    </select>
-                  </div>
-                  <div class="arc-grid-2">
-                    <input class="arc-input" id="arc-emb-url" placeholder="Base URL" value="${escapeHtml(settings.embeddingRecallConfig.baseUrl || '')}"/>
-                    <input class="arc-input" id="arc-emb-model" list="arc-emb-model-datalist" placeholder="Embedding Model" value="${escapeHtml(settings.embeddingRecallConfig.model || '')}"/>
-                    <datalist id="arc-emb-model-datalist">
-                      ${fetchedEmbModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
-                    </datalist>
-                    <input class="arc-input" type="password" id="arc-emb-key" placeholder="API Key" value="${escapeHtml(settings.embeddingRecallConfig.apiKey || '')}"/>
-                    <div class="arc-toolbar" style="margin:0;">
-                      <button class="arc-btn" id="arc-fetch-emb-models">📥 拉取</button>
-                      <button class="arc-btn" id="arc-test-emb">🧪 测试</button>
+              ${activeApiSubTab === 'observer' ? `
+                <div class="arc-api-pane">
+                  <div class="arc-api-mode-bar">
+                    <div class="arc-mode-seg" role="group" aria-label="写档模型来源">
+                      <button type="button" class="arc-mode-seg-btn ${settings.observerApiConfig.useSameAsMain ? 'active' : ''}" data-slot-mode="observer:inherit">🔗 复用主副 API（推荐）</button>
+                      <button type="button" class="arc-mode-seg-btn ${!settings.observerApiConfig.useSameAsMain ? 'active' : ''}" data-slot-mode="observer:custom">🎛️ 单独配置写档模型</button>
                     </div>
+                    ${!settings.observerApiConfig.useSameAsMain ? `<button type="button" class="arc-btn primary" id="arc-save-main-key">💾 保存写档配置</button>` : ''}
                   </div>
-                  ${fetchedEmbModels.length > 0 ? `
-                    <div class="arc-toolbar" style="margin-top:6px;">
-                      <select class="arc-select" id="arc-fetched-emb-pick">
-                        <option value="">-- 选择 Embedding 模型 (${fetchedEmbModels.length}) --</option>
-                        ${fetchedEmbModels.map(m => `<option value="${escapeHtml(m)}" ${settings.embeddingRecallConfig.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                  ${settings.observerApiConfig.useSameAsMain ? `
+                    <div class="arc-api-inherit-hint">
+                      当前写档观察员（Observer）自动复用主副 API：<strong>${escapeHtml(readModelLabel)}</strong>。<br/>
+                      如需让「查档用快模型、写档填表用更强模型」或开启 SSE 流式防超时，点上方「🎛️ 单独配置写档模型」即可。
+                    </div>
+                  ` : `
+                    <div class="arc-grid-2">
+                      <label class="arc-field">
+                        <span>接口地址（Base URL）</span>
+                        <input class="arc-input" id="arc-obs-url" placeholder="https://api.example.com/v1" value="${escapeHtml(settings.observerApiConfig.baseUrl)}"/>
+                      </label>
+                      <label class="arc-field">
+                        <span>API 密钥</span>
+                        <input class="arc-input" type="password" id="arc-obs-key" placeholder="sk-..." value="${escapeHtml(settings.observerApiConfig.apiKey)}"/>
+                      </label>
+                      <label class="arc-field">
+                        <span>写档模型名称</span>
+                        <input class="arc-input" id="arc-obs-model" list="arc-obs-model-datalist" placeholder="Observer Model" value="${escapeHtml(settings.observerApiConfig.model)}"/>
+                        <datalist id="arc-obs-model-datalist">
+                          ${fetchedObsModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+                        </datalist>
+                      </label>
+                      <label class="arc-field" style="justify-content:flex-end;">
+                        <span style="display:flex;align-items:center;gap:6px;padding:6px 0;">
+                          <input type="checkbox" id="arc-obs-stream" ${settings.observerApiConfig?.stream === true ? 'checked' : ''}/>
+                          <span>流式传输 SSE（防中转 100s~120s 网关超时）</span>
+                        </span>
+                      </label>
+                    </div>
+                    <div class="arc-toolbar" style="margin-top:8px;margin-bottom:0;">
+                      <button type="button" class="arc-btn" id="arc-fetch-obs-models">📥 拉取 /models</button>
+                      <button type="button" class="arc-btn" id="arc-test-obs-api">🧪 测试连接</button>
+                      ${fetchedObsModels.length > 0 ? `
+                        <select class="arc-select" id="arc-fetched-obs-pick">
+                          <option value="">-- 选择写档模型 (${fetchedObsModels.length}) --</option>
+                          ${fetchedObsModels.map(m => `<option value="${escapeHtml(m)}" ${settings.observerApiConfig.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                        </select>
+                      ` : ''}
+                      <span id="arc-obs-api-msg" class="arc-muted">${escapeHtml(obsStatusMsg)}</span>
+                    </div>
+                  `}
+                </div>
+              ` : ''}
+
+              ${activeApiSubTab === 'reflector' ? `
+                <div class="arc-api-pane">
+                  <div class="arc-api-mode-bar">
+                    <div class="arc-mode-seg" role="group" aria-label="反思模型来源">
+                      <button type="button" class="arc-mode-seg-btn ${settings.reflectorApiConfig?.useSameAsObserver !== false ? 'active' : ''}" data-slot-mode="reflector:inherit">🔗 复用写档模型（推荐）</button>
+                      <button type="button" class="arc-mode-seg-btn ${settings.reflectorApiConfig?.useSameAsObserver === false ? 'active' : ''}" data-slot-mode="reflector:custom">🎛️ 单独配置反思模型</button>
+                    </div>
+                    ${settings.reflectorApiConfig?.useSameAsObserver === false ? `<button type="button" class="arc-btn primary" id="arc-save-refl-key">💾 保存反思模型</button>` : ''}
+                  </div>
+                  ${settings.reflectorApiConfig?.useSameAsObserver !== false ? `
+                    <div class="arc-api-inherit-hint">
+                      当前周期反思（Reflector）自动复用写档模型：<strong>${escapeHtml(settings.observerApiConfig.useSameAsMain ? readModelLabel : (settings.observerApiConfig.model || '未填'))}</strong>。${settings.reflectorEnabled === false ? '<br/>（当前已在上方开关卡片中关闭周期反思，设为 0 次调用）' : ''}
+                    </div>
+                  ` : `
+                    <div class="arc-grid-3">
+                      <label class="arc-field">
+                        <span>接口地址（Base URL）</span>
+                        <input class="arc-input" id="arc-refl-url" placeholder="https://api.example.com/v1" value="${escapeHtml(settings.reflectorApiConfig?.baseUrl || '')}"/>
+                      </label>
+                      <label class="arc-field">
+                        <span>API 密钥</span>
+                        <input class="arc-input" type="password" id="arc-refl-key" placeholder="sk-..." value="${escapeHtml(settings.reflectorApiConfig?.apiKey || '')}"/>
+                      </label>
+                      <label class="arc-field">
+                        <span>反思模型名称</span>
+                        <input class="arc-input" id="arc-refl-model" list="arc-refl-model-datalist" placeholder="Reflector 模型名" value="${escapeHtml(settings.reflectorApiConfig?.model || '')}"/>
+                        <datalist id="arc-refl-model-datalist">
+                          ${fetchedReflModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+                        </datalist>
+                      </label>
+                    </div>
+                    <div class="arc-toolbar" style="margin-top:8px;margin-bottom:0;">
+                      <button type="button" class="arc-btn" id="arc-fetch-refl-models">📥 拉取 /models</button>
+                      <button type="button" class="arc-btn" id="arc-test-refl-api">🧪 测试连接</button>
+                      ${fetchedReflModels.length > 0 ? `
+                        <select class="arc-select" id="arc-fetched-refl-pick">
+                          <option value="">-- 选择反思模型 (${fetchedReflModels.length}) --</option>
+                          ${fetchedReflModels.map(m => `<option value="${escapeHtml(m)}" ${settings.reflectorApiConfig?.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                        </select>
+                      ` : ''}
+                      <span id="arc-refl-api-msg" class="arc-muted">${escapeHtml(reflStatusMsg)}</span>
+                    </div>
+                  `}
+                </div>
+              ` : ''}
+
+              ${activeApiSubTab === 'epoch' ? `
+                <div class="arc-api-pane">
+                  <div class="arc-api-mode-bar">
+                    <div class="arc-mode-seg" role="group" aria-label="宏观压缩模型来源">
+                      <button type="button" class="arc-mode-seg-btn ${settings.epochApiConfig?.useSameAsReflector !== false ? 'active' : ''}" data-slot-mode="epoch:inherit">🔗 复用上层模型（推荐）</button>
+                      <button type="button" class="arc-mode-seg-btn ${settings.epochApiConfig?.useSameAsReflector === false ? 'active' : ''}" data-slot-mode="epoch:custom">🎛️ 单独指定高质量压缩模型</button>
+                    </div>
+                    ${settings.epochApiConfig?.useSameAsReflector === false ? `<button type="button" class="arc-btn primary" id="arc-save-epoch-key">💾 保存压缩模型</button>` : ''}
+                  </div>
+                  ${settings.epochApiConfig?.useSameAsReflector !== false ? `
+                    <div class="arc-api-inherit-hint">
+                      当前宏观篇章压缩（Epoch Compactor）自动复用上层模型（反思关闭时自动回退写档模型）。<br/>
+                      长局几十楼才触发一次，如需单独指定高质量长上下文大模型，点上方「🎛️ 单独指定高质量压缩模型」即可。
+                    </div>
+                  ` : `
+                    <div class="arc-grid-3">
+                      <label class="arc-field">
+                        <span>接口地址（Base URL）</span>
+                        <input class="arc-input" id="arc-epoch-url" placeholder="https://api.example.com/v1" value="${escapeHtml(settings.epochApiConfig?.baseUrl || '')}"/>
+                      </label>
+                      <label class="arc-field">
+                        <span>API 密钥</span>
+                        <input class="arc-input" type="password" id="arc-epoch-key" placeholder="sk-..." value="${escapeHtml(settings.epochApiConfig?.apiKey || '')}"/>
+                      </label>
+                      <label class="arc-field">
+                        <span>压缩模型名称</span>
+                        <input class="arc-input" id="arc-epoch-model" list="arc-epoch-model-datalist" placeholder="推荐高质量大模型" value="${escapeHtml(settings.epochApiConfig?.model || '')}"/>
+                        <datalist id="arc-epoch-model-datalist">
+                          ${fetchedEpochModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+                        </datalist>
+                      </label>
+                    </div>
+                    <div class="arc-toolbar" style="margin-top:8px;margin-bottom:0;">
+                      <button type="button" class="arc-btn" id="arc-fetch-epoch-models">📥 拉取 /models</button>
+                      <button type="button" class="arc-btn" id="arc-test-epoch-api">🧪 测试连接</button>
+                      ${fetchedEpochModels.length > 0 ? `
+                        <select class="arc-select" id="arc-fetched-epoch-pick">
+                          <option value="">-- 选择压缩模型 (${fetchedEpochModels.length}) --</option>
+                          ${fetchedEpochModels.map(m => `<option value="${escapeHtml(m)}" ${settings.epochApiConfig?.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                        </select>
+                      ` : ''}
+                      <span id="arc-epoch-api-msg" class="arc-muted">${escapeHtml(epochStatusMsg)}</span>
+                    </div>
+                  `}
+                </div>
+              ` : ''}
+
+              ${activeApiSubTab === 'enhance' ? `
+                <div class="arc-grid-2">
+                  <div class="arc-api-pane">
+                    <div class="arc-card-title">
+                      <span>⚡ 模型槽 2（可选）：快速决策路由</span>
+                      <button type="button" class="arc-btn" id="arc-save-dr-key">💾 保存密钥</button>
+                    </div>
+                    <div class="arc-toolbar">
+                      <label><input type="checkbox" id="arc-dr-enabled" ${settings.decisionRouterConfig.enabled ? 'checked' : ''}/> 启用决策路由</label>
+                      <label><input type="checkbox" id="arc-dr-strict" ${settings.decisionRouterConfig.strictHaltOnError ? 'checked' : ''}/> 严格报错中断</label>
+                      <select class="arc-select" id="arc-dr-provider">
+                        <option value="auto" ${(settings.decisionRouterConfig.provider || 'auto') === 'auto' ? 'selected' : ''}>协议：自动</option>
+                        <option value="gemini" ${settings.decisionRouterConfig.provider === 'gemini' ? 'selected' : ''}>协议：Gemini</option>
+                        <option value="openai" ${settings.decisionRouterConfig.provider === 'openai' ? 'selected' : ''}>协议：OpenAI</option>
                       </select>
                     </div>
-                  ` : ''}
-                  ${embStatusMsg ? `<div class="arc-muted" style="margin-top:6px;">${escapeHtml(embStatusMsg)}</div>` : ''}
+                    <div class="arc-toolbar" style="margin-top:4px;">
+                      <label><input type="checkbox" id="arc-dr-send-floor-text" ${settings.decisionRouterConfig.sendFloorTextInAudit ? 'checked' : ''}/> 审核时附带原始楼层正文（默认关，防误触）</label>
+                    </div>
+                    <div class="arc-grid-2">
+                      <input class="arc-input" id="arc-dr-url" placeholder="Base URL" value="${escapeHtml(settings.decisionRouterConfig.baseUrl || '')}"/>
+                      <input class="arc-input" id="arc-dr-model" list="arc-dr-model-datalist" placeholder="Model" value="${escapeHtml(settings.decisionRouterConfig.model || '')}"/>
+                      <datalist id="arc-dr-model-datalist">
+                        ${fetchedDrModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+                      </datalist>
+                      <input class="arc-input" type="password" id="arc-dr-key" placeholder="API Key" value="${escapeHtml(settings.decisionRouterConfig.apiKey || '')}"/>
+                      <div class="arc-toolbar" style="margin:0;">
+                        <button type="button" class="arc-btn" id="arc-fetch-dr-models">📥 拉取</button>
+                        <button type="button" class="arc-btn" id="arc-test-dr">🧪 测试</button>
+                      </div>
+                    </div>
+                    ${fetchedDrModels.length > 0 ? `
+                      <div class="arc-toolbar" style="margin-top:6px;">
+                        <select class="arc-select" id="arc-fetched-dr-pick">
+                          <option value="">-- 选择决策模型 (${fetchedDrModels.length}) --</option>
+                          ${fetchedDrModels.map(m => `<option value="${escapeHtml(m)}" ${settings.decisionRouterConfig.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                        </select>
+                      </div>
+                    ` : ''}
+                    ${drStatusMsg ? `<div class="arc-muted" style="margin-top:6px;">${escapeHtml(drStatusMsg)}</div>` : ''}
+                  </div>
+
+                  <div class="arc-api-pane">
+                    <div class="arc-card-title">
+                      <span>🧲 模型槽 3（可选）：Embedding 向量召回</span>
+                      <button type="button" class="arc-btn" id="arc-save-emb-key">💾 保存密钥</button>
+                    </div>
+                    <div class="arc-toolbar">
+                      <label><input type="checkbox" id="arc-emb-enabled" ${settings.embeddingRecallConfig.enabled ? 'checked' : ''}/> 启用向量召回</label>
+                      <label><input type="checkbox" id="arc-emb-strict" ${settings.embeddingRecallConfig.strictHaltOnError ? 'checked' : ''}/> 严格报错中断</label>
+                      <select class="arc-select" id="arc-emb-provider">
+                        <option value="auto" ${(settings.embeddingRecallConfig.provider || 'gemini') === 'auto' ? 'selected' : ''}>协议：自动</option>
+                        <option value="gemini" ${(settings.embeddingRecallConfig.provider || 'gemini') === 'gemini' ? 'selected' : ''}>协议：Gemini</option>
+                        <option value="openai" ${settings.embeddingRecallConfig.provider === 'openai' ? 'selected' : ''}>协议：OpenAI</option>
+                      </select>
+                    </div>
+                    <div class="arc-grid-2">
+                      <input class="arc-input" id="arc-emb-url" placeholder="Base URL" value="${escapeHtml(settings.embeddingRecallConfig.baseUrl || '')}"/>
+                      <input class="arc-input" id="arc-emb-model" list="arc-emb-model-datalist" placeholder="Embedding Model" value="${escapeHtml(settings.embeddingRecallConfig.model || '')}"/>
+                      <datalist id="arc-emb-model-datalist">
+                        ${fetchedEmbModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+                      </datalist>
+                      <input class="arc-input" type="password" id="arc-emb-key" placeholder="API Key" value="${escapeHtml(settings.embeddingRecallConfig.apiKey || '')}"/>
+                      <div class="arc-toolbar" style="margin:0;">
+                        <button type="button" class="arc-btn" id="arc-fetch-emb-models">📥 拉取</button>
+                        <button type="button" class="arc-btn" id="arc-test-emb">🧪 测试</button>
+                      </div>
+                    </div>
+                    ${fetchedEmbModels.length > 0 ? `
+                      <div class="arc-toolbar" style="margin-top:6px;">
+                        <select class="arc-select" id="arc-fetched-emb-pick">
+                          <option value="">-- 选择 Embedding 模型 (${fetchedEmbModels.length}) --</option>
+                          ${fetchedEmbModels.map(m => `<option value="${escapeHtml(m)}" ${settings.embeddingRecallConfig.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                        </select>
+                      </div>
+                    ` : ''}
+                    ${embStatusMsg ? `<div class="arc-muted" style="margin-top:6px;">${escapeHtml(embStatusMsg)}</div>` : ''}
+                  </div>
                 </div>
-              </div>
+              ` : ''}
             </details>
           </div>
 
@@ -4322,96 +4664,57 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         await controller.purgeLegacyMetadata();
         render();
       });
+      backdrop.querySelector('#arc-banner-enable-takeover')?.addEventListener('click', async () => {
+        controller.updateSettings({ enabled: true });
+        syncEntryPointVisibility();
+        await controller.syncWaterlineNow();
+        render();
+      });
+      backdrop.querySelector('#arc-banner-reload-page')?.addEventListener('click', () => {
+        window.location?.reload?.();
+      });
+      backdrop.querySelector('#arc-banner-install-update')?.addEventListener('click', async () => {
+        updateStatusMsg = '⏳ 正在拉取插件更新...';
+        render();
+        const res = await controller.installPluginUpdate();
+        updateStatusMsg = res?.ok ? res.message : `❌ ${res?.error || '更新失败'}`;
+        render();
+      });
 
       // Tab 1 handlers
       const saveOverviewForm = () => {
-        if (!backdrop.querySelector('#arc-api-url')) return;
-        const channel = backdrop.querySelector('#arc-api-channel')?.value || 'direct';
-        const modelOrProfile = backdrop.querySelector('#arc-api-model')?.value?.trim() || '';
-        const useSame = Boolean(backdrop.querySelector('#arc-obs-same')?.checked);
-        const reflUseSame = backdrop.querySelector('#arc-refl-same') ? Boolean(backdrop.querySelector('#arc-refl-same').checked) : true;
-        const epochUseSame = backdrop.querySelector('#arc-epoch-same') ? Boolean(backdrop.querySelector('#arc-epoch-same').checked) : true;
-        const timeoutSec = Math.max(10, Math.min(3600, Math.floor(Number(backdrop.querySelector('#arc-cfg-timeout-sec')?.value) || 600)));
+        if (!backdrop.querySelector('#arc-cfg-enabled')) return;
+        const prev = controller.getSettings();
+        const timeoutSec = Math.max(10, Math.min(3600, Math.floor(Number(backdrop.querySelector('#arc-cfg-timeout-sec')?.value) || prev.requestTimeoutSec || 600)));
         const timeoutMs = timeoutSec * 1000;
-        controller.updateSettings({
+
+        const patch = {
           enabled: Boolean(backdrop.querySelector('#arc-cfg-enabled')?.checked),
-          readMode: backdrop.querySelector('#arc-cfg-readmode')?.value || 'hybrid_subagent',
-          budgetPreset: backdrop.querySelector('#arc-cfg-budget')?.value || 'standard',
-          customBudgetTokens: Number(backdrop.querySelector('#arc-cfg-custom-budget')?.value) || 18000,
-          subagentGateMode: backdrop.querySelector('#arc-cfg-gate')?.value || 'auto',
+          readMode: backdrop.querySelector('#arc-cfg-readmode')?.value || prev.readMode || 'hybrid_subagent',
+          budgetPreset: backdrop.querySelector('#arc-cfg-budget')?.value || prev.budgetPreset || 'standard',
+          customBudgetTokens: Number(backdrop.querySelector('#arc-cfg-custom-budget')?.value) || prev.customBudgetTokens || 18000,
+          subagentGateMode: backdrop.querySelector('#arc-cfg-gate')?.value || prev.subagentGateMode || 'auto',
           useNativeRegex: Boolean(backdrop.querySelector('#arc-cfg-native-regex')?.checked),
-          rawFloorRecallEnabled: backdrop.querySelector('#arc-cfg-raw-recall') ? Boolean(backdrop.querySelector('#arc-cfg-raw-recall').checked) : (controller.getSettings().rawFloorRecallEnabled !== false),
-          consistencyLinterEnabled: backdrop.querySelector('#arc-consistency-linter-enabled') ? Boolean(backdrop.querySelector('#arc-consistency-linter-enabled').checked) : (controller.getSettings().consistencyLinterEnabled !== false),
-          rawFloorRecallMaxFloors: Math.max(1, Math.min(4, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-floors')?.value) || 2))),
-          rawFloorRecallMaxChars: Math.max(4000, Math.min(40000, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-chars')?.value) || 18000))),
+          rawFloorRecallEnabled: backdrop.querySelector('#arc-cfg-raw-recall') ? Boolean(backdrop.querySelector('#arc-cfg-raw-recall').checked) : (prev.rawFloorRecallEnabled !== false),
+          consistencyLinterEnabled: backdrop.querySelector('#arc-consistency-linter-enabled') ? Boolean(backdrop.querySelector('#arc-consistency-linter-enabled').checked) : (prev.consistencyLinterEnabled !== false),
+          rawFloorRecallMaxFloors: Math.max(1, Math.min(4, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-floors')?.value) || prev.rawFloorRecallMaxFloors || 2))),
+          rawFloorRecallMaxChars: Math.max(4000, Math.min(40000, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-chars')?.value) || prev.rawFloorRecallMaxChars || 18000))),
           autoArchiveEnabled: Boolean(backdrop.querySelector('#arc-cfg-auto-archive')?.checked),
-          archiveEveryNFloors: Math.max(1, Math.min(50, Math.floor(Number(backdrop.querySelector('#arc-cfg-archive-every')?.value) || 1))),
+          archiveEveryNFloors: Math.max(1, Math.min(50, Math.floor(Number(backdrop.querySelector('#arc-cfg-archive-every')?.value) || prev.archiveEveryNFloors || 1))),
           skipLatestFloor: Boolean(backdrop.querySelector('#arc-cfg-skip-latest')?.checked),
           autoRefreshStaticPrefix: Boolean(backdrop.querySelector('#arc-cfg-auto-refresh-static')?.checked),
           observerWorldbookInit: Boolean(backdrop.querySelector('#arc-cfg-observer-wb-init')?.checked),
           autoSyncDynamicWorldbook: Boolean(backdrop.querySelector('#arc-cfg-auto-sync-wb')?.checked),
-          showFloatingOrb: backdrop.querySelector('#arc-cfg-show-orb') ? Boolean(backdrop.querySelector('#arc-cfg-show-orb').checked) : (controller.getSettings().showFloatingOrb !== false),
-          showWandMenuEntry: backdrop.querySelector('#arc-cfg-show-wand') ? Boolean(backdrop.querySelector('#arc-cfg-show-wand').checked) : (controller.getSettings().showWandMenuEntry !== false),
-          reflectorEnabled: backdrop.querySelector('#arc-reflector-enabled') ? Boolean(backdrop.querySelector('#arc-reflector-enabled').checked) : (controller.getSettings().reflectorEnabled !== false),
-          epochCompactionEnabled: backdrop.querySelector('#arc-epoch-enabled') ? Boolean(backdrop.querySelector('#arc-epoch-enabled').checked) : (controller.getSettings().epochCompactionEnabled !== false),
+          autoCheckUpdate: backdrop.querySelector('#arc-cfg-auto-check-update') ? Boolean(backdrop.querySelector('#arc-cfg-auto-check-update').checked) : (prev.autoCheckUpdate !== false),
+          autoInstallUpdate: backdrop.querySelector('#arc-cfg-auto-install-update') ? Boolean(backdrop.querySelector('#arc-cfg-auto-install-update').checked) : (prev.autoInstallUpdate === true),
+          showFloatingOrb: backdrop.querySelector('#arc-cfg-show-orb') ? Boolean(backdrop.querySelector('#arc-cfg-show-orb').checked) : (prev.showFloatingOrb !== false),
+          showWandMenuEntry: backdrop.querySelector('#arc-cfg-show-wand') ? Boolean(backdrop.querySelector('#arc-cfg-show-wand').checked) : (prev.showWandMenuEntry !== false),
+          reflectorEnabled: backdrop.querySelector('#arc-reflector-enabled') ? Boolean(backdrop.querySelector('#arc-reflector-enabled').checked) : (prev.reflectorEnabled !== false),
+          epochCompactionEnabled: backdrop.querySelector('#arc-epoch-enabled') ? Boolean(backdrop.querySelector('#arc-epoch-enabled').checked) : (prev.epochCompactionEnabled !== false),
           reflectorInterval: Math.max(0, Math.min(100, Math.floor(Number(backdrop.querySelector('#arc-cfg-reflector-interval')?.value) || 0))),
           requestTimeoutSec: timeoutSec,
-          apiConfig: {
-            channel,
-            baseUrl: backdrop.querySelector('#arc-api-url')?.value?.trim() || '',
-            apiKey: backdrop.querySelector('#arc-api-key')?.value?.trim() || '',
-            timeoutMs,
-            ...(channel === 'profile' ? { profileId: modelOrProfile } : { model: modelOrProfile }),
-          },
-          observerApiConfig: {
-            useSameAsMain: useSame,
-            timeoutMs,
-            ...(!useSame ? {
-              baseUrl: backdrop.querySelector('#arc-obs-url')?.value?.trim() || '',
-              apiKey: backdrop.querySelector('#arc-obs-key')?.value?.trim() || '',
-              model: backdrop.querySelector('#arc-obs-model')?.value?.trim() || '',
-              stream: Boolean(backdrop.querySelector('#arc-obs-stream')?.checked),
-            } : {}),
-          },
-          reflectorApiConfig: {
-            useSameAsObserver: reflUseSame,
-            timeoutMs,
-            ...(!reflUseSame ? {
-              baseUrl: backdrop.querySelector('#arc-refl-url')?.value?.trim() || '',
-              apiKey: backdrop.querySelector('#arc-refl-key')?.value?.trim() || '',
-              model: backdrop.querySelector('#arc-refl-model')?.value?.trim() || '',
-            } : {}),
-          },
-          epochApiConfig: {
-            useSameAsReflector: epochUseSame,
-            timeoutMs,
-            ...(!epochUseSame ? {
-              baseUrl: backdrop.querySelector('#arc-epoch-url')?.value?.trim() || '',
-              apiKey: backdrop.querySelector('#arc-epoch-key')?.value?.trim() || '',
-              model: backdrop.querySelector('#arc-epoch-model')?.value?.trim() || '',
-            } : {}),
-          },
-          decisionRouterConfig: {
-            enabled: Boolean(backdrop.querySelector('#arc-dr-enabled')?.checked),
-            strictHaltOnError: Boolean(backdrop.querySelector('#arc-dr-strict')?.checked),
-            sendFloorTextInAudit: Boolean(backdrop.querySelector('#arc-dr-send-floor-text')?.checked),
-            provider: backdrop.querySelector('#arc-dr-provider')?.value || 'auto',
-            baseUrl: backdrop.querySelector('#arc-dr-url')?.value?.trim() || '',
-            model: backdrop.querySelector('#arc-dr-model')?.value?.trim() || '',
-            apiKey: backdrop.querySelector('#arc-dr-key')?.value?.trim() || '',
-            timeoutMs,
-          },
-          embeddingRecallConfig: {
-            enabled: Boolean(backdrop.querySelector('#arc-emb-enabled')?.checked),
-            strictHaltOnError: Boolean(backdrop.querySelector('#arc-emb-strict')?.checked),
-            provider: backdrop.querySelector('#arc-emb-provider')?.value || 'gemini',
-            baseUrl: backdrop.querySelector('#arc-emb-url')?.value?.trim() || '',
-            model: backdrop.querySelector('#arc-emb-model')?.value?.trim() || '',
-            apiKey: backdrop.querySelector('#arc-emb-key')?.value?.trim() || '',
-            timeoutMs,
-          },
           customPrompts: (() => {
-            const nextPrompts = { ...(controller.getSettings().customPrompts || {}) };
+            const nextPrompts = { ...(prev.customPrompts || {}) };
             backdrop.querySelectorAll('.arc-prompt-ta').forEach(ta => {
               const k = ta.dataset.pkey;
               if (!k) return;
@@ -4421,7 +4724,87 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             });
             return nextPrompts;
           })(),
-        });
+        };
+
+        // Only update API slots whose inputs are currently mounted in the active sub-tab
+        if (backdrop.querySelector('#arc-api-url')) {
+          const channel = backdrop.querySelector('#arc-api-channel')?.value || 'direct';
+          const modelOrProfile = backdrop.querySelector('#arc-api-model')?.value?.trim() || '';
+          patch.apiConfig = {
+            channel,
+            baseUrl: backdrop.querySelector('#arc-api-url')?.value?.trim() || '',
+            apiKey: backdrop.querySelector('#arc-api-key')?.value?.trim() || '',
+            timeoutMs,
+            ...(channel === 'profile' ? { profileId: modelOrProfile } : { model: modelOrProfile }),
+          };
+        } else {
+          patch.apiConfig = { timeoutMs };
+        }
+
+        if (backdrop.querySelector('#arc-obs-url')) {
+          patch.observerApiConfig = {
+            useSameAsMain: false,
+            timeoutMs,
+            baseUrl: backdrop.querySelector('#arc-obs-url')?.value?.trim() || '',
+            apiKey: backdrop.querySelector('#arc-obs-key')?.value?.trim() || '',
+            model: backdrop.querySelector('#arc-obs-model')?.value?.trim() || '',
+            stream: Boolean(backdrop.querySelector('#arc-obs-stream')?.checked),
+          };
+        } else {
+          patch.observerApiConfig = { timeoutMs };
+        }
+
+        if (backdrop.querySelector('#arc-refl-url')) {
+          patch.reflectorApiConfig = {
+            useSameAsObserver: false,
+            timeoutMs,
+            baseUrl: backdrop.querySelector('#arc-refl-url')?.value?.trim() || '',
+            apiKey: backdrop.querySelector('#arc-refl-key')?.value?.trim() || '',
+            model: backdrop.querySelector('#arc-refl-model')?.value?.trim() || '',
+          };
+        } else {
+          patch.reflectorApiConfig = { timeoutMs };
+        }
+
+        if (backdrop.querySelector('#arc-epoch-url')) {
+          patch.epochApiConfig = {
+            useSameAsReflector: false,
+            timeoutMs,
+            baseUrl: backdrop.querySelector('#arc-epoch-url')?.value?.trim() || '',
+            apiKey: backdrop.querySelector('#arc-epoch-key')?.value?.trim() || '',
+            model: backdrop.querySelector('#arc-epoch-model')?.value?.trim() || '',
+          };
+        } else {
+          patch.epochApiConfig = { timeoutMs };
+        }
+
+        if (backdrop.querySelector('#arc-dr-url')) {
+          patch.decisionRouterConfig = {
+            enabled: Boolean(backdrop.querySelector('#arc-dr-enabled')?.checked),
+            strictHaltOnError: Boolean(backdrop.querySelector('#arc-dr-strict')?.checked),
+            sendFloorTextInAudit: Boolean(backdrop.querySelector('#arc-dr-send-floor-text')?.checked),
+            provider: backdrop.querySelector('#arc-dr-provider')?.value || 'auto',
+            baseUrl: backdrop.querySelector('#arc-dr-url')?.value?.trim() || '',
+            model: backdrop.querySelector('#arc-dr-model')?.value?.trim() || '',
+            apiKey: backdrop.querySelector('#arc-dr-key')?.value?.trim() || '',
+            timeoutMs,
+          };
+        }
+
+        if (backdrop.querySelector('#arc-emb-url')) {
+          patch.embeddingRecallConfig = {
+            enabled: Boolean(backdrop.querySelector('#arc-emb-enabled')?.checked),
+            strictHaltOnError: Boolean(backdrop.querySelector('#arc-emb-strict')?.checked),
+            provider: backdrop.querySelector('#arc-emb-provider')?.value || 'gemini',
+            baseUrl: backdrop.querySelector('#arc-emb-url')?.value?.trim() || '',
+            model: backdrop.querySelector('#arc-emb-model')?.value?.trim() || '',
+            apiKey: backdrop.querySelector('#arc-emb-key')?.value?.trim() || '',
+            timeoutMs,
+          };
+        }
+
+        controller.updateSettings(patch);
+        syncEntryPointVisibility();
       };
 
       backdrop.querySelector('#arc-save-all-cfg')?.addEventListener('click', async () => {
@@ -4487,6 +4870,52 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       backdrop.querySelector('#arc-api-details')?.addEventListener('toggle', e => {
         apiPanelOpen = Boolean(e.currentTarget?.open);
       });
+      backdrop.querySelectorAll('.arc-api-subtab').forEach(btn => {
+        btn.addEventListener('click', () => {
+          saveOverviewForm();
+          activeApiSubTab = btn.dataset.apiTab || 'main';
+          render();
+        });
+      });
+      backdrop.querySelectorAll('.arc-mode-seg-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          saveOverviewForm();
+          const [slot, mode] = String(btn.dataset.slotMode || '').split(':');
+          const isInherit = mode === 'inherit';
+          if (slot === 'observer') {
+            controller.updateSettings({ observerApiConfig: { useSameAsMain: isInherit } });
+          } else if (slot === 'reflector') {
+            controller.updateSettings({ reflectorApiConfig: { useSameAsObserver: isInherit } });
+          } else if (slot === 'epoch') {
+            controller.updateSettings({ epochApiConfig: { useSameAsReflector: isInherit } });
+          }
+          render();
+        });
+      });
+      backdrop.querySelector('#arc-check-update-btn')?.addEventListener('click', async () => {
+        const curStatus = controller.getRuntimeStatus();
+        if (curStatus.updateInfo?.hasUpdate) {
+          updateStatusMsg = '⏳ 正在拉取最新更新...';
+          render();
+          const res = await controller.installPluginUpdate();
+          updateStatusMsg = res?.ok ? res.message : `❌ ${res?.error || '更新失败'}`;
+          render();
+          return;
+        }
+        updateStatusMsg = '⏳ 正在检查插件更新...';
+        render();
+        const info = await controller.checkForPluginUpdate({ force: true });
+        if (!info?.ok) {
+          updateStatusMsg = `⚠️ 检查更新失败：${info?.error || '请确认是通过酒馆 Git 扩展安装的插件'}`;
+        } else if (info.justUpdated) {
+          updateStatusMsg = '✅ 已自动拉取最新更新，请点击顶部横幅刷新酒馆生效。';
+        } else if (info.hasUpdate) {
+          updateStatusMsg = `🆕 发现新版本（分支 ${info.currentBranchName || 'main'}），点击上方「⬇️ 一键更新」即可更新。`;
+        } else {
+          updateStatusMsg = `✅ 当前已是最新版本${info.currentCommitHash ? ` (${info.currentCommitHash.slice(0, 7)})` : ''}。`;
+        }
+        render();
+      });
       backdrop.querySelector('#arc-prompt-details')?.addEventListener('toggle', e => {
         promptPanelOpen = Boolean(e.currentTarget?.open);
       });
@@ -4505,7 +4934,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           render();
         });
       }
-      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
+      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-cfg-auto-check-update', '#arc-cfg-auto-install-update', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
         backdrop.querySelector(sel)?.addEventListener('change', async () => {
           saveOverviewForm();
           await controller.syncWaterlineNow();
@@ -5612,6 +6041,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const ledger = controller.getActiveLedger();
       const pendingCount = status.pendingFloors?.length || 0;
       const floorText = ledger ? `#${ledger.lastArchivedFloor}` : '#-';
+      const isTakeoverOn = controller.getSettings().enabled !== false;
+      const hasUpdate = Boolean(status.updateInfo?.hasUpdate);
       const rec = controller.getOneClickRecommendation();
       const oneClickMode = rec.recommended === 'takeover' ? 'takeover' : 'new';
       const oneClickLabel = oneClickMode === 'takeover'
@@ -5632,9 +6063,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       menu.innerHTML = `
         <div class="arc-qm-hdr">
           <span>🦊 狐影笺 · 水位 ${escapeHtml(floorText)}</span>
-          <span class="arc-tag ${pendingCount > 0 ? 'warn' : 'ok'}" style="margin:0;">${pendingCount > 0 ? `待填 ${pendingCount}` : '已同步'}</span>
+          <span class="arc-tag ${!isTakeoverOn ? 'muted' : (pendingCount > 0 ? 'warn' : 'ok')}" style="margin:0;">${!isTakeoverOn ? '未接管' : (pendingCount > 0 ? `待填 ${pendingCount}` : '已接管')}</span>
         </div>
-        <button type="button" class="arc-qm-btn primary" id="arc-qm-oneclick" ${(status.oneClickRunning || status.backfillRunning) ? 'disabled' : ''}>
+        <button type="button" class="arc-qm-btn" id="arc-qm-toggle-enabled">
+          <span>${isTakeoverOn ? '🟢 插件已接管（点此暂停）' : '⏸️ 插件未接管（点此开启）'}</span>
+        </button>
+        ${hasUpdate ? `
+          <button type="button" class="arc-qm-btn primary" id="arc-qm-update">
+            <span>⬇️ 发现新版本 · 一键更新</span>
+          </button>
+        ` : ''}
+        <button type="button" class="arc-qm-btn ${hasUpdate ? '' : 'primary'}" id="arc-qm-oneclick" ${(status.oneClickRunning || status.backfillRunning) ? 'disabled' : ''}>
           <span>${escapeHtml(oneClickLabel)}</span>
         </button>
         <button type="button" class="arc-qm-btn" id="arc-qm-open-ui">
@@ -5707,6 +6146,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         msgEl.style.display = txt ? 'block' : 'none';
         msgEl.textContent = txt || '';
       };
+
+      menu.querySelector('#arc-qm-toggle-enabled')?.addEventListener('click', () => {
+        const nextEnabled = controller.getSettings().enabled === false;
+        controller.updateSettings({ enabled: nextEnabled });
+        syncEntryPointVisibility();
+        const btn = menu.querySelector('#arc-qm-toggle-enabled span');
+        if (btn) btn.textContent = nextEnabled ? '🟢 插件已接管（点此暂停）' : '⏸️ 插件未接管（点此开启）';
+        setMsg(nextEnabled ? '✅ 已开启狐影笺接管（恢复记忆注入与自动填表）' : '⏸️ 已暂停狐影笺接管（零注入、不干预对话）');
+      });
+
+      menu.querySelector('#arc-qm-update')?.addEventListener('click', async e => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        setMsg('⏳ 正在拉取最新更新...');
+        const res = await controller.installPluginUpdate();
+        setMsg(res?.ok ? res.message : `❌ ${res?.error || '更新失败'}`);
+        btn.disabled = false;
+      });
 
       menu.querySelector('#arc-qm-oneclick')?.addEventListener('click', async e => {
         const btn = e.currentTarget;
@@ -5923,6 +6380,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       wandItem.style.display = showWand ? '' : 'none';
     }
 
+    const extEnabledChk = document.getElementById('arc-ext-enabled');
+    if (extEnabledChk) extEnabledChk.checked = settings.enabled !== false;
     const extOrbChk = document.getElementById('arc-ext-show-orb');
     if (extOrbChk) extOrbChk.checked = showOrb;
     const extWandChk = document.getElementById('arc-ext-show-wand');
@@ -5985,7 +6444,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <i class="fa-solid fa-book-open"></i>
               <span>打开狐影笺工作台</span>
             </button>
+            <button type="button" class="menu_button menu_button_icon" id="arc-ext-check-update">
+              <i class="fa-solid fa-rotate"></i>
+              <span>检查/更新插件</span>
+            </button>
           </div>
+          <label class="checkbox_label" style="margin-bottom:4px;">
+            <input type="checkbox" id="arc-ext-enabled" checked/>
+            <span>启用狐影笺接管（关闭后零注入、不干预对话）</span>
+          </label>
           <label class="checkbox_label" style="margin-bottom:4px;">
             <input type="checkbox" id="arc-ext-show-orb" checked/>
             <span>显示悬浮玉狐球</span>
@@ -6003,6 +6470,26 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     wrapper.querySelector('#arc-ext-open-btn')?.addEventListener('click', () => {
       void openWorkbenchModal();
+    });
+    wrapper.querySelector('#arc-ext-enabled')?.addEventListener('change', e => {
+      controller.updateSettings({ enabled: Boolean(e.target?.checked) });
+      syncEntryPointVisibility();
+    });
+    wrapper.querySelector('#arc-ext-check-update')?.addEventListener('click', async () => {
+      const line = document.getElementById('arc-ext-status-line');
+      if (line) line.textContent = '状态：正在检查更新...';
+      const info = await controller.checkForPluginUpdate({ force: true });
+      if (!info?.ok) {
+        if (line) line.textContent = `状态：检查失败 (${info?.error || '未知错误'})`;
+      } else if (info.hasUpdate) {
+        if (line) line.textContent = '状态：发现新版本，正在拉取更新...';
+        const up = await controller.installPluginUpdate();
+        if (line) line.textContent = `状态：${up?.ok ? up.message : (up?.error || '更新失败')}`;
+      } else if (info.justUpdated) {
+        if (line) line.textContent = '状态：已更新至最新版，刷新页面生效';
+      } else {
+        if (line) line.textContent = `状态：已是最新版${info.currentCommitHash ? ` (${info.currentCommitHash.slice(0, 7)})` : ''}`;
+      }
     });
 
     const handleDrawerToggle = (changedKey, e) => {
@@ -6068,6 +6555,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     mountExtensionSettingsDrawer();
     bindHostEvents();
     void controller.onChatChanged();
+    if (controller.getSettings().autoCheckUpdate !== false) {
+      setTimeout(() => {
+        void controller.checkForPluginUpdate({ force: false }).catch(() => {});
+      }, 2500);
+    }
   };
 
   if (document.readyState === 'loading') {
