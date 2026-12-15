@@ -319,7 +319,7 @@ function buildToolTurnUserPrompt({ ledger, latestUserText, activeTurnPeers, tool
 
 function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPeers }) {
   const obsCatalog = (Array.isArray(ledger?.observations) ? ledger.observations : [])
-    .filter(o => o && typeof o === 'object')
+    .filter(o => o && typeof o === 'object' && !o.supersededBy)
     .slice(-80)
     .map(o => ({
       id: o.id,

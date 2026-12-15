@@ -10,6 +10,7 @@ import {
   createEmptyLedger,
   applyObserverDelta,
   recordObservationRecalls,
+  truncateFromFloor,
 } from '../src/ledger-store.js';
 import { compileDynamicInjection } from '../src/compiler.js';
 import { buildObserverSystemPrompt } from '../src/write-agents.js';
@@ -285,6 +286,58 @@ describe('ACT-R Base-Level Activation & Flashbulb Memory Anchors', () => {
       assert.ok(out.rawExcerptCount > 0, 'expected raw excerpt to be recalled');
       assert.deepEqual(ledger.observations[0].recallFloors, [34]);
       assert.strictEqual(ledger.staticPrefixSnapshot, frozenSnapshot);
+    });
+
+    it('truncateFromFloor prunes obs.recallFloors >= cutoff and deletes recallFloors when empty', () => {
+      const ledger = createEmptyLedger({ ledgerId: 'lg_trunc_recall', boundChatId: 'c_trunc_recall' });
+      applyObserverDelta(ledger, 2, {
+        frame: 'present',
+        observations: [
+          {
+            id: 'obs_partial',
+            fact: '部分回滚测试观察',
+            knownBy: ['user'],
+            recallFloors: [4, 7, 10, 15],
+          },
+          {
+            id: 'obs_all_pruned',
+            fact: '全部剪枝测试观察',
+            knownBy: ['user'],
+            recallFloors: [10, 12],
+          },
+        ],
+      });
+
+      truncateFromFloor(ledger, 10, { mode: 'delete' });
+
+      const partial = ledger.observations.find(o => o.id === 'obs_partial');
+      const allPruned = ledger.observations.find(o => o.id === 'obs_all_pruned');
+      assert.deepEqual(partial.recallFloors, [4, 7], 'recallFloors >= cutoff must be pruned');
+      assert.equal(allPruned.recallFloors, undefined, 'empty recallFloors after pruning must be deleted');
+    });
+
+    it('boolean salience: false and boolean recallFloors/currentFloor are ignored cleanly without coercing to 0', () => {
+      const ledger = createEmptyLedger({ ledgerId: 'lg_bool_guard', boundChatId: 'c_bool_guard' });
+      applyObserverDelta(ledger, 3, {
+        frame: 'present',
+        observations: [
+          {
+            id: 'obs_bool',
+            fact: '布尔值防护测试',
+            knownBy: ['user'],
+            priority: 'high',
+            salience: false,
+            recallFloors: [true, false, 5],
+          },
+        ],
+      });
+
+      const saved = ledger.observations.find(o => o.id === 'obs_bool');
+      assert.equal(saved.salience, undefined, 'boolean salience: false must not be stored as 0');
+      assert.deepEqual(saved.recallFloors, [5], 'boolean entries in recallFloors must be ignored');
+      assert.equal(inferObservationSalience({ salience: false, priority: 'high' }), 0.8);
+      assert.equal(recordObservationRecalls(ledger, ['obs_bool'], false), 0, 'boolean currentFloor must be ignored');
+      assert.equal(recordObservationRecalls(ledger, ['obs_bool'], true), 0, 'boolean currentFloor must be ignored');
     });
   });
 });

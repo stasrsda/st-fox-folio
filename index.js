@@ -1561,6 +1561,7 @@ export function createArcLedgerController({
       chat: activeChat,
       options: {
         mutateHabitCooldown: true,
+        recordRecalls: true,
         recentWindow: settings.recentWindow ?? 12,
         enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
         enableConsistencyLinter: settings.consistencyLinterEnabled !== false,

@@ -466,7 +466,7 @@ function jaccardSimilarity(setA, setB) {
 }
 
 function toFiniteNumber(value, fallback) {
-  if (value === null || value === undefined || value === '') return fallback;
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
 }
@@ -505,7 +505,7 @@ export function computeActRActivation(obs, currentFloor, options = {}) {
     ...(Array.isArray(obs?.recallFloors) ? obs.recallFloors : []),
   ];
   for (const raw of rawFloors) {
-    if (raw === null || raw === undefined || raw === '') continue;
+    if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') continue;
     const n = Number(raw);
     if (Number.isFinite(n) && n >= 0) {
       floorSet.add(n);

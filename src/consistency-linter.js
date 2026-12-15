@@ -65,12 +65,14 @@ function toArray(val) {
  * @param {number} [params.maxWarnings=3]
  * @returns {Array<{ kind: 'deceased_mention'|'location_mismatch'|'item_holder_conflict'|'overdue_promise', severity: 'high'|'medium', message: string, entityIds: string[] }>}
  */
-export function runConsistencyLinter({
-  ledger = {},
-  latestUserText = '',
-  currentFloor,
-  maxWarnings = 3,
-} = {}) {
+export function runConsistencyLinter(params = {}) {
+  const safeParams = params && typeof params === 'object' ? params : {};
+  const {
+    ledger = {},
+    latestUserText = '',
+    currentFloor,
+    maxWarnings = 3,
+  } = safeParams;
   const safeMax = Number.isFinite(Number(maxWarnings)) ? Math.floor(Number(maxWarnings)) : 3;
   if (safeMax <= 0) return [];
   if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) return [];
@@ -81,12 +83,12 @@ export function runConsistencyLinter({
   const worldState = ledger.worldState && typeof ledger.worldState === 'object' ? ledger.worldState : {};
   const sceneState = worldState.sceneState && typeof worldState.sceneState === 'object' ? worldState.sceneState : {};
 
-  // Build canonical present peer set
+  // Build canonical present peer set (exclude 'user' so solo scenes don't trigger off-scene NPC alerts)
   const presentSet = new Set();
   if (Array.isArray(sceneState.presentPeers)) {
     for (const rawPid of sceneState.presentPeers) {
       const canonical = resolveCanonicalPeerId(peersMap, rawPid);
-      if (canonical) presentSet.add(canonical);
+      if (canonical && canonical !== 'user') presentSet.add(canonical);
     }
   }
 
@@ -201,7 +203,8 @@ export function runConsistencyLinter({
       }
       if (holderCanonicalId === 'user' || presentSet.has(holderCanonicalId)) continue;
 
-      const holderDisplayName = peersMap[holderCanonicalId]?.name || rawHolder;
+      const holderDisplayName =
+        (Object.prototype.hasOwnProperty.call(peersMap, holderCanonicalId) && peersMap[holderCanonicalId]?.name) || rawHolder;
       warnings.push({
         kind: 'item_holder_conflict',
         severity: 'medium',

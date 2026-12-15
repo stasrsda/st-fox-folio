@@ -273,6 +273,19 @@ function isFingerprintChanged(fp, cleanText) {
   return false;
 }
 
+function normalizeRecallFloors(list, maxHistory = null) {
+  if (!Array.isArray(list)) return [];
+  const normalized = [...new Set(
+    list
+      .filter(v => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) && Number(v) >= 0)
+      .map(v => Math.floor(Number(v))),
+  )].sort((a, b) => a - b);
+  if (maxHistory != null && Number.isFinite(maxHistory) && maxHistory > 0 && normalized.length > maxHistory) {
+    return normalized.slice(-maxHistory);
+  }
+  return normalized;
+}
+
 function normalizeThreadStatus(rawStatus) {
   const s = String(rawStatus || '').trim().toLowerCase();
   if (!s) return 'open';
@@ -798,6 +811,14 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
       obs.supersededBy = null;
       obs.supersededFloor = null;
     }
+    if (Array.isArray(obs.recallFloors)) {
+      const survivingRecalls = obs.recallFloors.filter(f => Number.isFinite(f) && f < cutoff);
+      if (survivingRecalls.length > 0) {
+        obs.recallFloors = survivingRecalls;
+      } else {
+        delete obs.recallFloors;
+      }
+    }
     if (Array.isArray(obs._resolvedBeliefBackups) && obs._resolvedBeliefBackups.length > 0) {
       const remainingBackups = [];
       const toRestore = [];
@@ -1311,14 +1332,11 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       raw.salience !== undefined &&
       raw.salience !== null &&
       raw.salience !== '' &&
+      typeof raw.salience !== 'boolean' &&
       Number.isFinite(Number(raw.salience));
     const clampedSalience = hasSalience ? Math.min(1, Math.max(0, Number(raw.salience))) : undefined;
     const normalizedRecallFloors = Array.isArray(raw.recallFloors)
-      ? [...new Set(
-        raw.recallFloors
-          .filter(v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
-          .map(v => Math.floor(Number(v))),
-      )].sort((a, b) => a - b)
+      ? normalizeRecallFloors(raw.recallFloors)
       : null;
 
     const normalized = {
@@ -1361,12 +1379,10 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
           'fact', 'claims', 'verifiedQuotes', 'salience', 'priority', 'pinned', 'archived',
         ]);
         if (!isFieldLocked(existing, 'recallFloors') && normalizedRecallFloors) {
-          const prevFloors = Array.isArray(existing.recallFloors)
-            ? existing.recallFloors
-              .filter(v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
-              .map(v => Math.floor(Number(v)))
-            : [];
-          existing.recallFloors = [...new Set([...prevFloors, ...normalizedRecallFloors])].sort((a, b) => a - b);
+          existing.recallFloors = normalizeRecallFloors([
+            ...(Array.isArray(existing.recallFloors) ? existing.recallFloors : []),
+            ...normalizedRecallFloors,
+          ]);
         }
         if (!isFieldLocked(existing, 'beliefOverrides') && Object.keys(beliefOverrides).length > 0) {
           existing.beliefOverrides = {
@@ -1389,7 +1405,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       ledger.observations.push(normalized);
     }
 
-    if (!obsSkippedByLock) {
+    if (!obsSkippedByLock && !NON_PRESENT_FRAMES.has(normalized.frame)) {
       for (const oldId of supersedesObsIds) {
         pendingSupersedes.push({ oldId, newId: id });
       }
@@ -1405,21 +1421,23 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
   }
 
   // 2b. Bi-Temporal Supersedes & Misbelief Resolution
-  if (Array.isArray(safeDelta.supersedes)) {
-    const fallbackNewId = firstObsId || `floor_${floorNum}`;
-    for (const item of safeDelta.supersedes) {
-      if (typeof item === 'string' && item.trim()) {
-        pendingSupersedes.push({ oldId: item.trim(), newId: fallbackNewId });
-      } else if (item && typeof item === 'object') {
-        const oldId = String(item.obsId || item.oldId || item.targetId || '').trim();
-        const newId = String(item.byObsId || item.newId || item.supersededBy || fallbackNewId).trim();
-        if (oldId && newId) pendingSupersedes.push({ oldId, newId });
+  if (allowWorldAndTables) {
+    if (Array.isArray(safeDelta.supersedes)) {
+      const fallbackNewId = firstObsId || `floor_${floorNum}`;
+      for (const item of safeDelta.supersedes) {
+        if (typeof item === 'string' && item.trim()) {
+          pendingSupersedes.push({ oldId: item.trim(), newId: fallbackNewId });
+        } else if (item && typeof item === 'object') {
+          const oldId = String(item.obsId || item.oldId || item.targetId || '').trim();
+          const newId = String(item.byObsId || item.newId || item.supersededBy || fallbackNewId).trim();
+          if (oldId && newId) pendingSupersedes.push({ oldId, newId });
+        }
       }
-    }
-  } else if (safeDelta.supersedes && typeof safeDelta.supersedes === 'object') {
-    for (const [oldId, newId] of Object.entries(safeDelta.supersedes)) {
-      if (!UNSAFE_KEYS.has(oldId) && typeof newId === 'string' && newId.trim()) {
-        pendingSupersedes.push({ oldId: oldId.trim(), newId: newId.trim() });
+    } else if (safeDelta.supersedes && typeof safeDelta.supersedes === 'object') {
+      for (const [oldId, newId] of Object.entries(safeDelta.supersedes)) {
+        if (!UNSAFE_KEYS.has(oldId) && typeof newId === 'string' && newId.trim()) {
+          pendingSupersedes.push({ oldId: oldId.trim(), newId: newId.trim() });
+        }
       }
     }
   }
@@ -1432,7 +1450,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     }
   }
 
-  if (Array.isArray(safeDelta.resolvesBeliefs)) {
+  if (allowWorldAndTables && Array.isArray(safeDelta.resolvesBeliefs)) {
     pendingResolvesBeliefs.push(...safeDelta.resolvesBeliefs);
   }
   for (const entry of pendingResolvesBeliefs) {
@@ -1907,6 +1925,19 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
         }
       }
     }
+    if (Array.isArray(obs._resolvedBeliefBackups)) {
+      for (const b of obs._resolvedBeliefBackups) {
+        if (!b || typeof b !== 'object') continue;
+        if (b.peerId === sourcePeerId) {
+          b.peerId = canonicalTargetId;
+          redirectedCount++;
+        }
+        if (b.prevOverride && typeof b.prevOverride === 'object' && b.prevOverride.sourcePeerId === sourcePeerId) {
+          b.prevOverride.sourcePeerId = canonicalTargetId;
+          redirectedCount++;
+        }
+      }
+    }
     if (
       obs.conflictRumors &&
       typeof obs.conflictRumors === 'object' &&
@@ -2163,12 +2194,12 @@ export function upsertCustomTableRow(ledger, tableId, row, { sourceFloor = null,
 export function recordObservationRecalls(ledger, obsIds, currentFloor, maxHistory = 16) {
   if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.observations)) return 0;
   if (!Array.isArray(obsIds) || obsIds.length === 0) return 0;
-  if (currentFloor === null || currentFloor === undefined || currentFloor === '') return 0;
+  if (currentFloor === null || currentFloor === undefined || currentFloor === '' || typeof currentFloor === 'boolean') return 0;
   const numericFloor = Number(currentFloor);
   if (!Number.isFinite(numericFloor) || numericFloor < 0) return 0;
 
   const f = Math.floor(numericFloor);
-  const cap = Number.isFinite(Number(maxHistory)) && Number(maxHistory) > 0
+  const cap = typeof maxHistory !== 'boolean' && Number.isFinite(Number(maxHistory)) && Number(maxHistory) > 0
     ? Math.floor(Number(maxHistory))
     : 16;
   const idSet = new Set(obsIds.filter(id => typeof id === 'string' && id.trim()));
@@ -2177,13 +2208,10 @@ export function recordObservationRecalls(ledger, obsIds, currentFloor, maxHistor
   let updatedCount = 0;
   for (const obs of ledger.observations) {
     if (!obs || typeof obs !== 'object' || !idSet.has(obs.id)) continue;
-    const prev = Array.isArray(obs.recallFloors)
-      ? obs.recallFloors
-        .filter(v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
-        .map(v => Math.floor(Number(v)))
-      : [];
-    const merged = [...new Set([...prev, f])].sort((a, b) => a - b);
-    obs.recallFloors = merged.length > cap ? merged.slice(-cap) : merged;
+    obs.recallFloors = normalizeRecallFloors(
+      [...(Array.isArray(obs.recallFloors) ? obs.recallFloors : []), f],
+      cap,
+    );
     updatedCount++;
   }
   return updatedCount;

@@ -5,7 +5,9 @@ import {
   createEmptyLedger,
   applyObserverDelta,
   truncateFromFloor,
+  mergePeerAliases,
 } from '../src/ledger-store.js';
+import { createReadTools } from '../src/read-tools.js';
 import {
   buildObserverSystemPrompt,
   buildPerPeerVisibleInput,
@@ -336,5 +338,155 @@ describe('Bi-Temporal supersedes & Automatic Misbelief (beliefOverrides) Resolut
     assert.equal(restoredOld.beliefOverrides.peer_b.sourceType, 'rumor_false');
     assert.ok(!restoredOld.knownBy.includes('peer_b'), 'peer_b must be removed from knownBy since hadInKnownBy was false');
     assert.equal(restoredOld._resolvedBeliefBackups, undefined, '_resolvedBeliefBackups should be deleted when empty');
+  });
+
+  it('5. Read tools search_ledger excludes superseded observations by default and includes them with supersededBy/supersededFloor when includeSuperseded: true', async () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_bt_5', boundChatId: 'chat_bt_5' });
+
+    applyObserverDelta(ledger, 2, {
+      peerSignals: [{ id: 'peer_a', name: '林知夏', tier: 'core' }],
+      observations: [
+        {
+          id: 'obs_old_inn',
+          category: 'state',
+          visibility: 'spoken',
+          knownBy: ['user', 'peer_a'],
+          fact: '林知夏暂住东市客栈二楼',
+        },
+      ],
+    }, { floorFingerprint: computeFingerprint('f2') });
+
+    applyObserverDelta(ledger, 5, {
+      observations: [
+        {
+          id: 'obs_new_manor',
+          category: 'state',
+          visibility: 'spoken',
+          knownBy: ['user', 'peer_a'],
+          fact: '林知夏已迁入西城别院',
+          supersedesObsIds: ['obs_old_inn'],
+        },
+      ],
+    }, { floorFingerprint: computeFingerprint('f5') });
+
+    const tools = createReadTools({ ledger });
+    const defaultRes = JSON.parse(await tools.executeTool('search_ledger', { query: '东市客栈' }));
+    assert.equal(
+      defaultRes.hits.some(h => h.id === 'obs_old_inn'),
+      false,
+      'search_ledger must exclude superseded observations by default',
+    );
+
+    const includedRes = JSON.parse(await tools.executeTool('search_ledger', {
+      query: '东市客栈',
+      includeSuperseded: true,
+    }));
+    const oldHit = includedRes.hits.find(h => h.id === 'obs_old_inn');
+    assert.ok(oldHit, 'search_ledger with includeSuperseded: true must return superseded obs');
+    assert.equal(oldHit.supersededBy, 'obs_new_manor');
+    assert.equal(oldHit.supersededFloor, 5);
+  });
+
+  it('6. Non-present frames (dream/flashback/hypothetical/ooc) must NOT supersede present observations or clear beliefOverrides', () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_bt_6', boundChatId: 'chat_bt_6' });
+
+    applyObserverDelta(ledger, 2, {
+      peerSignals: [
+        { id: 'peer_a', name: '林知夏', tier: 'core' },
+        { id: 'peer_b', name: '苏晚棠', tier: 'core' },
+      ],
+      observations: [
+        {
+          id: 'obs_present_fact',
+          category: 'secret',
+          visibility: 'private_to_subset',
+          knownBy: ['user', 'peer_a'],
+          fact: '密道入口藏在祠堂供桌下方',
+          beliefOverrides: {
+            peer_b: { content: '误以为密道在后山枯井', sourceType: 'rumor_false' },
+          },
+        },
+      ],
+    }, { floorFingerprint: computeFingerprint('f2') });
+
+    applyObserverDelta(ledger, 4, {
+      frame: 'dream',
+      observations: [
+        {
+          id: 'obs_dream_reveal',
+          frame: 'dream',
+          category: 'event',
+          visibility: 'spoken',
+          knownBy: ['user', 'peer_b'],
+          fact: '梦中苏晚棠发现了祠堂密道并以为入口已被封死',
+          supersedesObsIds: ['obs_present_fact'],
+          resolvesBeliefs: [{ obsId: 'obs_present_fact', peerIds: ['peer_b'] }],
+        },
+      ],
+      supersedes: ['obs_present_fact'],
+      resolvesBeliefs: [{ obsId: 'obs_present_fact', peerIds: ['peer_b'] }],
+    }, { floorFingerprint: computeFingerprint('f4') });
+
+    const presentObs = ledger.observations.find(o => o.id === 'obs_present_fact');
+    assert.equal(presentObs.supersededBy, undefined, 'dream frame must not supersede a present observation');
+    assert.equal(presentObs.supersededFloor, undefined);
+    assert.ok(presentObs.beliefOverrides?.peer_b, 'dream frame must not wipe beliefOverrides');
+    assert.equal(presentObs.beliefOverrides.peer_b.content, '误以为密道在后山枯井');
+    assert.ok(!presentObs.knownBy.includes('peer_b'), 'dream frame must not promote peer_b into knownBy');
+  });
+
+  it('7. mergePeerAliases redirects _resolvedBeliefBackups[].peerId so truncateFromFloor restores beliefOverrides[canonicalTargetId]', () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_bt_7', boundChatId: 'chat_bt_7' });
+
+    applyObserverDelta(ledger, 2, {
+      peerSignals: [
+        { id: 'peer_alias', name: '蒙面剑客', tier: 'recurring' },
+        { id: 'peer_real', name: '谢云澜', tier: 'core' },
+      ],
+      observations: [
+        {
+          id: 'obs_secret_map',
+          category: 'secret',
+          visibility: 'private_to_subset',
+          knownBy: ['user'],
+          fact: '边关布防图藏在镇北侯府书房',
+          beliefOverrides: {
+            peer_alias: {
+              content: '误以为布防图已被烧毁',
+              sourceType: 'rumor_false',
+              sourcePeerId: 'peer_alias',
+            },
+          },
+        },
+      ],
+    }, { floorFingerprint: computeFingerprint('f2') });
+
+    // Floor 5: resolve belief for peer_alias
+    applyObserverDelta(ledger, 5, {
+      observations: [
+        {
+          id: 'obs_reveal_map',
+          category: 'event',
+          visibility: 'spoken',
+          knownBy: ['user', 'peer_alias'],
+          fact: '蒙面剑客得知布防图仍在镇北侯府书房',
+          resolvesBeliefs: [{ obsId: 'obs_secret_map', peerIds: ['peer_alias'] }],
+        },
+      ],
+    }, { floorFingerprint: computeFingerprint('f5') });
+
+    // Merge peer_alias -> peer_real
+    const mergeRes = mergePeerAliases(ledger, 'peer_alias', 'peer_real');
+    assert.equal(mergeRes.merged, true);
+
+    // Truncate from floor 5 -> should restore beliefOverrides['peer_real'] cleanly
+    truncateFromFloor(ledger, 5, { mode: 'delete' });
+
+    const obs = ledger.observations.find(o => o.id === 'obs_secret_map');
+    assert.ok(obs.beliefOverrides?.peer_real, 'beliefOverrides[peer_real] must be restored after merge + truncate');
+    assert.equal(obs.beliefOverrides.peer_alias, undefined, 'stale sourcePeerId key must not be resurrected');
+    assert.equal(obs.beliefOverrides.peer_real.content, '误以为布防图已被烧毁');
+    assert.equal(obs.beliefOverrides.peer_real.sourcePeerId, 'peer_real');
+    assert.ok(!obs.knownBy.includes('peer_real'), 'peer_real must be removed from knownBy on rollback');
   });
 });

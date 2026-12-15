@@ -228,6 +228,8 @@ function enforceNonPresentGuard(draft) {
   if (draftNonPresent || allObsNonPresent) {
     delete draft.worldUpdates;
     delete draft.customTableOps;
+    delete draft.supersedes;
+    delete draft.resolvesBeliefs;
   }
   return draft;
 }
@@ -280,6 +282,12 @@ function normalizeFloorDraft(rawDelta, floorItem, floorSentenceMap, perFloorItem
   }
   if (safe.customTableOps || safe.custom_table_ops) {
     draft.customTableOps = deepClone(safe.customTableOps || safe.custom_table_ops);
+  }
+  if (safe.supersedes !== undefined) {
+    draft.supersedes = deepClone(safe.supersedes);
+  }
+  if (safe.resolvesBeliefs !== undefined) {
+    draft.resolvesBeliefs = deepClone(safe.resolvesBeliefs);
   }
 
   return enforceNonPresentGuard(draft);
@@ -474,6 +482,8 @@ const OBSERVER_RECOGNIZED_ROOT_KEYS = [
   'world_updates',
   'customTableOps',
   'custom_table_ops',
+  'supersedes',
+  'resolvesBeliefs',
 ];
 
 function validateObserverPayload(parsed) {

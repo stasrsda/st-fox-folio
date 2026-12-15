@@ -356,4 +356,51 @@ describe('Deterministic <2ms Consistency Linter (v2.6 Task 3)', () => {
     assert.equal(res[0].severity, 'high');
     assert.ok(elapsedMs < 15, `expected <15ms on 500-peer/500-item ledger, got ${elapsedMs.toFixed(2)}ms`);
   });
+
+  it('7. excludes user from presentSet (no false-positive overdue_promise), handles runConsistencyLinter(null), and guards prototype keys on item.holder', () => {
+    // runConsistencyLinter(null) must not throw TypeError
+    assert.deepEqual(runConsistencyLinter(null), []);
+
+    // Solo ['user'] scene with an old open promise involving ['user', 'peer_bob'] (peer_bob is off-scene)
+    const soloLedger = makeBaseLedger({
+      worldState: {
+        ...makeBaseLedger().worldState,
+        sceneState: {
+          location: '城南酒馆',
+          presentPeers: ['user'],
+        },
+        items: [
+          { id: 'item_proto', name: '古铜镜', status: 'intact', holder: 'constructor' },
+        ],
+      },
+      threads: [
+        {
+          id: 'th_user_bob_promise',
+          type: 'promise',
+          status: 'open',
+          title: '给沈墨带信',
+          involvedPeers: ['user', 'peer_bob'],
+          sourceFloor: 2,
+        },
+      ],
+    });
+
+    const soloWarnings = runConsistencyLinter({
+      ledger: soloLedger,
+      latestUserText: '我独自在酒馆看着古铜镜',
+      currentFloor: 30,
+    });
+    assert.equal(
+      soloWarnings.filter(w => w.kind === 'overdue_promise').length,
+      0,
+      'solo ["user"] scene must not trigger false-positive overdue_promise for off-scene NPCs',
+    );
+
+    const protoWarn = soloWarnings.find(w => w.kind === 'item_holder_conflict' && w.entityIds.includes('item_proto'));
+    assert.ok(protoWarn, 'expected item_holder_conflict for item held by off-scene holder "constructor"');
+    assert.ok(
+      protoWarn.message.includes('「constructor」'),
+      `holder display name must fall back to rawHolder "constructor", not Object.prototype.constructor.name ("Object"), got: ${protoWarn.message}`,
+    );
+  });
 });
