@@ -23,6 +23,7 @@ import {
   hybridLocalRetrieveObservations,
 } from './local-search.js';
 import { cleanFloorText } from './regex-cleaner.js';
+import { recordObservationRecalls } from './ledger-store.js';
 
 export const BUDGET_PRESETS = Object.freeze({
   light: 6000,
@@ -1042,6 +1043,17 @@ export function compileDynamicInjection({
       cleanerOptions: options?.cleanerOptions,
       nativeRegex: options?.nativeRegex,
     });
+  }
+
+  if (options?.recordRecalls === true && rawExcerpts.length > 0) {
+    const matchedObsIds = [
+      ...new Set(
+        rawExcerpts.flatMap(ex => (Array.isArray(ex?.matchedObsIds) ? ex.matchedObsIds : [])),
+      ),
+    ];
+    if (matchedObsIds.length > 0) {
+      recordObservationRecalls(safeLedger, matchedObsIds, currentFloor);
+    }
   }
 
   const sections = [];

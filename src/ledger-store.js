@@ -1307,6 +1307,20 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         .map(s => (typeof s === 'string' ? s.trim() : ''))
         .filter(s => s && s !== id),
     );
+    const hasSalience =
+      raw.salience !== undefined &&
+      raw.salience !== null &&
+      raw.salience !== '' &&
+      Number.isFinite(Number(raw.salience));
+    const clampedSalience = hasSalience ? Math.min(1, Math.max(0, Number(raw.salience))) : undefined;
+    const normalizedRecallFloors = Array.isArray(raw.recallFloors)
+      ? [...new Set(
+        raw.recallFloors
+          .filter(v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
+          .map(v => Math.floor(Number(v))),
+      )].sort((a, b) => a - b)
+      : null;
+
     const normalized = {
       id,
       sourceFloor: floorNum,
@@ -1327,6 +1341,8 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       ...(Object.keys(beliefOverrides).length > 0 ? { beliefOverrides } : {}),
       ...(Object.keys(conflictRumors).length > 0 ? { conflictRumors } : {}),
       ...(supersedesObsIds.length > 0 ? { supersedesObsIds } : {}),
+      ...(hasSalience ? { salience: clampedSalience } : {}),
+      ...(normalizedRecallFloors ? { recallFloors: normalizedRecallFloors } : {}),
       priority: raw.priority || 'normal',
       pinned: Boolean(raw.pinned),
       archived: Boolean(raw.archived),
@@ -1342,8 +1358,16 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       if (!existing.userLocked) {
         applyUnlockedFields(existing, normalized, [
           'storyTime', 'frame', 'category', 'visibility', 'knownBy',
-          'fact', 'claims', 'verifiedQuotes', 'priority', 'pinned', 'archived',
+          'fact', 'claims', 'verifiedQuotes', 'salience', 'priority', 'pinned', 'archived',
         ]);
+        if (!isFieldLocked(existing, 'recallFloors') && normalizedRecallFloors) {
+          const prevFloors = Array.isArray(existing.recallFloors)
+            ? existing.recallFloors
+              .filter(v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
+              .map(v => Math.floor(Number(v)))
+            : [];
+          existing.recallFloors = [...new Set([...prevFloors, ...normalizedRecallFloors])].sort((a, b) => a - b);
+        }
         if (!isFieldLocked(existing, 'beliefOverrides') && Object.keys(beliefOverrides).length > 0) {
           existing.beliefOverrides = {
             ...(existing.beliefOverrides && typeof existing.beliefOverrides === 'object' ? existing.beliefOverrides : {}),
@@ -2124,4 +2148,43 @@ export function upsertCustomTableRow(ledger, tableId, row, { sourceFloor = null,
 
   ledger.updatedAt = Date.now();
   return existing;
+}
+
+/**
+ * Records ACT-R rehearsal recall floor timestamps on matched observations without
+ * invalidating `ledger.staticPrefixSnapshot` (keeps KV Prompt Cache warm).
+ *
+ * @param {object} ledger
+ * @param {string[]} obsIds
+ * @param {number} currentFloor
+ * @param {number} [maxHistory=16]
+ * @returns {number} Number of observations updated
+ */
+export function recordObservationRecalls(ledger, obsIds, currentFloor, maxHistory = 16) {
+  if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.observations)) return 0;
+  if (!Array.isArray(obsIds) || obsIds.length === 0) return 0;
+  if (currentFloor === null || currentFloor === undefined || currentFloor === '') return 0;
+  const numericFloor = Number(currentFloor);
+  if (!Number.isFinite(numericFloor) || numericFloor < 0) return 0;
+
+  const f = Math.floor(numericFloor);
+  const cap = Number.isFinite(Number(maxHistory)) && Number(maxHistory) > 0
+    ? Math.floor(Number(maxHistory))
+    : 16;
+  const idSet = new Set(obsIds.filter(id => typeof id === 'string' && id.trim()));
+  if (idSet.size === 0) return 0;
+
+  let updatedCount = 0;
+  for (const obs of ledger.observations) {
+    if (!obs || typeof obs !== 'object' || !idSet.has(obs.id)) continue;
+    const prev = Array.isArray(obs.recallFloors)
+      ? obs.recallFloors
+        .filter(v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
+        .map(v => Math.floor(Number(v)))
+      : [];
+    const merged = [...new Set([...prev, f])].sort((a, b) => a - b);
+    obs.recallFloors = merged.length > cap ? merged.slice(-cap) : merged;
+    updatedCount++;
+  }
+  return updatedCount;
 }
