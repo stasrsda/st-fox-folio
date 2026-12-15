@@ -323,4 +323,11 @@ describe('One-Click Setup (New Card & Old Card Takeover)', () => {
     assert.equal(info.currentCommitHash, '2222222');
     assert.deepEqual(calls.map(c => c.url), ['/api/extensions/version', '/api/extensions/update']);
   });
+
+  it('7. manifest.json build ID matches index.js UI_BUILD_ID for automatic cache self-healing', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'manifest.json'), 'utf8'));
+    const indexSrc = fs.readFileSync(path.join(repoRoot, 'index.js'), 'utf8');
+    assert.ok(manifest.build, 'manifest.json must declare a build ID');
+    assert.ok(indexSrc.includes(`UI_BUILD_ID = '${manifest.build}'`), 'index.js UI_BUILD_ID must match manifest.json build');
+  });
 });

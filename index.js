@@ -4670,7 +4670,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         await controller.syncWaterlineNow();
         render();
       });
-      backdrop.querySelector('#arc-banner-reload-page')?.addEventListener('click', () => {
+      backdrop.querySelector('#arc-banner-reload-page')?.addEventListener('click', async e => {
+        const btn = e.currentTarget;
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = '⏳ 正在清理缓存并刷新...';
+        }
+        await refreshPluginHttpCache();
         window.location?.reload?.();
       });
       backdrop.querySelector('#arc-banner-install-update')?.addEventListener('click', async () => {
@@ -6548,14 +6554,73 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_STYLE_VERSION = '20261215-4';
+  const UI_BUILD_ID = '20261215-5';
+  const PLUGIN_ASSET_FILES = [
+    'manifest.json',
+    'index.js',
+    'style.css',
+    'src/compiler.js',
+    'src/consistency-linter.js',
+    'src/decision-router.js',
+    'src/embedding-recall.js',
+    'src/fold-engine.js',
+    'src/ledger-store.js',
+    'src/llm-agents.js',
+    'src/local-search.js',
+    'src/maintenance.js',
+    'src/message-key.js',
+    'src/mvu-bridge.js',
+    'src/native-tools-bridge.js',
+    'src/read-tools.js',
+    'src/regex-cleaner.js',
+    'src/relation-graph.js',
+    'src/schema-bootstrap.js',
+    'src/storage-adapter.js',
+    'src/subagent-runner.js',
+    'src/worldbook-sync.js',
+    'src/write-agents.js',
+  ];
+
+  async function refreshPluginHttpCache() {
+    if (typeof fetch !== 'function') return;
+    await Promise.allSettled(
+      PLUGIN_ASSET_FILES.map(rel => {
+        const url = new URL(`./${rel}`, import.meta.url).href;
+        return fetch(url, { cache: 'reload' });
+      }),
+    );
+  }
+
+  async function detectAndHealStaleBundle() {
+    if (typeof fetch !== 'function') return;
+    try {
+      const manifestUrl = new URL('./manifest.json', import.meta.url).href;
+      const resp = await fetch(manifestUrl, { cache: 'no-store' });
+      if (!resp.ok) return;
+      const diskManifest = await resp.json();
+      const diskBuild = String(diskManifest?.build || '').trim();
+      if (!diskBuild || diskBuild === UI_BUILD_ID) return;
+      const HEAL_KEY = 'arc_ledger_v2_healed_build';
+      try {
+        if (sessionStorage.getItem(HEAL_KEY) === diskBuild) return;
+        sessionStorage.setItem(HEAL_KEY, diskBuild);
+      } catch {
+        // ignore storage errors
+      }
+      await refreshPluginHttpCache();
+      window.location?.reload?.();
+    } catch {
+      // non-fatal
+    }
+  }
+
   function ensureFreshStylesheet() {
     try {
-      const freshHref = new URL(`./style.css?v=${UI_STYLE_VERSION}`, import.meta.url).href;
+      const freshHref = new URL(`./style.css?v=${UI_BUILD_ID}`, import.meta.url).href;
       const links = [...document.querySelectorAll('link[rel="stylesheet"]')];
       const existing = links.find(l => /\/style\.css(\?|$)/i.test(l.getAttribute('href') || '') && (l.href || '').startsWith(new URL('./', import.meta.url).href));
       if (existing) {
-        if (!existing.href.includes(`v=${UI_STYLE_VERSION}`)) {
+        if (!existing.href.includes(`v=${UI_BUILD_ID}`)) {
           existing.href = freshHref;
         }
       } else {
@@ -6570,6 +6635,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   const bootstrapBrowser = () => {
+    void detectAndHealStaleBundle();
     ensureFreshStylesheet();
     applyUiTheme(getCurrentUiThemeId());
     mountTopbarBadge();
