@@ -1336,6 +1336,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     };
 
     const existingIdx = ledger.observations.findIndex(o => o.id === id);
+    let obsSkippedByLock = false;
     if (existingIdx >= 0) {
       const existing = ledger.observations[existingIdx];
       if (!existing.userLocked) {
@@ -1357,16 +1358,20 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         }
         if (existing.sourceFloor !== null) existing.sourceFloor = floorNum;
         existing.updatedFloor = floorNum;
+      } else {
+        obsSkippedByLock = true;
       }
     } else {
       ledger.observations.push(normalized);
     }
 
-    for (const oldId of supersedesObsIds) {
-      pendingSupersedes.push({ oldId, newId: id });
-    }
-    if (Array.isArray(raw.resolvesBeliefs)) {
-      pendingResolvesBeliefs.push(...raw.resolvesBeliefs);
+    if (!obsSkippedByLock) {
+      for (const oldId of supersedesObsIds) {
+        pendingSupersedes.push({ oldId, newId: id });
+      }
+      if (Array.isArray(raw.resolvesBeliefs)) {
+        pendingResolvesBeliefs.push(...raw.resolvesBeliefs);
+      }
     }
 
     // Wake dormant peers mentioned in knownBy

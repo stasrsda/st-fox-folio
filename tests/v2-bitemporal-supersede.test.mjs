@@ -75,6 +75,18 @@ describe('Bi-Temporal supersedes & Automatic Misbelief (beliefOverrides) Resolut
     assert.equal(obsFieldLocked.supersededBy, undefined, 'field-locked supersededBy must not be mutated');
     assert.equal(obsNew.supersededBy, undefined, 'observation must not supersede itself');
     assert.deepEqual(obsNew.supersedesObsIds, ['obs_old', 'obs_locked', 'obs_field_locked']);
+
+    // Locked existing observation must not enqueue supersedesObsIds side effects on update
+    applyObserverDelta(ledger, 7, {
+      observations: [
+        {
+          id: 'obs_locked',
+          fact: '试图覆盖已锁定观察并附带supersedes',
+          supersedesObsIds: ['obs_new'],
+        },
+      ],
+    }, { floorFingerprint: computeFingerprint('f7') });
+    assert.equal(obsNew.supersededBy, undefined, 'userLocked existing obs update must not enqueue supersedesObsIds side effects');
   });
 
   it('2. superseded observations are excluded from compiler, Reflector visible input, and default local-search, while preserved in includeSuperseded:true and annotated in worldbook', () => {
@@ -237,6 +249,18 @@ describe('Bi-Temporal supersedes & Automatic Misbelief (beliefOverrides) Resolut
 
     // Locked obs must remain untouched
     assert.ok(obsLocked.beliefOverrides.peer_b, 'userLocked obs beliefOverride must not be cleared');
+
+    // Epistemic isolation: buildPerPeerVisibleInput must strip _resolvedBeliefBackups in BOTH knowsTruth and override branches
+    const viewA = buildPerPeerVisibleInput(ledger, 'peer_a');
+    const obsForA = viewA.visibleObservations.find(o => o.id === 'obs_poison');
+    assert.ok(obsForA, 'peer_a should see obs_poison');
+    assert.equal(obsForA._resolvedBeliefBackups, undefined, 'knowsTruth branch must strip _resolvedBeliefBackups');
+
+    const viewC = buildPerPeerVisibleInput(ledger, 'peer_c');
+    const obsForC = viewC.visibleObservations.find(o => o.id === 'obs_poison');
+    assert.ok(obsForC, 'peer_c should see distorted override for obs_poison');
+    assert.equal(obsForC.isDistortedBelief, true);
+    assert.equal(obsForC._resolvedBeliefBackups, undefined, 'override branch must strip _resolvedBeliefBackups');
 
     // Floor 9: top-level delta.resolvesBeliefs with omitted peerIds resolves all remaining keys
     applyObserverDelta(ledger, 9, {

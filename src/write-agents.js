@@ -545,6 +545,7 @@ export function buildPerPeerVisibleInput(ledger, peerId) {
       const projected = deepClone(obs);
       delete projected.beliefOverrides;
       delete projected.conflictRumors;
+      delete projected._resolvedBeliefBackups;
       const peerRumors = obs.conflictRumors && Object.prototype.hasOwnProperty.call(obs.conflictRumors, canonicalId)
         ? obs.conflictRumors[canonicalId]
         : null;
@@ -562,6 +563,7 @@ export function buildPerPeerVisibleInput(ledger, peerId) {
       projected.knownBy = [canonicalId];
       delete projected.beliefOverrides;
       delete projected.conflictRumors;
+      delete projected._resolvedBeliefBackups;
       visibleObservations.push(projected);
     }
   }
