@@ -114,6 +114,7 @@ function createDefaultSettingsV2() {
     rawFloorRecallEnabled: true,
     rawFloorRecallMaxFloors: 2,
     rawFloorRecallMaxChars: 18000,
+    consistencyLinterEnabled: true,
     apiConfig: {
       channel: 'direct', // 'direct' | 'profile'
       baseUrl: '',
@@ -1396,6 +1397,7 @@ export function createArcLedgerController({
         options: {
           recentWindow: settings.recentWindow ?? 12,
           enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
+          enableConsistencyLinter: settings.consistencyLinterEnabled !== false,
           rawRecallMaxFloors: settings.rawFloorRecallMaxFloors ?? 2,
           rawRecallMaxChars: settings.rawFloorRecallMaxChars ?? 18000,
           cleanerOptions: buildCleanerOptions(),
@@ -1561,6 +1563,7 @@ export function createArcLedgerController({
         mutateHabitCooldown: true,
         recentWindow: settings.recentWindow ?? 12,
         enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
+        enableConsistencyLinter: settings.consistencyLinterEnabled !== false,
         rawRecallMaxFloors: settings.rawFloorRecallMaxFloors ?? 2,
         rawRecallMaxChars: settings.rawFloorRecallMaxChars ?? 18000,
         cleanerOptions: buildCleanerOptions(),
@@ -2653,6 +2656,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-auto-sync-wb" ${settings.autoSyncDynamicWorldbook === true ? 'checked' : ''}/> 自动同步动态世界书副本（角色记忆+世界变化）</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-native-regex" ${settings.useNativeRegex ? 'checked' : ''}/> 优先调用酒馆原生正则清洗</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-raw-recall" ${settings.rawFloorRecallEnabled !== false ? 'checked' : ''}/> 精准命中旧事时直传完整原楼正文（进 @D1，不毁前缀缓存）</label>
+              <label class="arc-switch-pill"><input type="checkbox" id="arc-consistency-linter-enabled" ${settings.consistencyLinterEnabled !== false ? 'checked' : ''}/> 启用本地防吃设定巡检（已故/异地/物品归属/逾期约定，0延迟）</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-show-orb" ${settings.showFloatingOrb !== false ? 'checked' : ''}/> 显示悬浮玉狐球入口</label>
               <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-show-wand" ${settings.showWandMenuEntry !== false ? 'checked' : ''}/> 在魔法棒菜单显示入口</label>
             </div>
@@ -3798,6 +3802,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           subagentGateMode: backdrop.querySelector('#arc-cfg-gate')?.value || 'auto',
           useNativeRegex: Boolean(backdrop.querySelector('#arc-cfg-native-regex')?.checked),
           rawFloorRecallEnabled: backdrop.querySelector('#arc-cfg-raw-recall') ? Boolean(backdrop.querySelector('#arc-cfg-raw-recall').checked) : (controller.getSettings().rawFloorRecallEnabled !== false),
+          consistencyLinterEnabled: backdrop.querySelector('#arc-consistency-linter-enabled') ? Boolean(backdrop.querySelector('#arc-consistency-linter-enabled').checked) : (controller.getSettings().consistencyLinterEnabled !== false),
           rawFloorRecallMaxFloors: Math.max(1, Math.min(4, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-floors')?.value) || 2))),
           rawFloorRecallMaxChars: Math.max(4000, Math.min(40000, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-chars')?.value) || 18000))),
           autoArchiveEnabled: Boolean(backdrop.querySelector('#arc-cfg-auto-archive')?.checked),
@@ -3941,7 +3946,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           render();
         });
       }
-      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
+      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
         backdrop.querySelector(sel)?.addEventListener('change', async () => {
           saveOverviewForm();
           await controller.syncWaterlineNow();
