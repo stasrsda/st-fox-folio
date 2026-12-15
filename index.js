@@ -2375,13 +2375,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let promptPanelOpen = false;
     const collapsedTables = new Set();
     let dossierPeerId = null;
-    let activeCloseModal = () => backdrop.remove();
+    let isClosingModal = false;
+    let pointerDownOutsideModal = false;
+    let activeCloseModal = () => {
+      if (isClosingModal) return;
+      isClosingModal = true;
+      if (typeof backdrop.close === 'function' && backdrop.open) {
+        backdrop.close();
+      } else {
+        backdrop.remove();
+      }
+    };
     const onModalKeyDown = e => {
       if (e.key === 'Escape' && document.body.contains(backdrop)) {
         if (dossierPeerId) {
+          e.preventDefault();
           dossierPeerId = null;
           render();
-        } else {
+        } else if (typeof backdrop.showModal !== 'function') {
           activeCloseModal();
         }
       }
@@ -2440,9 +2451,48 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let graphPanX = 0;
     let graphPanY = 0;
 
-    const backdrop = document.createElement('div');
+    const backdrop = document.createElement('dialog');
     backdrop.id = 'arc-ledger-modal';
-    backdrop.className = 'arc-modal-backdrop';
+    backdrop.className = 'arc-modal-dialog';
+    backdrop.setAttribute('closedby', 'any');
+    backdrop.setAttribute('aria-labelledby', 'arc-modal-title-text');
+
+    backdrop.addEventListener('pointerdown', e => {
+      const win = backdrop.querySelector('.arc-modal-window');
+      if (!win) {
+        pointerDownOutsideModal = false;
+        return;
+      }
+      const r = win.getBoundingClientRect();
+      pointerDownOutsideModal =
+        e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    });
+    backdrop.addEventListener('pointerup', e => {
+      if (!pointerDownOutsideModal) return;
+      pointerDownOutsideModal = false;
+      if ('closedBy' in backdrop) return; // native closedby="any" handles light-dismiss
+      const win = backdrop.querySelector('.arc-modal-window');
+      if (!win) return;
+      const r = win.getBoundingClientRect();
+      const outside =
+        e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      if (outside) activeCloseModal();
+    });
+    backdrop.addEventListener('cancel', e => {
+      if (dossierPeerId) {
+        e.preventDefault();
+        dossierPeerId = null;
+        render();
+        return;
+      }
+      backdrop.onbeforecloseHook?.();
+    });
+    backdrop.addEventListener('close', () => {
+      document.removeEventListener('keydown', onModalKeyDown);
+      setTimeout(() => {
+        if (!backdrop.open) backdrop.remove();
+      }, 240);
+    });
 
     const renderBanners = (status, ctx) => {
       const banners = [];
@@ -2584,38 +2634,52 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }).length;
 
       const emblemUrl = new URL('./assets/theme-mascot-avatar.jpg', import.meta.url).href;
+      const staticRatioPct = compiled.budgetTokens > 0
+        ? Math.min(100, Math.round((compiled.staticTokens / compiled.budgetTokens) * 100))
+        : 0;
+      const tabDefs = [
+        { id: 'overview', icon: '⚙️', label: '控制台', badge: '' },
+        { id: 'observations', icon: '📜', label: '观察卷宗', badge: String(ledger.observations.length) },
+        { id: 'peers', icon: '💞', label: '人物关系', badge: String(peersArr.length) },
+        { id: 'threads', icon: '🧵', label: '伏笔心结', badge: openThreads > 0 ? String(openThreads) : '' },
+        { id: 'world', icon: '🗺️', label: '世界与表', badge: String(Object.keys(ledger.customTables || {}).length) },
+        { id: 'trace', icon: '🔍', label: '轨迹预览', badge: '' },
+      ];
       backdrop.innerHTML = `
         <div class="arc-modal-window">
-          <div class="arc-modal-header">
+          <header class="arc-modal-header">
             <div class="arc-modal-title">
               <img class="arc-header-emblem" src="${escapeHtml(emblemUrl)}" alt="狐影笺"/>
-              <span>狐影笺 · FoxFolio 0.1测试版</span>
-              <span class="arc-tag ok">水位 #${ledger.lastArchivedFloor}</span>
-              <span class="arc-tag">观察 ${ledger.observations.length}</span>
-              <span class="arc-tag">人物 ${peersArr.length}</span>
-              <span class="arc-tag warn">伏笔 ${openThreads}</span>
-              <span class="arc-tag">静态 ${compiled.staticTokens}/${compiled.budgetTokens}t</span>
+              <div class="arc-title-stack">
+                <div class="arc-title-row">
+                  <span id="arc-modal-title-text" class="arc-brand-name">狐影笺 · FoxFolio</span>
+                  <span class="arc-version-pill">0.1测试版</span>
+                  <span class="arc-tag ok">水位 #${ledger.lastArchivedFloor}</span>
+                </div>
+                <div class="arc-kpi-strip">
+                  <span class="arc-kpi-chip">静态快照 <strong>${compiled.staticTokens}</strong> / ${compiled.budgetTokens}t (${staticRatioPct}%)</span>
+                  <span class="arc-kpi-chip">模式 <strong>${escapeHtml(settings.readMode === 'pure_wide_prefix' ? '1·宽前缀' : settings.readMode === 'native_main_tools' ? '3·原生工具' : '2·混合查档')}</strong></span>
+                </div>
+              </div>
             </div>
             <div class="arc-header-actions">
-              <button class="arc-btn ${status.pendingFloors.length > 0 ? 'primary' : ''}" id="arc-hdr-backfill" ${status.backfillRunning ? 'disabled' : ''} title="一键归档所有待填楼层">▶️ 补档 (${status.pendingFloors.length})</button>
-              <button class="arc-btn" id="arc-hdr-refresh-static" title="立即重编并注入静态宽前缀快照">🔄 刷新快照</button>
-              ${status.recallInFlight ? `<button class="arc-btn danger" id="arc-abort-recall">⏭️ 跳过查档</button>` : ''}
-              <button class="arc-btn" id="arc-close-modal" title="关闭工作台 (Esc)">✕ 关闭</button>
+              <button type="button" class="arc-btn ${status.pendingFloors.length > 0 ? 'primary' : ''}" id="arc-hdr-backfill" ${status.backfillRunning ? 'disabled' : ''} title="一键归档所有待填楼层">▶️ 补档${status.pendingFloors.length > 0 ? ` (${status.pendingFloors.length})` : ''}</button>
+              <button type="button" class="arc-btn" id="arc-hdr-refresh-static" title="立即重编并注入静态宽前缀快照">🔄 刷新快照</button>
+              ${status.recallInFlight ? `<button type="button" class="arc-btn danger" id="arc-abort-recall">⏭️ 跳过查档</button>` : ''}
+              <button type="button" class="arc-btn arc-btn-close" id="arc-close-modal" title="关闭工作台 (Esc)" aria-label="关闭工作台">✕</button>
             </div>
-          </div>
+          </header>
 
           ${renderBanners(status, ctx)}
 
-          <div class="arc-tabs">
-            <button class="arc-tab-btn ${activeTab === 'overview' ? 'active' : ''}" data-tab="overview">⚙️ 1. 控制台与配置</button>
-            <button class="arc-tab-btn ${activeTab === 'observations' ? 'active' : ''}" data-tab="observations">📜 2. 观察与卷宗</button>
-            <button class="arc-tab-btn ${activeTab === 'peers' ? 'active' : ''}" data-tab="peers">💞 3. 人物与关系网</button>
-            <button class="arc-tab-btn ${activeTab === 'threads' ? 'active' : ''}" data-tab="threads">🧵 4. 伏笔与心结</button>
-            <button class="arc-tab-btn ${activeTab === 'world' ? 'active' : ''}" data-tab="world">🗺️ 5. 世界与自定义表</button>
-            <button class="arc-tab-btn ${activeTab === 'trace' ? 'active' : ''}" data-tab="trace">🔍 6. 轨迹与注入预览</button>
+          <div class="arc-tabs" role="tablist" aria-label="狐影笺工作台页签">
+            ${tabDefs.map(t => {
+              const isSel = activeTab === t.id;
+              return `<button type="button" role="tab" id="arc-tab-${t.id}" aria-selected="${isSel ? 'true' : 'false'}" aria-controls="arc-tab-content" tabindex="${isSel ? '0' : '-1'}" class="arc-tab-btn ${isSel ? 'active' : ''}" data-tab="${t.id}"><span class="arc-tab-icon">${t.icon}</span><span>${t.label}</span>${t.badge ? `<span class="arc-tab-count">${escapeHtml(t.badge)}</span>` : ''}</button>`;
+            }).join('')}
           </div>
 
-          <div class="arc-modal-body" id="arc-tab-content"></div>
+          <div class="arc-modal-body" id="arc-tab-content" role="tabpanel" aria-labelledby="arc-tab-${escapeHtml(activeTab)}"></div>
         </div>
       `;
 
@@ -2641,44 +2705,107 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const apiSummaryText = `查档: ${readModelLabel} · 写档: ${writeModelLabel} · 反思: ${reflModelLabel} · 压缩: ${epochModelLabel}${settings.decisionRouterConfig.enabled ? ' · 决策槽开' : ''}${settings.embeddingRecallConfig.enabled ? ' · 向量槽开' : ''}`;
 
         body.innerHTML = `
-          <div class="arc-card">
-            <div class="arc-card-title">
-              <span>⚡ 日常填表与水位线控制台</span>
-              <span class="arc-muted">${settings.autoArchiveEnabled !== false ? `自动填表开启 · 每 ${Math.max(1, Number(settings.archiveEveryNFloors) || 1)} 楼一填 · ${settings.skipLatestFloor !== false ? '跳过最新楼' : '包含最新楼'}` : '自动填表已关闭（仅手动补档）'}</span>
-            </div>
-            <div class="arc-switch-grid">
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-enabled" ${settings.enabled ? 'checked' : ''}/> 启用 狐影笺 · FoxFolio 总开关</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-auto-archive" ${settings.autoArchiveEnabled !== false ? 'checked' : ''}/> 对话时后台自动归档填表</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-reflector-enabled" ${settings.reflectorEnabled !== false ? 'checked' : ''}/> 启用周期反思 (Reflector)（可关闭，不影响宏观篇章压缩）</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-epoch-enabled" ${settings.epochCompactionEnabled !== false ? 'checked' : ''}/> 启用宏观篇章自动压缩 (Epoch Compactor)</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-skip-latest" ${settings.skipLatestFloor !== false ? 'checked' : ''}/> 跳过最新楼（方便刷 Swipe）</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-auto-refresh-static" ${settings.autoRefreshStaticPrefix !== false ? 'checked' : ''}/> 改动后自动刷新静态快照</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-observer-wb-init" ${settings.observerWorldbookInit === true ? 'checked' : ''}/> 填表/重填附带出场角色世界书初始化</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-auto-sync-wb" ${settings.autoSyncDynamicWorldbook === true ? 'checked' : ''}/> 自动同步动态世界书副本（角色记忆+世界变化）</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-native-regex" ${settings.useNativeRegex ? 'checked' : ''}/> 优先调用酒馆原生正则清洗</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-raw-recall" ${settings.rawFloorRecallEnabled !== false ? 'checked' : ''}/> 精准命中旧事时直传完整原楼正文（进 @D1，不毁前缀缓存）</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-consistency-linter-enabled" ${settings.consistencyLinterEnabled !== false ? 'checked' : ''}/> 启用本地防吃设定巡检（已故/异地/物品归属/逾期约定，0延迟）</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-show-orb" ${settings.showFloatingOrb !== false ? 'checked' : ''}/> 显示悬浮玉狐球入口</label>
-              <label class="arc-switch-pill"><input type="checkbox" id="arc-cfg-show-wand" ${settings.showWandMenuEntry !== false ? 'checked' : ''}/> 在魔法棒菜单显示入口</label>
-            </div>
-            <div class="arc-action-split">
-              <div class="arc-action-group">
-                <button class="arc-btn primary" id="arc-run-backfill" ${status.backfillRunning ? 'disabled' : ''}>▶️ 立即补档 (${status.pendingFloors.length} 待归档)</button>
-                <button class="arc-btn" id="arc-run-manual-reflector" ${settings.reflectorEnabled === false ? 'disabled title="周期反思已关闭（可在上方重新开启）"' : ''}>🧠 手动反思</button>
-                <button class="arc-btn" id="arc-manual-epoch-compact">📦 手动压缩篇章</button>
-                <button class="arc-btn" id="arc-sync-wb-now" title="把角色记忆、历史变化与世界演化同步为当前聊天专属世界书副本">📚 同步动态世界书</button>
-                <button class="arc-btn warn" id="arc-toggle-pause">${status.backfillPaused ? '▶️ 恢复补档' : '⏸️ 暂停补档'}</button>
-                <button class="arc-btn" id="arc-run-selfcheck">🧪 宿主自检</button>
-              </div>
+          <div class="arc-card arc-command-deck">
+            <div class="arc-command-top">
+              <label class="arc-master-toggle">
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-enabled" ${settings.enabled ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+                <span class="arc-master-label">
+                  <strong>狐影笺 · FoxFolio 总开关</strong>
+                  <span class="arc-muted">${settings.enabled ? (settings.autoArchiveEnabled !== false ? `运行中 · 每 ${Math.max(1, Number(settings.archiveEveryNFloors) || 1)} 楼自动归档 · ${settings.skipLatestFloor !== false ? '跳过最新楼' : '含最新楼'}` : '运行中 · 仅手动补档') : '已暂停注入与后台归档'}</span>
+                </span>
+              </label>
               <div class="arc-danger-zone">
-                <span class="arc-muted" style="font-weight:600;color:#9e2a2b;">回退重填：从第</span>
-                <input class="arc-input" type="number" id="arc-refill-floor" style="width:68px;padding:4px 6px;" value="0" min="0"/>
-                <span class="arc-muted" style="color:#9e2a2b;">楼起</span>
-                <button class="arc-btn danger" id="arc-do-refill">✂️ 砍头重填</button>
+                <span class="arc-muted" style="font-weight:600;color:var(--arc-cinnabar);">回退重填：从第</span>
+                <input class="arc-input" type="number" id="arc-refill-floor" style="width:64px;padding:4px 6px;" value="0" min="0" aria-label="回退起始楼层"/>
+                <span class="arc-muted" style="color:var(--arc-cinnabar);">楼起</span>
+                <button type="button" class="arc-btn danger" id="arc-do-refill">✂️ 砍头重填</button>
               </div>
+            </div>
+            <div class="arc-action-group" style="margin-top:10px;">
+              <button type="button" class="arc-btn primary" id="arc-run-backfill" ${status.backfillRunning ? 'disabled' : ''}>▶️ 立即补档 (${status.pendingFloors.length} 待归档)</button>
+              <button type="button" class="arc-btn" id="arc-sync-wb-now" title="把角色记忆、历史变化与世界演化同步为当前聊天专属世界书副本">📚 同步动态世界书</button>
+              <button type="button" class="arc-btn" id="arc-run-manual-reflector" ${settings.reflectorEnabled === false ? 'disabled title="周期反思已关闭（可在下方重新开启）"' : ''}>🧠 手动反思</button>
+              <button type="button" class="arc-btn" id="arc-manual-epoch-compact">📦 手动压缩篇章</button>
+              <button type="button" class="arc-btn warn" id="arc-toggle-pause">${status.backfillPaused ? '▶️ 恢复补档' : '⏸️ 暂停补档'}</button>
+              <button type="button" class="arc-btn" id="arc-run-selfcheck">🧪 宿主自检</button>
             </div>
             ${wbSyncStatusMsg ? `<div class="arc-muted" style="margin-top:8px;">${escapeHtml(wbSyncStatusMsg)}</div>` : ''}
             ${hostCheckOutput ? `<pre class="arc-pre" style="margin-top:10px;">${escapeHtml(hostCheckOutput)}</pre>` : ''}
+          </div>
+
+          <div class="arc-grid-3 arc-toggle-groups">
+            <section class="arc-card arc-toggle-group">
+              <div class="arc-card-title"><span>📝 记账与压缩节拍</span></div>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>后台自动归档填表</strong><small>对话推进时按设定间隔自动提取</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-auto-archive" ${settings.autoArchiveEnabled !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>跳过最新楼</strong><small>方便反复刷 Swipe 不污染账本</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-skip-latest" ${settings.skipLatestFloor !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>改动后自动刷新快照</strong><small>编辑或补档后即时重建静态前缀</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-auto-refresh-static" ${settings.autoRefreshStaticPrefix !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row" title="启用周期反思 (Reflector)（可关闭，不影响宏观篇章压缩）">
+                <span class="arc-toggle-text"><strong>周期反思 (Reflector)</strong><small>可关闭，不影响宏观篇章压缩</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-reflector-enabled" ${settings.reflectorEnabled !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row" title="启用宏观篇章自动压缩 (Epoch Compactor)">
+                <span class="arc-toggle-text"><strong>宏观篇章自动压缩 (Epoch)</strong><small>长局自动折叠早期观察为卷宗</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-epoch-enabled" ${settings.epochCompactionEnabled !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+            </section>
+
+            <section class="arc-card arc-toggle-group">
+              <div class="arc-card-title"><span>🎯 智能召回与防吃设定</span></div>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>命中旧事直传原楼正文</strong><small>进 @D1 动态区，不破坏前缀缓存</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-raw-recall" ${settings.rawFloorRecallEnabled !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>本地防吃设定巡检 (0ms)</strong><small>已故/异地/物品归属/逾期约定纠偏</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-consistency-linter-enabled" ${settings.consistencyLinterEnabled !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>酒馆原生正则清洗</strong><small>归档前优先走酒馆正则净化正文</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-native-regex" ${settings.useNativeRegex ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+            </section>
+
+            <section class="arc-card arc-toggle-group">
+              <div class="arc-card-title"><span>📚 世界书与快捷入口</span></div>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>出场角色世界书初始化</strong><small>填表/重填时附带角色原始设定</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-observer-wb-init" ${settings.observerWorldbookInit === true ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>自动同步动态世界书副本</strong><small>角色记忆与世界演化写入聊天专属书</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-auto-sync-wb" ${settings.autoSyncDynamicWorldbook === true ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>显示悬浮玉狐球入口</strong><small>可拖拽，点击呼出快捷操作菜单</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-show-orb" ${settings.showFloatingOrb !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>魔法棒菜单入口</strong><small>与悬浮球至少保留一项入口</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-show-wand" ${settings.showWandMenuEntry !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+            </section>
           </div>
 
           <div class="arc-card">
@@ -3011,14 +3138,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             <input class="arc-input" id="arc-obs-known" placeholder="按知情者筛选..." value="${escapeHtml(obsKnownFilter)}"/>
             <button class="arc-btn primary" id="arc-add-obs">＋ 新增观察</button>
           </div>
-          <table class="arc-table">
+          <div tabindex="0" role="region" aria-label="观察记录表" class="arc-table-wrapper">
+          <table class="arc-table arc-table-responsive">
             <thead><tr><th>编号 / 楼层</th><th>分类 / 框架</th><th>事实摘要 & 原话校验</th><th>知情者 / 状态</th><th>操作</th></tr></thead>
             <tbody>
               ${filteredObs.map(o => `
                 <tr>
-                  <td><strong>${escapeHtml(o.id)}</strong><br/><span class="arc-tag">#${o.sourceFloor ?? 0}楼</span></td>
-                  <td>${escapeHtml(OBS_CAT_ZH[o.category] || o.category || '事件')}<br/><span class="arc-tag muted">${escapeHtml(FRAME_ZH[o.frame || 'present'] || o.frame || '主线现实')}</span></td>
-                  <td>
+                  <td data-label="编号 / 楼层"><strong>${escapeHtml(o.id)}</strong><br/><span class="arc-tag">#${o.sourceFloor ?? 0}楼</span></td>
+                  <td data-label="分类 / 框架">${escapeHtml(OBS_CAT_ZH[o.category] || o.category || '事件')}<br/><span class="arc-tag muted">${escapeHtml(FRAME_ZH[o.frame || 'present'] || o.frame || '主线现实')}</span></td>
+                  <td data-label="事实摘要">
                     <textarea class="arc-input arc-obs-edit" data-id="${escapeHtml(o.id)}" rows="${Math.min(5, Math.max(2, Math.ceil((o.fact || '').length / 38)))}" style="width:100%;min-height:42px;line-height:1.45;resize:vertical;white-space:pre-wrap;">${escapeHtml(o.fact || '')}</textarea>
                     ${(o.verifiedQuotes || []).map(q => `
                       <div class="arc-quote">
@@ -3027,20 +3155,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                       </div>
                     `).join('')}
                   </td>
-                  <td>
+                  <td data-label="知情者 / 状态">
                     <div class="arc-muted">知情: ${escapeHtml((o.knownBy || []).map(displayPeerName).join('、') || '全员')}</div>
                     ${o.pinned ? '<span class="arc-tag ok">📌 置顶</span>' : ''}
                     ${o.userLocked ? '<span class="arc-tag warn">🔒 P0锁</span>' : ''}
                   </td>
-                  <td>
-                    <button class="arc-btn arc-obs-pin" data-id="${escapeHtml(o.id)}">${o.pinned ? '取消置顶' : '📌置顶'}</button>
-                    <button class="arc-btn arc-obs-lock" data-id="${escapeHtml(o.id)}">${o.userLocked ? '解锁' : '🔒P0锁'}</button>
-                    <button class="arc-btn danger arc-obs-refill" data-floor="${o.sourceFloor ?? 0}">✂️从此楼重填</button>
+                  <td data-label="操作" class="arc-cell-actions">
+                    <button type="button" class="arc-btn arc-obs-pin" data-id="${escapeHtml(o.id)}">${o.pinned ? '取消置顶' : '📌置顶'}</button>
+                    <button type="button" class="arc-btn arc-obs-lock" data-id="${escapeHtml(o.id)}">${o.userLocked ? '解锁' : '🔒P0锁'}</button>
+                    <button type="button" class="arc-btn danger arc-obs-refill" data-floor="${o.sourceFloor ?? 0}">✂️从此楼重填</button>
                   </td>
                 </tr>
               `).join('') || '<tr><td colspan="5" style="text-align:center;" class="arc-muted">暂无观察记录</td></tr>'}
             </tbody>
           </table>
+          </div>
           <div class="arc-card" style="margin-top:12px;">
             <div class="arc-card-title"><span>📚 Epoch 阶段卷宗 (${(ledger.epochs || []).length})</span></div>
             ${(ledger.epochs || []).map(ep => `
@@ -3343,19 +3472,19 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             : '';
 
           const dossierHtml = `
-            <div class="arc-dossier-backdrop" id="arc-dossier-backdrop">
+            <dialog class="arc-dossier-dialog" id="arc-dossier-backdrop" closedby="any" aria-labelledby="arc-dossier-title-text">
               <div class="arc-dossier-window">
                 <div class="arc-dossier-header">
                   <div class="arc-modal-title">
-                    <span>📜 角色弧光档案 · ${escapeHtml(p.name || dossierPeerId)}</span>
+                    <span id="arc-dossier-title-text">📜 角色弧光档案 · ${escapeHtml(p.name || dossierPeerId)}</span>
                     <span class="arc-tag ok">经历 ${d.memories.length}</span>
                     <span class="arc-tag">体态/表 ${d.tableBlocks.length}</span>
                     <span class="arc-tag">关系 ${d.outRels.length + d.inRels.length}</span>
                     <span class="arc-tag warn">伏笔 ${d.peerThreads.length}</span>
                   </div>
                   <div class="arc-header-actions">
-                    <button class="arc-btn primary" id="arc-dossier-add-mem" data-peer-id="${escapeHtml(dossierPeerId)}">＋ 记录专属回忆</button>
-                    <button class="arc-btn" id="arc-close-dossier">← 返回</button>
+                    <button type="button" class="arc-btn primary" id="arc-dossier-add-mem" data-peer-id="${escapeHtml(dossierPeerId)}">＋ 记录专属回忆</button>
+                    <button type="button" class="arc-btn" id="arc-close-dossier">← 返回</button>
                   </div>
                 </div>
                 <div class="arc-dossier-body">
@@ -3462,9 +3591,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                   </div>
                 </div>
               </div>
-            </div>
+            </dialog>
           `;
           body.insertAdjacentHTML('beforeend', dossierHtml);
+          const dossierEl = body.querySelector('#arc-dossier-backdrop');
+          if (dossierEl && typeof dossierEl.showModal === 'function' && !dossierEl.open) {
+            try {
+              dossierEl.showModal();
+            } catch {
+              dossierEl.setAttribute('open', '');
+            }
+          }
         }
       } else if (activeTab === 'threads') {
         const statuses = ['open', 'armed', 'dormant', 'resolved', 'dropped'];
@@ -3616,11 +3753,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 </div>
               </div>
               ${isCollapsed ? '' : `
-              <div style="overflow-x:auto;">
-              <table class="arc-table">
+              <div tabindex="0" role="region" aria-label="${escapeHtml(schema.name || tid)}" class="arc-table-wrapper">
+              <table class="arc-table arc-table-responsive">
                 <thead>
                   <tr>
-                    ${cols.map(c => `<th>${escapeHtml(c.label || c.key)}${c.key !== pk ? ` <button class="arc-btn danger arc-tbl-del-col" data-tid="${escapeHtml(tid)}" data-col="${escapeHtml(c.key)}" style="padding:0 4px;font-size:10px;" title="删除此列">×</button>` : ''}</th>`).join('')}
+                    ${cols.map(c => `<th>${escapeHtml(c.label || c.key)}${c.key !== pk ? ` <button type="button" class="arc-btn danger arc-tbl-del-col" data-tid="${escapeHtml(tid)}" data-col="${escapeHtml(c.key)}" style="padding:0 4px;font-size:10px;" title="删除此列">×</button>` : ''}</th>`).join('')}
                     <th>操作</th>
                   </tr>
                 </thead>
@@ -3632,6 +3769,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                       ${cols.map(c => {
                         const rawVal = row?.[c.key] ?? '';
                         const strVal = Array.isArray(rawVal) ? rawVal.join('、') : String(rawVal);
+                        const colLabel = escapeHtml(c.label || c.key);
                         const isLongCol = c.key !== pk && (
                           strVal.length > 24 ||
                           strVal.includes('\n') ||
@@ -3639,13 +3777,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                         );
                         if (isLongCol) {
                           const estRows = Math.min(10, Math.max(2, Math.ceil(strVal.length / 26)));
-                          return `<td style="min-width:240px;vertical-align:top;"><textarea class="arc-input arc-tbl-cell" data-tid="${escapeHtml(tid)}" data-pk="${escapeHtml(pkVal)}" data-col="${escapeHtml(c.key)}" rows="${estRows}" style="width:100%;min-height:48px;line-height:1.45;resize:vertical;white-space:pre-wrap;">${escapeHtml(strVal)}</textarea></td>`;
+                          return `<td data-label="${colLabel}" style="min-width:240px;vertical-align:top;"><textarea class="arc-input arc-tbl-cell" data-tid="${escapeHtml(tid)}" data-pk="${escapeHtml(pkVal)}" data-col="${escapeHtml(c.key)}" rows="${estRows}" style="width:100%;min-height:48px;line-height:1.45;resize:vertical;white-space:pre-wrap;">${escapeHtml(strVal)}</textarea></td>`;
                         }
-                        return `<td style="vertical-align:top;"><input class="arc-input arc-tbl-cell" data-tid="${escapeHtml(tid)}" data-pk="${escapeHtml(pkVal)}" data-col="${escapeHtml(c.key)}" style="width:100%;min-width:72px;" value="${escapeHtml(strVal)}"/></td>`;
+                        return `<td data-label="${colLabel}" style="vertical-align:top;"><input class="arc-input arc-tbl-cell" data-tid="${escapeHtml(tid)}" data-pk="${escapeHtml(pkVal)}" data-col="${escapeHtml(c.key)}" style="width:100%;min-width:72px;" value="${escapeHtml(strVal)}"/></td>`;
                       }).join('')}
-                      <td style="vertical-align:top;white-space:nowrap;">
-                        <button class="arc-btn arc-tbl-row-lock" data-tid="${escapeHtml(tid)}" data-pk="${escapeHtml(pkVal)}" title="${row.userLocked ? '解锁此行' : '锁定此行'}">${row.userLocked ? '🔓' : '🔒'}</button>
-                        <button class="arc-btn danger arc-tbl-del-row" data-tid="${escapeHtml(tid)}" data-pk="${escapeHtml(pkVal)}" data-idx="${rowIdx}" title="删除此行">🗑️</button>
+                      <td data-label="操作" class="arc-cell-actions" style="vertical-align:top;white-space:nowrap;">
+                        <button type="button" class="arc-btn arc-tbl-row-lock" data-tid="${escapeHtml(tid)}" data-pk="${escapeHtml(pkVal)}" title="${row.userLocked ? '解锁此行' : '锁定此行'}">${row.userLocked ? '🔓' : '🔒'}</button>
+                        <button type="button" class="arc-btn danger arc-tbl-del-row" data-tid="${escapeHtml(tid)}" data-pk="${escapeHtml(pkVal)}" data-idx="${rowIdx}" title="删除此行">🗑️</button>
                       </td>
                     </tr>
                   `;
@@ -3665,13 +3803,25 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           <div class="arc-card">
             <div class="arc-card-title">
               <span>🧊 静态前缀缓存状态 & 一键刷新</span>
-              <button class="arc-btn primary" id="arc-refresh-static">🔄 立即刷新静态快照</button>
+              <button type="button" class="arc-btn primary" id="arc-refresh-static">🔄 立即刷新静态快照</button>
             </div>
-            <div class="arc-toolbar">
-              <span class="arc-tag">生效模式：${escapeHtml(READ_MODE_ZH[compiled.effectiveReadMode] || compiled.effectiveReadMode)}</span>
-              <span class="arc-tag ok">冻结楼层：#${compiled.frozenAtFloor}</span>
-              <span class="arc-tag">缓存复用轮数：${compiled.reusedTurns}</span>
-              <span class="arc-tag">静态 ${compiled.staticTokens} / 动态 ${compiled.dynamicTokens}（预算 ${compiled.budgetTokens}）</span>
+            <div class="arc-stat-grid">
+              <div class="arc-stat-tile">
+                <span class="arc-stat-label">生效读取模式</span>
+                <strong class="arc-stat-val">${escapeHtml(READ_MODE_ZH[compiled.effectiveReadMode] || compiled.effectiveReadMode)}</strong>
+              </div>
+              <div class="arc-stat-tile">
+                <span class="arc-stat-label">冻结楼层</span>
+                <strong class="arc-stat-val">#${compiled.frozenAtFloor}</strong>
+              </div>
+              <div class="arc-stat-tile">
+                <span class="arc-stat-label">缓存复用轮数</span>
+                <strong class="arc-stat-val">${compiled.reusedTurns} 轮</strong>
+              </div>
+              <div class="arc-stat-tile">
+                <span class="arc-stat-label">静态 / 动态词元</span>
+                <strong class="arc-stat-val">${compiled.staticTokens} / ${compiled.dynamicTokens}t <small class="arc-muted">(预算 ${compiled.budgetTokens})</small></strong>
+              </div>
             </div>
           </div>
 
@@ -3708,9 +3858,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
       // Bind common modal & banner handlers
       activeCloseModal = () => {
+        if (isClosingModal) return;
+        isClosingModal = true;
         if (activeTab === 'overview') saveOverviewForm();
         document.removeEventListener('keydown', onModalKeyDown);
-        backdrop.remove();
+        if (typeof backdrop.close === 'function' && backdrop.open) {
+          backdrop.close();
+        } else {
+          backdrop.remove();
+        }
+      };
+      backdrop.onbeforecloseHook = () => {
+        if (activeTab === 'overview') saveOverviewForm();
       };
       backdrop.querySelector('#arc-close-modal')?.addEventListener('click', activeCloseModal);
       backdrop.querySelector('#arc-hdr-backfill')?.addEventListener('click', async () => {
@@ -3727,25 +3886,46 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         controller.abortCurrentRecall();
         render();
       });
-      backdrop.querySelectorAll('.arc-tab-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          if (activeTab === 'overview') saveOverviewForm();
-          activeTab = btn.dataset.tab;
-          try {
-            localStorage.setItem(TAB_PERSIST_KEY, activeTab);
-          } catch {
-            // ignore
+      const tabButtons = [...backdrop.querySelectorAll('.arc-tab-btn')];
+      const activateTab = async (nextTab, { focusTab = false } = {}) => {
+        if (!nextTab || nextTab === activeTab) return;
+        if (activeTab === 'overview') saveOverviewForm();
+        activeTab = nextTab;
+        try {
+          localStorage.setItem(TAB_PERSIST_KEY, activeTab);
+        } catch {
+          // ignore
+        }
+        const curLedger = controller.getActiveLedger();
+        if (
+          activeTab === 'trace' &&
+          curLedger &&
+          curLedger.staticPrefixSnapshot === null &&
+          controller.getSettings().autoRefreshStaticPrefix !== false
+        ) {
+          await controller.refreshStaticPrefix();
+        }
+        render({ resetScroll: true });
+        if (focusTab) {
+          const activeBtn = backdrop.querySelector(`.arc-tab-btn[data-tab="${activeTab}"]`);
+          activeBtn?.focus();
+          activeBtn?.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
+        }
+      };
+      tabButtons.forEach((btn, idx) => {
+        btn.addEventListener('click', () => {
+          void activateTab(btn.dataset.tab);
+        });
+        btn.addEventListener('keydown', e => {
+          let targetIdx = null;
+          if (e.key === 'ArrowRight') targetIdx = (idx + 1) % tabButtons.length;
+          else if (e.key === 'ArrowLeft') targetIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+          else if (e.key === 'Home') targetIdx = 0;
+          else if (e.key === 'End') targetIdx = tabButtons.length - 1;
+          if (targetIdx !== null) {
+            e.preventDefault();
+            void activateTab(tabButtons[targetIdx].dataset.tab, { focusTab: true });
           }
-          const curLedger = controller.getActiveLedger();
-          if (
-            activeTab === 'trace' &&
-            curLedger &&
-            curLedger.staticPrefixSnapshot === null &&
-            controller.getSettings().autoRefreshStaticPrefix !== false
-          ) {
-            await controller.refreshStaticPrefix();
-          }
-          render({ resetScroll: true });
         });
       });
 
@@ -4336,16 +4516,43 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           }
         });
       });
-      backdrop.querySelector('#arc-close-dossier')?.addEventListener('click', () => {
-        dossierPeerId = null;
-        render();
-      });
-      backdrop.querySelector('#arc-dossier-backdrop')?.addEventListener('click', e => {
-        if (e.target === e.currentTarget) {
+      const dossierDialog = backdrop.querySelector('#arc-dossier-backdrop');
+      const closeDossier = () => {
+        if (dossierDialog && typeof dossierDialog.close === 'function' && dossierDialog.open) {
+          dossierDialog.close();
+        }
+        if (dossierPeerId !== null) {
           dossierPeerId = null;
           render();
         }
-      });
+      };
+      backdrop.querySelector('#arc-close-dossier')?.addEventListener('click', closeDossier);
+      if (dossierDialog) {
+        let dossierDownOutside = false;
+        dossierDialog.addEventListener('pointerdown', e => {
+          const win = dossierDialog.querySelector('.arc-dossier-window');
+          if (!win) return;
+          const r = win.getBoundingClientRect();
+          dossierDownOutside = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        });
+        dossierDialog.addEventListener('pointerup', e => {
+          if (!dossierDownOutside) return;
+          dossierDownOutside = false;
+          if ('closedBy' in dossierDialog) return;
+          const win = dossierDialog.querySelector('.arc-dossier-window');
+          if (!win) return;
+          const r = win.getBoundingClientRect();
+          if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+            closeDossier();
+          }
+        });
+        dossierDialog.addEventListener('close', () => {
+          if (dossierPeerId !== null) {
+            dossierPeerId = null;
+            render();
+          }
+        });
+      }
       backdrop.querySelector('#arc-dossier-add-mem')?.addEventListener('click', async e => {
         const pid = e.currentTarget?.dataset?.peerId;
         const cur = controller.getActiveLedger();
@@ -4934,6 +5141,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     render();
     document.addEventListener('keydown', onModalKeyDown);
     document.body.appendChild(backdrop);
+    if (typeof backdrop.showModal === 'function') {
+      try {
+        backdrop.showModal();
+      } catch {
+        backdrop.setAttribute('open', '');
+      }
+    } else {
+      backdrop.setAttribute('open', '');
+    }
   }
 
   function mountTopbarBadge() {
@@ -4986,7 +5202,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let origTop = 0;
 
     const closeOrbQuickMenu = () => {
-      document.getElementById('arc-orb-quick-menu')?.remove();
+      const existing = document.getElementById('arc-orb-quick-menu');
+      if (existing) {
+        if (typeof existing.hidePopover === 'function' && existing.matches(':popover-open')) {
+          try {
+            existing.hidePopover();
+          } catch {
+            // ignore
+          }
+        }
+        existing.remove();
+      }
       document.removeEventListener('pointerdown', onOutsideMenuPointer, true);
       document.removeEventListener('keydown', onMenuEsc);
     };
@@ -5011,6 +5237,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
       const menu = document.createElement('div');
       menu.id = 'arc-orb-quick-menu';
+      const supportsPopover = typeof menu.showPopover === 'function';
+      const supportsAnchor =
+        supportsPopover &&
+        typeof CSS !== 'undefined' &&
+        typeof CSS.supports === 'function' &&
+        CSS.supports('position-area: block-end');
+      if (supportsPopover) {
+        menu.setAttribute('popover', 'auto');
+      }
       menu.innerHTML = `
         <div class="arc-qm-hdr">
           <span>🦊 狐影笺 · 水位 ${escapeHtml(floorText)}</span>
@@ -5041,23 +5276,40 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
       document.body.appendChild(menu);
 
-      // Position smartly next to the orb without overflowing viewport edges
-      const rect = badge.getBoundingClientRect();
-      const mRect = menu.getBoundingClientRect();
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      let left = rect.left + rect.width / 2 > vw / 2
-        ? rect.left - mRect.width - 10
-        : rect.right + 10;
-      if (left < 10) left = Math.max(10, Math.min(vw - mRect.width - 10, rect.left));
-      if (left + mRect.width > vw - 10) left = Math.max(10, vw - mRect.width - 10);
+      if (supportsPopover) {
+        menu.addEventListener('toggle', ev => {
+          if (ev.newState === 'closed') {
+            setTimeout(() => {
+              if (!menu.matches(':popover-open')) menu.remove();
+            }, 180);
+          }
+        });
+        try {
+          menu.showPopover();
+        } catch {
+          // fallback if already open or unsupported
+        }
+      }
 
-      let top = rect.top + rect.height / 2 > vh / 2
-        ? rect.bottom - mRect.height
-        : rect.top;
-      top = Math.max(10, Math.min(vh - mRect.height - 10, top));
-      menu.style.left = `${Math.round(left)}px`;
-      menu.style.top = `${Math.round(top)}px`;
+      if (!supportsAnchor) {
+        // Progressive fallback: position smartly next to the orb without overflowing viewport edges
+        const rect = badge.getBoundingClientRect();
+        const mRect = menu.getBoundingClientRect();
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        let left = rect.left + rect.width / 2 > vw / 2
+          ? rect.left - mRect.width - 10
+          : rect.right + 10;
+        if (left < 10) left = Math.max(10, Math.min(vw - mRect.width - 10, rect.left));
+        if (left + mRect.width > vw - 10) left = Math.max(10, vw - mRect.width - 10);
+
+        let top = rect.top + rect.height / 2 > vh / 2
+          ? rect.bottom - mRect.height
+          : rect.top;
+        top = Math.max(10, Math.min(vh - mRect.height - 10, top));
+        menu.style.left = `${Math.round(left)}px`;
+        menu.style.top = `${Math.round(top)}px`;
+      }
 
       const setMsg = txt => {
         const msgEl = menu.querySelector('#arc-qm-msg');
@@ -5151,10 +5403,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }
       });
 
-      setTimeout(() => {
-        document.addEventListener('pointerdown', onOutsideMenuPointer, true);
-        document.addEventListener('keydown', onMenuEsc);
-      }, 0);
+      if (!supportsPopover) {
+        setTimeout(() => {
+          document.addEventListener('pointerdown', onOutsideMenuPointer, true);
+          document.addEventListener('keydown', onMenuEsc);
+        }, 0);
+      }
     };
 
     badge.addEventListener('pointerdown', e => {
