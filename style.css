@@ -949,6 +949,94 @@
   background: rgba(252, 234, 232, 0.62);
   border: 1px dashed rgba(200, 62, 62, 0.38);
 }
+/* One-Click Quickstart Deck (Tab 1) */
+.arc-oneclick-deck {
+  background: var(--arc-ivory-card);
+  border-color: var(--arc-gold);
+}
+.arc-oneclick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.arc-oneclick-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1.5px solid var(--arc-gold-line);
+  background: var(--arc-ivory-soft);
+  color: var(--arc-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.arc-oneclick-card:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--arc-gold);
+  box-shadow: 0 6px 16px rgba(24, 18, 12, 0.16);
+}
+.arc-oneclick-card.recommended {
+  border-color: var(--arc-gold);
+  box-shadow: 0 0 0 1px var(--arc-gold), 0 4px 14px rgba(38, 77, 64, 0.18);
+}
+.arc-oneclick-card:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+.arc-oneclick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.arc-oneclick-head strong {
+  font-size: 13.5px;
+  color: var(--arc-jade-deep);
+}
+.arc-oneclick-card small {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--arc-ink-muted);
+}
+.arc-oneclick-progress-wrap {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.arc-oneclick-progress-bar {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(156, 134, 104, 0.24);
+  overflow: hidden;
+}
+.arc-oneclick-progress-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--arc-jade), var(--arc-gold));
+  transition: width 0.22s ease;
+}
+.arc-oneclick-msg {
+  margin-top: 9px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  background: rgba(53, 104, 87, 0.1);
+  border: 1px solid var(--arc-gold-line);
+  color: var(--arc-ink);
+  word-break: break-word;
+}
+@media (max-width: 768px) {
+  .arc-oneclick-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Command Deck & Grouped Toggle Switches (Tab 1) */
 .arc-command-deck {
   background: linear-gradient(135deg, rgba(242, 248, 244, 0.94), rgba(255, 252, 245, 0.96));

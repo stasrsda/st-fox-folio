@@ -296,6 +296,9 @@ export function createArcLedgerController({
     backfillPaused: false,
     backfillRunning: false,
     backfillProgress: { processed: 0, total: 0 },
+    oneClickRunning: false,
+    oneClickStep: '',
+    oneClickProgress: { current: 0, total: 0 },
     recallInFlight: false,
     lastErrorSummary: null,
   };
@@ -1950,6 +1953,208 @@ export function createArcLedgerController({
     return res;
   }
 
+  function getOneClickRecommendation() {
+    const ctx = getContext();
+    const chatLen = Array.isArray(ctx?.chat) ? ctx.chat.length : 0;
+    const tableCount = Object.keys(activeLedger?.customTables || {}).length;
+    const pendingCount = runtimeStatus.pendingFloors?.length || 0;
+    const archivedFloor = activeLedger?.lastArchivedFloor ?? -1;
+    const hasStaticSnapshot = Boolean(activeLedger?.staticPrefixSnapshot);
+    if (pendingCount > 0 || (chatLen > 3 && archivedFloor < 0)) {
+      return { recommended: 'takeover', chatLen, pendingCount, tableCount, archivedFloor };
+    }
+    if (tableCount > 0 && (archivedFloor >= 0 || hasStaticSnapshot)) {
+      return { recommended: 'ready', chatLen, pendingCount, tableCount, archivedFloor };
+    }
+    if (archivedFloor < 0 && chatLen <= 3) {
+      return { recommended: 'new', chatLen, pendingCount, tableCount, archivedFloor };
+    }
+    if (tableCount === 0) {
+      return { recommended: 'new', chatLen, pendingCount, tableCount, archivedFloor };
+    }
+    return { recommended: 'ready', chatLen, pendingCount, tableCount, archivedFloor };
+  }
+
+  async function runOneClickSetup({ mode = 'auto', batchSize = 20, onProgress = null } = {}) {
+    if (runtimeStatus.oneClickRunning || backfillRunning) {
+      return { ok: false, error: '已有初始化或补档任务在运行中，请稍候。' };
+    }
+    const ctx = getContext();
+    if (!ctx || ctx.groupId) {
+      return { ok: false, error: '当前处于群聊休眠模式或无活跃聊天，仅支持单卡对话。' };
+    }
+    if (!activeLedger) {
+      await onChatChanged();
+    }
+    if (!activeLedger) {
+      return { ok: false, error: '未检测到活跃账本，请先打开一个角色对话。' };
+    }
+    if (!isApiConfigured(getEffectiveApiConfig('write'))) {
+      return { ok: false, error: '尚未配置副 API（模型槽 1），请先在下方「模型路由与密钥配置」填入地址、密钥与模型。' };
+    }
+
+    const rec = getOneClickRecommendation();
+    const effectiveMode = (mode === 'new' || mode === 'takeover')
+      ? mode
+      : (rec.recommended === 'takeover' ? 'takeover' : 'new');
+    const totalSteps = effectiveMode === 'takeover' ? 6 : 5;
+    const ledgerRef = activeLedger;
+    const expectedSessionToken = ledgerRef.sessionToken;
+    const expectedChatId = ctx.chatId;
+    const isStale = () =>
+      ledgerRef !== activeLedger ||
+      ledgerRef.sessionToken !== expectedSessionToken ||
+      (expectedChatId && getContext()?.chatId !== expectedChatId);
+
+    const report = (current, label) => {
+      runtimeStatus.oneClickProgress = { current, total: totalSteps };
+      runtimeStatus.oneClickStep = label;
+      emitStatusChange();
+      try {
+        onProgress?.({ current, total: totalSteps, label, mode: effectiveMode });
+      } catch {
+        // ignore UI progress callback errors
+      }
+    };
+
+    const result = {
+      ok: true,
+      mode: effectiveMode,
+      createdTables: 0,
+      seededTables: 0,
+      seededRows: 0,
+      processedFloors: 0,
+      addedRelations: 0,
+      staticTokens: 0,
+      worldbookSynced: false,
+      warnings: [],
+      summary: '',
+    };
+
+    runtimeStatus.oneClickRunning = true;
+    emitStatusChange();
+
+    try {
+      // Step 1: Activate runtime switches & sync waterline
+      report(1, '开启自动记账与快照刷新开关...');
+      updateSettings({
+        enabled: true,
+        autoArchiveEnabled: true,
+        autoRefreshStaticPrefix: true,
+      });
+      await syncWaterlineNow();
+      if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
+
+      // Step 2: Bootstrap card schemas & initial seeds if missing
+      const existingTables = Object.keys(ledgerRef.customTables || {});
+      const existingPeers = Object.values(ledgerRef.peers || {}).filter(p => p && p.status !== 'merged');
+      if (existingTables.length === 0 || existingPeers.length === 0) {
+        report(2, '正在读卡与世界书，自动建表并建立初始人物档案...');
+        try {
+          const proposal = await runCardSchemaBootstrap({ userRequest: '' });
+          if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
+          const beforeTbl = Object.keys(ledgerRef.customTables || {}).length;
+          await confirmSchemaProposal(proposal, { mode: 'append' });
+          const afterTbl = Object.keys(ledgerRef.customTables || {}).length;
+          result.createdTables = Math.max(0, afterTbl - beforeTbl);
+        } catch (err) {
+          result.warnings.push(`自动建表跳过：${err?.message || err}`);
+        }
+      } else {
+        report(2, `已检测到 ${existingTables.length} 张表与 ${existingPeers.length} 位人物，跳过重复建表...`);
+      }
+      if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
+
+      // Step 3: Seed initial rows for any empty custom tables
+      const emptyTableIds = Object.entries(ledgerRef.customTables || {})
+        .filter(([, tbl]) => tbl?.schema && (!Array.isArray(tbl.rows) || tbl.rows.length === 0))
+        .map(([tid]) => tid);
+      if (emptyTableIds.length > 0) {
+        for (let i = 0; i < emptyTableIds.length; i++) {
+          if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
+          const tid = emptyTableIds[i];
+          const tName = ledgerRef.customTables?.[tid]?.schema?.name || tid;
+          report(3, `正在补齐空表初始行 (${i + 1}/${emptyTableIds.length})：${tName}...`);
+          try {
+            const seedRes = await seedTableInitialRows(tid);
+            if (seedRes && !seedRes.stale && (seedRes.added || 0) > 0) {
+              result.seededTables += 1;
+              result.seededRows += seedRes.added;
+            }
+          } catch (err) {
+            result.warnings.push(`补齐「${tName}」初始行失败：${err?.message || err}`);
+          }
+        }
+      } else {
+        report(3, '所有自定义表已有初始数据，跳过补行...');
+      }
+      if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
+
+      // Step 4: Backfill pending historical floors
+      await syncWaterlineNow();
+      const pendingNow = runtimeStatus.pendingFloors?.length || 0;
+      if (pendingNow > 0) {
+        report(4, `正在补填历史楼层（待归档 ${pendingNow} 楼）...`);
+        const bfRes = await runBackfill({ batchSize });
+        result.processedFloors = bfRes?.processedFloors?.length || 0;
+        if (Array.isArray(bfRes?.errors) && bfRes.errors.length > 0) {
+          result.warnings.push(`部分楼层补档出错（${bfRes.errors.length} 条）`);
+        }
+      } else {
+        report(4, '暂无待补填的历史楼层...');
+      }
+      if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
+
+      // Step 5 (Takeover only): Infer missing peer relations when sparse
+      if (effectiveMode === 'takeover') {
+        const activePeers = Object.values(ledgerRef.peers || {}).filter(p => p && p.status !== 'merged');
+        const relCount = (ledgerRef.relations || []).length;
+        if (activePeers.length >= 2 && relCount < Math.max(1, activePeers.length - 1)) {
+          report(5, '正在补全人物关系连线...');
+          try {
+            const relRes = await inferMissingRelations();
+            result.addedRelations = relRes?.added || 0;
+          } catch (err) {
+            result.warnings.push(`关系连线补全跳过：${err?.message || err}`);
+          }
+        } else {
+          report(5, `关系网已有 ${relCount} 条连线，跳过补全...`);
+        }
+        if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
+      }
+
+      // Final Step: Refresh static prefix & optional dynamic worldbook sync
+      report(totalSteps, '正在编译静态宽前缀快照并注入酒馆...');
+      const snap = await refreshStaticPrefix();
+      result.staticTokens = snap?.tokenEstimate ?? snap?.tokenCount ?? 0;
+
+      if (getSettings().autoSyncDynamicWorldbook === true && !isStale()) {
+        try {
+          const wbRes = await syncDynamicWorldbookNow({ bindToChat: true });
+          result.worldbookSynced = Boolean(wbRes?.synced);
+        } catch (err) {
+          result.warnings.push(`动态世界书同步失败：${err?.message || err}`);
+        }
+      }
+
+      const parts = [];
+      if (result.createdTables > 0) parts.push(`新建 ${result.createdTables} 张表`);
+      if (result.seededRows > 0) parts.push(`补齐 ${result.seededRows} 行初始数据`);
+      if (result.processedFloors > 0) parts.push(`归档 ${result.processedFloors} 楼`);
+      if (result.addedRelations > 0) parts.push(`补全 ${result.addedRelations} 条关系`);
+      parts.push(`静态快照 ${result.staticTokens}t 已注入`);
+      if (result.worldbookSynced) parts.push('动态世界书已同步');
+      const prefix = effectiveMode === 'takeover' ? '✅ 旧卡接管完成' : '✅ 新卡初始化完成';
+      result.summary = `${prefix}（${parts.join(' · ')}）。现在直接正常聊天即可，后续每轮自动记账与召回。${result.warnings.length ? ` ⚠️ 提示：${result.warnings.join('；')}` : ''}`;
+      return result;
+    } finally {
+      runtimeStatus.oneClickRunning = false;
+      runtimeStatus.oneClickStep = '';
+      runtimeStatus.oneClickProgress = { current: 0, total: 0 };
+      emitStatusChange();
+    }
+  }
+
   function abortCurrentRecall() {
     if (currentRecallController) {
       try {
@@ -2297,6 +2502,8 @@ export function createArcLedgerController({
     inferMissingRelations,
     seedTableInitialRows,
     confirmSchemaProposal,
+    getOneClickRecommendation,
+    runOneClickSetup,
     abortCurrentRecall,
     resolveConflict,
     purgeLegacyMetadata,
@@ -2478,6 +2685,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let schemaWizardStatus = '';
     let hostCheckOutput = '';
     let wbSyncStatusMsg = '';
+    let oneClickStatusMsg = '';
     let fetchedMainModels = [];
     let fetchedObsModels = [];
     let fetchedReflModels = [];
@@ -2780,7 +2988,47 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             : (settings.epochApiConfig?.model || '未填'));
         const apiSummaryText = `查档: ${readModelLabel} · 写档: ${writeModelLabel} · 反思: ${reflModelLabel} · 压缩: ${epochModelLabel}${settings.decisionRouterConfig.enabled ? ' · 决策槽开' : ''}${settings.embeddingRecallConfig.enabled ? ' · 向量槽开' : ''}`;
 
+        const rec = controller.getOneClickRecommendation();
+        const isOneClickBusy = Boolean(status.oneClickRunning || status.backfillRunning);
+        const recBannerText = rec.recommended === 'new'
+          ? '🆕 检测到新对话：点一下「一键开新卡」，完成后直接正常聊天即可'
+          : rec.recommended === 'takeover'
+            ? `📚 检测到已有 ${rec.chatLen} 楼对话（待归档 ${rec.pendingCount} 楼）：点一下「一键接管旧卡」自动初始化并补齐前文`
+            : '✅ 当前对话已就绪：直接正常聊天即可，后台会自动记账、更新表格并按需召回';
+        const ocPct = status.oneClickRunning && status.oneClickProgress?.total > 0
+          ? Math.round((status.oneClickProgress.current / status.oneClickProgress.total) * 100)
+          : 0;
+
         body.innerHTML = `
+          <div class="arc-card arc-oneclick-deck">
+            <div class="arc-card-title">
+              <span>✨ 一键全自动流程（开局 / 接管旧卡）</span>
+              <span class="arc-tag ${rec.recommended === 'ready' ? 'ok' : 'warn'}">${escapeHtml(recBannerText)}</span>
+            </div>
+            <div class="arc-oneclick-grid">
+              <button type="button" class="arc-oneclick-card ${rec.recommended === 'new' ? 'recommended' : ''}" id="arc-oneclick-new" ${isOneClickBusy ? 'disabled' : ''}>
+                <div class="arc-oneclick-head">
+                  <strong>🚀 一键开新卡</strong>
+                  ${rec.recommended === 'new' ? '<span class="arc-tag ok" style="margin:0;">推荐</span>' : '<span class="arc-tag muted" style="margin:0;">新开局</span>'}
+                </div>
+                <small>开启自动记账 → 读卡自动建表与人物 → 补齐空表初始行 → 刷新静态快照并注入，点完直接正常玩。</small>
+              </button>
+              <button type="button" class="arc-oneclick-card ${rec.recommended === 'takeover' ? 'recommended' : ''}" id="arc-oneclick-takeover" ${isOneClickBusy ? 'disabled' : ''}>
+                <div class="arc-oneclick-head">
+                  <strong>⚡ 一键接管旧卡${rec.pendingCount > 0 ? `（补 ${rec.pendingCount} 楼）` : ''}</strong>
+                  ${rec.recommended === 'takeover' ? '<span class="arc-tag warn" style="margin:0;">推荐</span>' : '<span class="arc-tag muted" style="margin:0;">中途启用</span>'}
+                </div>
+                <small>自动初始化建表与空表初始行 → 全量补填前面所有历史楼层 → 补全人物关系网 → 刷新静态快照注入。</small>
+              </button>
+            </div>
+            ${status.oneClickRunning ? `
+              <div class="arc-oneclick-progress-wrap">
+                <div class="arc-oneclick-progress-bar"><span style="width:${ocPct}%;"></span></div>
+                <div class="arc-muted">⏳ [${status.oneClickProgress.current}/${status.oneClickProgress.total}] ${escapeHtml(status.oneClickStep || '处理中...')}</div>
+              </div>
+            ` : (oneClickStatusMsg ? `<div class="arc-oneclick-msg">${escapeHtml(oneClickStatusMsg)}</div>` : '')}
+          </div>
+
           <div class="arc-card arc-command-deck">
             <div class="arc-command-top">
               <label class="arc-master-toggle">
@@ -4182,6 +4430,26 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         mainApiStatusMsg = '✅ 全部配置与密钥已保存';
         render();
       });
+      const triggerOneClick = async mode => {
+        saveOverviewForm();
+        oneClickStatusMsg = '⏳ 正在启动一键流程...';
+        render();
+        const res = await controller.runOneClickSetup({
+          mode,
+          batchSize: 20,
+          onProgress: () => {
+            render();
+          },
+        });
+        oneClickStatusMsg = res?.ok ? res.summary : `❌ ${res?.error || '一键流程未完成'}`;
+        render();
+      };
+      backdrop.querySelector('#arc-oneclick-new')?.addEventListener('click', () => {
+        void triggerOneClick('new');
+      });
+      backdrop.querySelector('#arc-oneclick-takeover')?.addEventListener('click', () => {
+        void triggerOneClick('takeover');
+      });
       backdrop.querySelector('#arc-save-prompts')?.addEventListener('click', () => {
         saveOverviewForm();
         promptStatusMsg = '✅ 提示词配置已保存';
@@ -5344,6 +5612,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const ledger = controller.getActiveLedger();
       const pendingCount = status.pendingFloors?.length || 0;
       const floorText = ledger ? `#${ledger.lastArchivedFloor}` : '#-';
+      const rec = controller.getOneClickRecommendation();
+      const oneClickMode = rec.recommended === 'takeover' ? 'takeover' : 'new';
+      const oneClickLabel = oneClickMode === 'takeover'
+        ? `⚡ 一键接管旧卡${pendingCount > 0 ? ` (补${pendingCount}楼)` : ''}`
+        : '🚀 一键开新卡 (建表+就绪)';
 
       const menu = document.createElement('div');
       menu.id = 'arc-orb-quick-menu';
@@ -5361,7 +5634,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           <span>🦊 狐影笺 · 水位 ${escapeHtml(floorText)}</span>
           <span class="arc-tag ${pendingCount > 0 ? 'warn' : 'ok'}" style="margin:0;">${pendingCount > 0 ? `待填 ${pendingCount}` : '已同步'}</span>
         </div>
-        <button type="button" class="arc-qm-btn primary" id="arc-qm-open-ui">
+        <button type="button" class="arc-qm-btn primary" id="arc-qm-oneclick" ${(status.oneClickRunning || status.backfillRunning) ? 'disabled' : ''}>
+          <span>${escapeHtml(oneClickLabel)}</span>
+        </button>
+        <button type="button" class="arc-qm-btn" id="arc-qm-open-ui">
           <span>📖 打开完整工作台</span>
           <span style="font-size:11px;opacity:0.85;">6 页签</span>
         </button>
@@ -5431,6 +5707,26 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         msgEl.style.display = txt ? 'block' : 'none';
         msgEl.textContent = txt || '';
       };
+
+      menu.querySelector('#arc-qm-oneclick')?.addEventListener('click', async e => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        setMsg('⏳ 正在启动一键流程...');
+        try {
+          const res = await controller.runOneClickSetup({
+            mode: oneClickMode,
+            batchSize: 20,
+            onProgress: p => {
+              setMsg(`⏳ [${p.current}/${p.total}] ${p.label}`);
+            },
+          });
+          setMsg(res?.ok ? res.summary : `❌ ${res?.error || '一键流程未完成'}`);
+        } catch (err) {
+          setMsg(`❌ 一键流程失败：${err.message}`);
+        } finally {
+          btn.disabled = false;
+        }
+      });
 
       menu.querySelector('#arc-qm-open-ui')?.addEventListener('click', e => {
         e.preventDefault();
