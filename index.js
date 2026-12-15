@@ -107,6 +107,7 @@ function createDefaultSettingsV2() {
     autoSyncDynamicWorldbook: false,
     showFloatingOrb: true,
     showWandMenuEntry: true,
+    uiTheme: 'ivory_jade',
     requestTimeoutSec: 600,
     useNativeRegex: true,
     customRegexPatterns: [],
@@ -2350,7 +2351,79 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   controller.subscribeStatus(updateTopbarBadge);
 
+  const UI_THEME_STORAGE_KEY = 'arc_ledger_v2_ui_theme';
+  const UI_THEMES = [
+    {
+      id: 'ivory_jade',
+      name: '玉狐仙笺',
+      mode: '浅色',
+      desc: '宣纸青玉金箔 · 经典仙侠卷轴',
+      banner: './assets/theme-header-banner.jpg',
+    },
+    {
+      id: 'ink_bamboo',
+      name: '墨竹水韵',
+      mode: '浅色',
+      desc: '宋韵青瓷烟雨 · 极简护眼水墨',
+      banner: './assets/theme-ink-bamboo.jpg',
+    },
+    {
+      id: 'midnight_star',
+      name: '玄夜星笺',
+      mode: '深色',
+      desc: '幽蓝星海金箔 · 夜间沉浸首选',
+      banner: './assets/theme-midnight-star.jpg',
+    },
+    {
+      id: 'crimson_sakura',
+      name: '绯樱暮雪',
+      mode: '深色',
+      desc: '绛紫漆器金缮 · 暖灯暮樱和风',
+      banner: './assets/theme-crimson-sakura.jpg',
+    },
+    {
+      id: 'cyber_nebula',
+      name: '星辉秘境',
+      mode: '深色',
+      desc: '青紫极光玻璃 · 现代科幻终端',
+      banner: './assets/theme-cyber-nebula.jpg',
+    },
+  ];
+  const resolveUiThemeId = raw => {
+    const id = String(raw || '').trim();
+    return UI_THEMES.some(t => t.id === id) ? id : 'ivory_jade';
+  };
+  const getCurrentUiThemeId = () => {
+    const fromSettings = controller.getSettings()?.uiTheme;
+    if (fromSettings && UI_THEMES.some(t => t.id === fromSettings)) return fromSettings;
+    try {
+      const cached = localStorage.getItem(UI_THEME_STORAGE_KEY);
+      if (cached && UI_THEMES.some(t => t.id === cached)) return cached;
+    } catch {
+      // ignore
+    }
+    return 'ivory_jade';
+  };
+  const applyUiTheme = themeId => {
+    const valid = resolveUiThemeId(themeId);
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.dataset.arcTheme = valid;
+    }
+    try {
+      localStorage.setItem(UI_THEME_STORAGE_KEY, valid);
+    } catch {
+      // ignore
+    }
+    return valid;
+  };
+  const setUiTheme = themeId => {
+    const valid = applyUiTheme(themeId);
+    controller.updateSettings({ uiTheme: valid });
+    return valid;
+  };
+
   async function openWorkbenchModal() {
+    applyUiTheme(getCurrentUiThemeId());
     document.getElementById('arc-ledger-modal')?.remove();
     if (!controller.getActiveLedger() && !controller.getRuntimeStatus().sleeping) {
       await controller.onChatChanged();
@@ -2663,6 +2736,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               </div>
             </div>
             <div class="arc-header-actions">
+              <select class="arc-select arc-header-theme-select" id="arc-hdr-theme" title="切换界面主题皮肤" aria-label="切换界面主题皮肤">
+                ${UI_THEMES.map(t => `<option value="${t.id}" ${getCurrentUiThemeId() === t.id ? 'selected' : ''}>🎨 ${escapeHtml(t.name)}</option>`).join('')}
+              </select>
               <button type="button" class="arc-btn ${status.pendingFloors.length > 0 ? 'primary' : ''}" id="arc-hdr-backfill" ${status.backfillRunning ? 'disabled' : ''} title="一键归档所有待填楼层">▶️ 补档${status.pendingFloors.length > 0 ? ` (${status.pendingFloors.length})` : ''}</button>
               <button type="button" class="arc-btn" id="arc-hdr-refresh-static" title="立即重编并注入静态宽前缀快照">🔄 刷新快照</button>
               ${status.recallInFlight ? `<button type="button" class="arc-btn danger" id="arc-abort-recall">⏭️ 跳过查档</button>` : ''}
@@ -2806,6 +2882,30 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 <span class="arc-toggle-track" aria-hidden="true"></span>
               </label>
             </section>
+          </div>
+
+          <div class="arc-card">
+            <div class="arc-card-title">
+              <span>🎨 界面主题皮肤（5 套专属原画 · 点击即时切换）</span>
+              <span class="arc-muted">当前：${escapeHtml(UI_THEMES.find(t => t.id === getCurrentUiThemeId())?.name || '玉狐仙笺')}</span>
+            </div>
+            <div class="arc-theme-grid" role="group" aria-label="主题皮肤选择">
+              ${UI_THEMES.map(t => {
+                const isCur = getCurrentUiThemeId() === t.id;
+                const imgUrl = new URL(t.banner, import.meta.url).href;
+                return `
+                  <button type="button" class="arc-theme-card" data-theme-id="${t.id}" aria-pressed="${isCur ? 'true' : 'false'}">
+                    <div class="arc-theme-preview" style="background-image:url('${escapeHtml(imgUrl)}');">
+                      ${isCur ? '<span class="arc-theme-badge-active">使用中</span>' : ''}
+                    </div>
+                    <div class="arc-theme-meta">
+                      <strong><span>${escapeHtml(t.name)}</span><span class="arc-tag muted" style="margin:0;font-size:10px;">${escapeHtml(t.mode)}</span></strong>
+                      <small>${escapeHtml(t.desc)}</small>
+                    </div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
           </div>
 
           <div class="arc-card">
@@ -3872,6 +3972,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (activeTab === 'overview') saveOverviewForm();
       };
       backdrop.querySelector('#arc-close-modal')?.addEventListener('click', activeCloseModal);
+      backdrop.querySelector('#arc-hdr-theme')?.addEventListener('change', e => {
+        setUiTheme(e.target.value);
+        render();
+      });
+      backdrop.querySelectorAll('.arc-theme-card').forEach(card => {
+        card.addEventListener('click', () => {
+          setUiTheme(card.dataset.themeId);
+          render();
+        });
+      });
       backdrop.querySelector('#arc-hdr-backfill')?.addEventListener('click', async () => {
         if (activeTab === 'overview') saveOverviewForm();
         await controller.runBackfill({ batchSize: 20 });
@@ -5271,6 +5381,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         <button type="button" class="arc-qm-btn" id="arc-qm-epoch-compact">
           <span>📦 手动压缩篇章</span>
         </button>
+        <button type="button" class="arc-qm-btn" id="arc-qm-cycle-theme">
+          <span>🎨 切换主题皮肤</span>
+          <span class="arc-tag muted" id="arc-qm-theme-name" style="margin:0;">${escapeHtml(UI_THEMES.find(t => t.id === getCurrentUiThemeId())?.name || '玉狐仙笺')}</span>
+        </button>
         <div class="arc-qm-msg" id="arc-qm-msg" style="display:none;"></div>
       `;
 
@@ -5401,6 +5515,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         } finally {
           btn.disabled = false;
         }
+      });
+
+      menu.querySelector('#arc-qm-cycle-theme')?.addEventListener('click', () => {
+        const curIdx = UI_THEMES.findIndex(t => t.id === getCurrentUiThemeId());
+        const next = UI_THEMES[(curIdx + 1) % UI_THEMES.length];
+        setUiTheme(next.id);
+        const nameTag = menu.querySelector('#arc-qm-theme-name');
+        if (nameTag) nameTag.textContent = next.name;
+        setMsg(`🎨 已切换至「${next.name}」(${next.mode})`);
       });
 
       if (!supportsPopover) {
@@ -5643,6 +5766,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   const bootstrapBrowser = () => {
+    applyUiTheme(getCurrentUiThemeId());
     mountTopbarBadge();
     mountWandMenuEntry();
     mountExtensionSettingsDrawer();

@@ -1552,8 +1552,549 @@ details[open] > .arc-collapsible-summary .arc-summary-chevron {
   .arc-tab-btn::after,
   .arc-toggle-track,
   .arc-toggle-track::after,
+  .arc-theme-card,
   #arc-ledger-topbar-badge {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* ==================== Theme Gallery & Switcher UI ==================== */
+.arc-header-theme-select {
+  height: 32px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 8px;
+  cursor: pointer;
+  max-width: 138px;
+}
+.arc-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.arc-theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border-radius: 11px;
+  border: 1.5px solid var(--arc-gold-line);
+  background: var(--arc-ivory-card);
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  color: var(--arc-ink);
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.arc-theme-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--arc-gold);
+  box-shadow: 0 8px 20px rgba(20, 16, 12, 0.22);
+}
+.arc-theme-card[aria-pressed="true"] {
+  border-color: var(--arc-gold);
+  box-shadow: 0 0 0 2px var(--arc-gold), 0 8px 22px rgba(20, 16, 12, 0.28);
+}
+.arc-theme-preview {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background-size: cover;
+  background-position: center;
+  border-bottom: 1px solid var(--arc-gold-line);
+}
+.arc-theme-badge-active {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--arc-jade-deep);
+  color: #fffdf7;
+  border: 1px solid var(--arc-gold);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+.arc-theme-meta {
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.arc-theme-meta strong {
+  font-size: 12.5px;
+  color: var(--arc-jade-deep);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.arc-theme-meta small {
+  font-size: 10.5px;
+  color: var(--arc-ink-muted);
+  line-height: 1.3;
+}
+@media (max-width: 960px) {
+  .arc-theme-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .arc-theme-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .arc-header-theme-select {
+    max-width: 112px;
+    font-size: 11.5px;
+  }
+}
+
+/* ==================== Theme 2: 墨竹水韵 (Ink Bamboo · Light) ==================== */
+:root[data-arc-theme="ink_bamboo"] {
+  --arc-ivory: #f2f5f3;
+  --arc-ivory-card: rgba(252, 254, 253, 0.88);
+  --arc-ivory-soft: #e6eeea;
+  --arc-jade-deep: #1f3d36;
+  --arc-jade: #3b6b5e;
+  --arc-jade-soft: rgba(59, 107, 94, 0.12);
+  --arc-gold: #6e8d7e;
+  --arc-gold-light: #97b5a7;
+  --arc-gold-line: rgba(94, 126, 112, 0.34);
+  --arc-ink: #1e2725;
+  --arc-ink-muted: #556660;
+  --arc-cinnabar: #a63434;
+}
+:root[data-arc-theme="ink_bamboo"] .arc-modal-window,
+:root[data-arc-theme="ink_bamboo"] .arc-dossier-window {
+  background-color: #f2f5f3;
+  background-image:
+    linear-gradient(180deg, rgba(242, 246, 244, 0.42) 0%, rgba(242, 246, 244, 0.66) 100%),
+    url('./assets/theme-ink-bamboo.jpg');
+  border-color: rgba(94, 126, 112, 0.62);
+}
+:root[data-arc-theme="ink_bamboo"] .arc-modal-header,
+:root[data-arc-theme="ink_bamboo"] .arc-dossier-header {
+  background: linear-gradient(90deg, rgba(232, 241, 237, 0.92), rgba(246, 249, 248, 0.92), rgba(235, 242, 239, 0.9));
+  border-bottom-color: rgba(94, 126, 112, 0.36);
+}
+:root[data-arc-theme="ink_bamboo"] .arc-tabs {
+  background: rgba(236, 242, 239, 0.88);
+}
+:root[data-arc-theme="ink_bamboo"] .arc-command-deck {
+  background: linear-gradient(135deg, rgba(235, 244, 240, 0.92), rgba(251, 253, 252, 0.94));
+}
+:root[data-arc-theme="ink_bamboo"] .arc-btn {
+  background: linear-gradient(180deg, #ffffff, #ebf1ee);
+  border-color: rgba(94, 126, 112, 0.4);
+}
+:root[data-arc-theme="ink_bamboo"] .arc-btn.primary,
+:root[data-arc-theme="ink_bamboo"] #arc-orb-quick-menu .arc-qm-btn.primary {
+  background: linear-gradient(135deg, #21443c, #37675b);
+  border-color: #7da090;
+  color: #f8fcfa;
+}
+:root[data-arc-theme="ink_bamboo"] #arc-orb-quick-menu {
+  background: rgba(247, 250, 249, 0.96);
+  border-color: #6e8d7e;
+}
+
+/* ==================== Shared Dark Theme Base (Themes 3, 4, 5) ==================== */
+:root[data-arc-theme="midnight_star"],
+:root[data-arc-theme="crimson_sakura"],
+:root[data-arc-theme="cyber_nebula"] {
+  color-scheme: dark;
+}
+:root[data-arc-theme="midnight_star"] .arc-card,
+:root[data-arc-theme="crimson_sakura"] .arc-card,
+:root[data-arc-theme="cyber_nebula"] .arc-card {
+  background: var(--arc-ivory-card);
+  border-color: var(--arc-gold-line);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+  color: var(--arc-ink);
+}
+:root[data-arc-theme="midnight_star"] .arc-command-deck,
+:root[data-arc-theme="crimson_sakura"] .arc-command-deck,
+:root[data-arc-theme="cyber_nebula"] .arc-command-deck {
+  background: var(--arc-deck-bg);
+  border-color: var(--arc-gold);
+}
+:root[data-arc-theme="midnight_star"] .arc-modal-header,
+:root[data-arc-theme="crimson_sakura"] .arc-modal-header,
+:root[data-arc-theme="cyber_nebula"] .arc-modal-header,
+:root[data-arc-theme="midnight_star"] .arc-dossier-header,
+:root[data-arc-theme="crimson_sakura"] .arc-dossier-header,
+:root[data-arc-theme="cyber_nebula"] .arc-dossier-header {
+  background: var(--arc-header-bg);
+  border-bottom-color: var(--arc-gold-line);
+}
+:root[data-arc-theme="midnight_star"] .arc-tabs,
+:root[data-arc-theme="crimson_sakura"] .arc-tabs,
+:root[data-arc-theme="cyber_nebula"] .arc-tabs {
+  background: var(--arc-tabs-bg);
+  border-bottom-color: var(--arc-gold-line);
+}
+:root[data-arc-theme="midnight_star"] .arc-tab-btn,
+:root[data-arc-theme="crimson_sakura"] .arc-tab-btn,
+:root[data-arc-theme="cyber_nebula"] .arc-tab-btn {
+  color: var(--arc-ink-muted);
+}
+:root[data-arc-theme="midnight_star"] .arc-tab-btn:hover,
+:root[data-arc-theme="crimson_sakura"] .arc-tab-btn:hover,
+:root[data-arc-theme="cyber_nebula"] .arc-tab-btn:hover {
+  color: var(--arc-ink);
+  background: rgba(255, 255, 255, 0.06);
+}
+:root[data-arc-theme="midnight_star"] .arc-tab-btn[aria-selected="true"],
+:root[data-arc-theme="crimson_sakura"] .arc-tab-btn[aria-selected="true"],
+:root[data-arc-theme="cyber_nebula"] .arc-tab-btn[aria-selected="true"] {
+  background: var(--arc-ivory-card);
+  color: var(--arc-jade-deep);
+  border-color: var(--arc-gold-line);
+}
+:root[data-arc-theme="midnight_star"] .arc-tab-count,
+:root[data-arc-theme="crimson_sakura"] .arc-tab-count,
+:root[data-arc-theme="cyber_nebula"] .arc-tab-count {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--arc-ink);
+}
+:root[data-arc-theme="midnight_star"] .arc-tab-btn[aria-selected="true"] .arc-tab-count,
+:root[data-arc-theme="crimson_sakura"] .arc-tab-btn[aria-selected="true"] .arc-tab-count,
+:root[data-arc-theme="cyber_nebula"] .arc-tab-btn[aria-selected="true"] .arc-tab-count {
+  background: var(--arc-gold);
+  color: #10141c;
+}
+:root[data-arc-theme="midnight_star"] .arc-btn,
+:root[data-arc-theme="crimson_sakura"] .arc-btn,
+:root[data-arc-theme="cyber_nebula"] .arc-btn {
+  background: var(--arc-btn-bg);
+  border-color: var(--arc-gold-line);
+  color: var(--arc-ink);
+}
+:root[data-arc-theme="midnight_star"] .arc-btn:hover,
+:root[data-arc-theme="crimson_sakura"] .arc-btn:hover,
+:root[data-arc-theme="cyber_nebula"] .arc-btn:hover {
+  background: var(--arc-btn-hover-bg);
+  border-color: var(--arc-gold);
+}
+:root[data-arc-theme="midnight_star"] .arc-btn.primary,
+:root[data-arc-theme="crimson_sakura"] .arc-btn.primary,
+:root[data-arc-theme="cyber_nebula"] .arc-btn.primary,
+:root[data-arc-theme="midnight_star"] #arc-orb-quick-menu .arc-qm-btn.primary,
+:root[data-arc-theme="crimson_sakura"] #arc-orb-quick-menu .arc-qm-btn.primary,
+:root[data-arc-theme="cyber_nebula"] #arc-orb-quick-menu .arc-qm-btn.primary {
+  background: var(--arc-primary-grad);
+  border-color: var(--arc-gold);
+  color: var(--arc-primary-ink);
+  font-weight: 600;
+}
+:root[data-arc-theme="midnight_star"] .arc-btn.warn,
+:root[data-arc-theme="crimson_sakura"] .arc-btn.warn,
+:root[data-arc-theme="cyber_nebula"] .arc-btn.warn {
+  background: rgba(217, 155, 56, 0.2);
+  border-color: rgba(235, 178, 78, 0.55);
+  color: #f7d288;
+}
+:root[data-arc-theme="midnight_star"] .arc-btn.danger,
+:root[data-arc-theme="crimson_sakura"] .arc-btn.danger,
+:root[data-arc-theme="cyber_nebula"] .arc-btn.danger {
+  background: rgba(208, 72, 72, 0.22);
+  border-color: rgba(235, 102, 102, 0.5);
+  color: #ffb4b4;
+}
+:root[data-arc-theme="midnight_star"] .arc-danger-zone,
+:root[data-arc-theme="crimson_sakura"] .arc-danger-zone,
+:root[data-arc-theme="cyber_nebula"] .arc-danger-zone {
+  background: rgba(208, 72, 72, 0.14);
+  border-color: rgba(235, 102, 102, 0.42);
+}
+:root[data-arc-theme="midnight_star"] .arc-input,
+:root[data-arc-theme="midnight_star"] .arc-select,
+:root[data-arc-theme="midnight_star"] .arc-textarea,
+:root[data-arc-theme="crimson_sakura"] .arc-input,
+:root[data-arc-theme="crimson_sakura"] .arc-select,
+:root[data-arc-theme="crimson_sakura"] .arc-textarea,
+:root[data-arc-theme="cyber_nebula"] .arc-input,
+:root[data-arc-theme="cyber_nebula"] .arc-select,
+:root[data-arc-theme="cyber_nebula"] .arc-textarea {
+  background: var(--arc-input-bg);
+  color: var(--arc-ink);
+  border-color: var(--arc-gold-line);
+}
+:root[data-arc-theme="midnight_star"] .arc-select option,
+:root[data-arc-theme="crimson_sakura"] .arc-select option,
+:root[data-arc-theme="cyber_nebula"] .arc-select option {
+  background: #141824;
+  color: #eef2fa;
+}
+:root[data-arc-theme="midnight_star"] .arc-field,
+:root[data-arc-theme="crimson_sakura"] .arc-field,
+:root[data-arc-theme="cyber_nebula"] .arc-field {
+  color: var(--arc-ink-muted);
+}
+:root[data-arc-theme="midnight_star"] .arc-table-wrapper,
+:root[data-arc-theme="midnight_star"] .arc-table,
+:root[data-arc-theme="crimson_sakura"] .arc-table-wrapper,
+:root[data-arc-theme="crimson_sakura"] .arc-table,
+:root[data-arc-theme="cyber_nebula"] .arc-table-wrapper,
+:root[data-arc-theme="cyber_nebula"] .arc-table {
+  background: var(--arc-table-bg);
+  border-color: var(--arc-gold-line);
+}
+:root[data-arc-theme="midnight_star"] .arc-table th,
+:root[data-arc-theme="crimson_sakura"] .arc-table th,
+:root[data-arc-theme="cyber_nebula"] .arc-table th {
+  background: var(--arc-th-bg);
+  color: var(--arc-jade-deep);
+}
+:root[data-arc-theme="midnight_star"] .arc-table tbody tr:nth-child(even),
+:root[data-arc-theme="crimson_sakura"] .arc-table tbody tr:nth-child(even),
+:root[data-arc-theme="cyber_nebula"] .arc-table tbody tr:nth-child(even) {
+  background: rgba(255, 255, 255, 0.03);
+}
+:root[data-arc-theme="midnight_star"] .arc-table tbody tr:hover,
+:root[data-arc-theme="crimson_sakura"] .arc-table tbody tr:hover,
+:root[data-arc-theme="cyber_nebula"] .arc-table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+:root[data-arc-theme="midnight_star"] .arc-table-responsive tbody tr,
+:root[data-arc-theme="crimson_sakura"] .arc-table-responsive tbody tr,
+:root[data-arc-theme="cyber_nebula"] .arc-table-responsive tbody tr {
+  background: var(--arc-ivory-card);
+}
+:root[data-arc-theme="midnight_star"] .arc-pre,
+:root[data-arc-theme="crimson_sakura"] .arc-pre,
+:root[data-arc-theme="cyber_nebula"] .arc-pre {
+  background: rgba(9, 12, 20, 0.78);
+  color: #dce4f2;
+  border-color: var(--arc-gold-line);
+}
+:root[data-arc-theme="midnight_star"] .arc-quote,
+:root[data-arc-theme="crimson_sakura"] .arc-quote,
+:root[data-arc-theme="cyber_nebula"] .arc-quote {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--arc-ink);
+}
+:root[data-arc-theme="midnight_star"] .arc-kanban-col,
+:root[data-arc-theme="crimson_sakura"] .arc-kanban-col,
+:root[data-arc-theme="cyber_nebula"] .arc-kanban-col,
+:root[data-arc-theme="midnight_star"] .arc-rel-dir-card,
+:root[data-arc-theme="crimson_sakura"] .arc-rel-dir-card,
+:root[data-arc-theme="cyber_nebula"] .arc-rel-dir-card,
+:root[data-arc-theme="midnight_star"] .arc-timeline-item,
+:root[data-arc-theme="crimson_sakura"] .arc-timeline-item,
+:root[data-arc-theme="cyber_nebula"] .arc-timeline-item,
+:root[data-arc-theme="midnight_star"] .arc-stat-tile,
+:root[data-arc-theme="crimson_sakura"] .arc-stat-tile,
+:root[data-arc-theme="cyber_nebula"] .arc-stat-tile {
+  background: rgba(16, 20, 32, 0.72);
+  border-color: var(--arc-gold-line);
+}
+:root[data-arc-theme="midnight_star"] .arc-dossier-history,
+:root[data-arc-theme="crimson_sakura"] .arc-dossier-history,
+:root[data-arc-theme="cyber_nebula"] .arc-dossier-history {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--arc-ink-muted);
+}
+:root[data-arc-theme="midnight_star"] .arc-tag,
+:root[data-arc-theme="crimson_sakura"] .arc-tag,
+:root[data-arc-theme="cyber_nebula"] .arc-tag {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: var(--arc-gold-line);
+  color: var(--arc-jade-deep);
+}
+:root[data-arc-theme="midnight_star"] .arc-tag.ok,
+:root[data-arc-theme="crimson_sakura"] .arc-tag.ok,
+:root[data-arc-theme="cyber_nebula"] .arc-tag.ok {
+  background: rgba(56, 193, 146, 0.16);
+  border-color: rgba(56, 193, 146, 0.42);
+  color: #79e5bc;
+}
+:root[data-arc-theme="midnight_star"] .arc-tag.warn,
+:root[data-arc-theme="crimson_sakura"] .arc-tag.warn,
+:root[data-arc-theme="cyber_nebula"] .arc-tag.warn {
+  background: rgba(236, 178, 72, 0.18);
+  border-color: rgba(236, 178, 72, 0.42);
+  color: #f7d288;
+}
+:root[data-arc-theme="midnight_star"] .arc-tag.danger,
+:root[data-arc-theme="crimson_sakura"] .arc-tag.danger,
+:root[data-arc-theme="cyber_nebula"] .arc-tag.danger {
+  background: rgba(226, 86, 86, 0.2);
+  border-color: rgba(226, 86, 86, 0.45);
+  color: #ffaaaa;
+}
+:root[data-arc-theme="midnight_star"] .arc-tag.muted,
+:root[data-arc-theme="crimson_sakura"] .arc-tag.muted,
+:root[data-arc-theme="cyber_nebula"] .arc-tag.muted {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--arc-ink-muted);
+}
+:root[data-arc-theme="midnight_star"] .arc-version-pill,
+:root[data-arc-theme="crimson_sakura"] .arc-version-pill,
+:root[data-arc-theme="cyber_nebula"] .arc-version-pill {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--arc-gold-line);
+  color: var(--arc-gold-light);
+}
+:root[data-arc-theme="midnight_star"] .arc-legend-pill,
+:root[data-arc-theme="crimson_sakura"] .arc-legend-pill,
+:root[data-arc-theme="cyber_nebula"] .arc-legend-pill {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--arc-ink);
+  border-color: var(--arc-gold-line);
+}
+:root[data-arc-theme="midnight_star"] .arc-toggle-row:hover,
+:root[data-arc-theme="crimson_sakura"] .arc-toggle-row:hover,
+:root[data-arc-theme="cyber_nebula"] .arc-toggle-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+:root[data-arc-theme="midnight_star"] .arc-toggle-track,
+:root[data-arc-theme="crimson_sakura"] .arc-toggle-track,
+:root[data-arc-theme="cyber_nebula"] .arc-toggle-track {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+:root[data-arc-theme="midnight_star"] .arc-toggle-input:checked + .arc-toggle-track,
+:root[data-arc-theme="crimson_sakura"] .arc-toggle-input:checked + .arc-toggle-track,
+:root[data-arc-theme="cyber_nebula"] .arc-toggle-input:checked + .arc-toggle-track {
+  background: var(--arc-primary-grad);
+  border-color: var(--arc-gold);
+}
+:root[data-arc-theme="midnight_star"] #arc-orb-quick-menu,
+:root[data-arc-theme="crimson_sakura"] #arc-orb-quick-menu,
+:root[data-arc-theme="cyber_nebula"] #arc-orb-quick-menu {
+  background: var(--arc-qm-bg);
+  border-color: var(--arc-gold);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+:root[data-arc-theme="midnight_star"] #arc-orb-quick-menu .arc-qm-btn,
+:root[data-arc-theme="crimson_sakura"] #arc-orb-quick-menu .arc-qm-btn,
+:root[data-arc-theme="cyber_nebula"] #arc-orb-quick-menu .arc-qm-btn {
+  background: var(--arc-btn-bg);
+  border-color: var(--arc-gold-line);
+  color: var(--arc-ink);
+}
+:root[data-arc-theme="midnight_star"] .arc-banner.info,
+:root[data-arc-theme="crimson_sakura"] .arc-banner.info,
+:root[data-arc-theme="cyber_nebula"] .arc-banner.info {
+  background: rgba(34, 78, 92, 0.45);
+  color: #c5edf8;
+}
+:root[data-arc-theme="midnight_star"] .arc-banner.warn,
+:root[data-arc-theme="crimson_sakura"] .arc-banner.warn,
+:root[data-arc-theme="cyber_nebula"] .arc-banner.warn {
+  background: rgba(133, 77, 14, 0.42);
+  color: #fde2a7;
+}
+:root[data-arc-theme="midnight_star"] .arc-banner.error,
+:root[data-arc-theme="crimson_sakura"] .arc-banner.error,
+:root[data-arc-theme="cyber_nebula"] .arc-banner.error {
+  background: rgba(130, 32, 36, 0.52);
+  color: #ffc5c5;
+}
+
+/* ==================== Theme 3: 玄夜星笺 (Midnight Star · Dark) ==================== */
+:root[data-arc-theme="midnight_star"] {
+  --arc-ivory: #0e1424;
+  --arc-ivory-card: rgba(17, 25, 44, 0.84);
+  --arc-ivory-soft: rgba(24, 34, 58, 0.9);
+  --arc-jade-deep: #f0d494;
+  --arc-jade: #d8b263;
+  --arc-gold: #d5ae5e;
+  --arc-gold-light: #f3dc9f;
+  --arc-gold-line: rgba(213, 174, 94, 0.34);
+  --arc-ink: #ebe7dc;
+  --arc-ink-muted: #a6b0c8;
+  --arc-cinnabar: #f28b82;
+  --arc-header-bg: linear-gradient(90deg, rgba(13, 20, 38, 0.92), rgba(20, 29, 52, 0.9), rgba(15, 22, 42, 0.92));
+  --arc-tabs-bg: rgba(12, 18, 34, 0.88);
+  --arc-deck-bg: linear-gradient(135deg, rgba(24, 36, 64, 0.9), rgba(16, 24, 44, 0.9));
+  --arc-btn-bg: linear-gradient(180deg, rgba(33, 45, 76, 0.92), rgba(22, 31, 56, 0.94));
+  --arc-btn-hover-bg: linear-gradient(180deg, rgba(44, 60, 98, 0.95), rgba(30, 42, 72, 0.95));
+  --arc-primary-grad: linear-gradient(135deg, #b88b3a, #e0bd72);
+  --arc-primary-ink: #121724;
+  --arc-input-bg: rgba(10, 15, 28, 0.86);
+  --arc-table-bg: rgba(15, 22, 39, 0.86);
+  --arc-th-bg: linear-gradient(180deg, rgba(28, 40, 68, 0.96), rgba(21, 31, 54, 0.96));
+  --arc-qm-bg: rgba(14, 21, 38, 0.96);
+}
+:root[data-arc-theme="midnight_star"] .arc-modal-window,
+:root[data-arc-theme="midnight_star"] .arc-dossier-window {
+  background-color: #0d1322;
+  background-image:
+    linear-gradient(180deg, rgba(11, 17, 32, 0.52) 0%, rgba(11, 17, 32, 0.72) 100%),
+    url('./assets/theme-midnight-star.jpg');
+  border-color: rgba(213, 174, 94, 0.65);
+}
+
+/* ==================== Theme 4: 绯樱暮雪 (Crimson Sakura · Dark) ==================== */
+:root[data-arc-theme="crimson_sakura"] {
+  --arc-ivory: #1a1116;
+  --arc-ivory-card: rgba(34, 20, 27, 0.84);
+  --arc-ivory-soft: rgba(46, 28, 36, 0.9);
+  --arc-jade-deep: #f8c7c2;
+  --arc-jade: #e38a8c;
+  --arc-gold: #d99b66;
+  --arc-gold-light: #f6cfa0;
+  --arc-gold-line: rgba(227, 138, 140, 0.34);
+  --arc-ink: #f5eae6;
+  --arc-ink-muted: #c7a9ac;
+  --arc-cinnabar: #ff9494;
+  --arc-header-bg: linear-gradient(90deg, rgba(38, 19, 27, 0.92), rgba(48, 25, 33, 0.9), rgba(32, 18, 24, 0.92));
+  --arc-tabs-bg: rgba(27, 15, 21, 0.88);
+  --arc-deck-bg: linear-gradient(135deg, rgba(56, 26, 36, 0.88), rgba(34, 19, 26, 0.9));
+  --arc-btn-bg: linear-gradient(180deg, rgba(64, 34, 44, 0.92), rgba(44, 24, 31, 0.94));
+  --arc-btn-hover-bg: linear-gradient(180deg, rgba(84, 42, 54, 0.95), rgba(58, 30, 40, 0.95));
+  --arc-primary-grad: linear-gradient(135deg, #b83b50, #d96b6b);
+  --arc-primary-ink: #fff8f6;
+  --arc-input-bg: rgba(22, 12, 17, 0.86);
+  --arc-table-bg: rgba(30, 17, 23, 0.86);
+  --arc-th-bg: linear-gradient(180deg, rgba(58, 28, 38, 0.96), rgba(43, 22, 30, 0.96));
+  --arc-qm-bg: rgba(29, 16, 22, 0.96);
+}
+:root[data-arc-theme="crimson_sakura"] .arc-modal-window,
+:root[data-arc-theme="crimson_sakura"] .arc-dossier-window {
+  background-color: #191015;
+  background-image:
+    linear-gradient(180deg, rgba(25, 14, 19, 0.48) 0%, rgba(25, 14, 19, 0.72) 100%),
+    url('./assets/theme-crimson-sakura.jpg');
+  border-color: rgba(217, 155, 102, 0.65);
+}
+
+/* ==================== Theme 5: 星辉秘境 (Cyber Nebula · Dark) ==================== */
+:root[data-arc-theme="cyber_nebula"] {
+  --arc-ivory: #0d121c;
+  --arc-ivory-card: rgba(17, 24, 38, 0.84);
+  --arc-ivory-soft: rgba(24, 34, 52, 0.9);
+  --arc-jade-deep: #7ee8e2;
+  --arc-jade: #4ecdc4;
+  --arc-gold: #8b7cf6;
+  --arc-gold-light: #b9affc;
+  --arc-gold-line: rgba(114, 186, 214, 0.34);
+  --arc-ink: #e8f0fa;
+  --arc-ink-muted: #98abc4;
+  --arc-cinnabar: #ff8f9c;
+  --arc-header-bg: linear-gradient(90deg, rgba(13, 25, 38, 0.92), rgba(20, 24, 42, 0.9), rgba(26, 21, 46, 0.92));
+  --arc-tabs-bg: rgba(12, 18, 30, 0.88);
+  --arc-deck-bg: linear-gradient(135deg, rgba(18, 36, 52, 0.88), rgba(26, 24, 50, 0.9));
+  --arc-btn-bg: linear-gradient(180deg, rgba(28, 40, 62, 0.92), rgba(19, 28, 46, 0.94));
+  --arc-btn-hover-bg: linear-gradient(180deg, rgba(38, 56, 84, 0.95), rgba(26, 39, 64, 0.95));
+  --arc-primary-grad: linear-gradient(135deg, #2b9ea4, #6c5ce7);
+  --arc-primary-ink: #f4fbff;
+  --arc-input-bg: rgba(10, 15, 26, 0.88);
+  --arc-table-bg: rgba(14, 21, 34, 0.86);
+  --arc-th-bg: linear-gradient(180deg, rgba(22, 36, 54, 0.96), rgba(18, 28, 44, 0.96));
+  --arc-qm-bg: rgba(13, 19, 32, 0.96);
+}
+:root[data-arc-theme="cyber_nebula"] .arc-modal-window,
+:root[data-arc-theme="cyber_nebula"] .arc-dossier-window {
+  background-color: #0c111b;
+  background-image:
+    linear-gradient(180deg, rgba(10, 15, 25, 0.48) 0%, rgba(10, 15, 25, 0.72) 100%),
+    url('./assets/theme-cyber-nebula.jpg');
+  border-color: rgba(114, 186, 214, 0.58);
 }
