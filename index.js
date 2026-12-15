@@ -6548,7 +6548,29 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
+  const UI_STYLE_VERSION = '20261215-4';
+  function ensureFreshStylesheet() {
+    try {
+      const freshHref = new URL(`./style.css?v=${UI_STYLE_VERSION}`, import.meta.url).href;
+      const links = [...document.querySelectorAll('link[rel="stylesheet"]')];
+      const existing = links.find(l => /\/style\.css(\?|$)/i.test(l.getAttribute('href') || '') && (l.href || '').startsWith(new URL('./', import.meta.url).href));
+      if (existing) {
+        if (!existing.href.includes(`v=${UI_STYLE_VERSION}`)) {
+          existing.href = freshHref;
+        }
+      } else {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = freshHref;
+        document.head.appendChild(link);
+      }
+    } catch {
+      // ignore in non-browser contexts
+    }
+  }
+
   const bootstrapBrowser = () => {
+    ensureFreshStylesheet();
     applyUiTheme(getCurrentUiThemeId());
     mountTopbarBadge();
     mountWandMenuEntry();
