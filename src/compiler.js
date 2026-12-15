@@ -351,6 +351,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     .filter(obs => {
       if (!obs || typeof obs !== 'object') return false;
       if (obs.archived === true) return false;
+      if (Boolean(obs.supersededBy)) return false;
       if (obs.pinned === true) return true;
       if (obs.sourceFloor === null || obs.sourceFloor === undefined) return true;
       return obs.sourceFloor <= cutoff;
@@ -981,7 +982,7 @@ export function compileDynamicInjection({
     : (safeLedger.staticPrefixSnapshot?.checkpointFloor ?? safeLedger.lastArchivedFloor ?? -1);
 
   const postCheckpointObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
-    .filter(obs => obs && obs.archived !== true && obs.sourceFloor != null && obs.sourceFloor > checkpointFloor)
+    .filter(obs => obs && obs.archived !== true && !obs.supersededBy && obs.sourceFloor != null && obs.sourceFloor > checkpointFloor)
     .sort((a, b) => a.sourceFloor - b.sourceFloor);
 
   const effectiveMvu = mvuMirror || safeLedger.mvuMirror;

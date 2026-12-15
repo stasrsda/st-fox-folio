@@ -486,6 +486,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   if (topK <= 0) return [];
 
   const includeArchived = safeOpts.includeArchived !== false;
+  const includeSuperseded = safeOpts.includeSuperseded === true;
   const mmrLambda = Math.max(0, Math.min(1, toFiniteNumber(safeOpts.mmrLambda, 0.72)));
   const halfLifeFloors = Math.max(1, toFiniteNumber(safeOpts.halfLifeFloors, 80));
   const recentSpineCount = Math.max(0, Math.trunc(toFiniteNumber(safeOpts.recentSpineCount, 2)));
@@ -493,7 +494,11 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   const minLexicalOrGraph = Math.max(0, toFiniteNumber(safeOpts.minLexicalOrGraph, 0.05));
 
   const candidates = ledger.observations.filter(
-    obs => obs && typeof obs === 'object' && (includeArchived || obs.archived !== true),
+    obs =>
+      obs &&
+      typeof obs === 'object' &&
+      (includeArchived || obs.archived !== true) &&
+      (includeSuperseded || !obs.supersededBy),
   );
   const N = candidates.length;
   if (N === 0) return [];

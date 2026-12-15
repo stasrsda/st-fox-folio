@@ -794,6 +794,39 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
       obs.fieldLockFloors = {};
       obs.userLocked = false;
     }
+    if (obs.supersededBy && Number.isFinite(obs.supersededFloor) && obs.supersededFloor >= cutoff) {
+      obs.supersededBy = null;
+      obs.supersededFloor = null;
+    }
+    if (Array.isArray(obs._resolvedBeliefBackups) && obs._resolvedBeliefBackups.length > 0) {
+      const remainingBackups = [];
+      const toRestore = [];
+      for (const b of obs._resolvedBeliefBackups) {
+        if (b && Number.isFinite(b.floor) && b.floor >= cutoff) {
+          toRestore.push(b);
+        } else if (b) {
+          remainingBackups.push(b);
+        }
+      }
+      if (toRestore.length > 0) {
+        for (let i = toRestore.length - 1; i >= 0; i--) {
+          const b = toRestore[i];
+          if (!b.peerId || UNSAFE_KEYS.has(b.peerId)) continue;
+          if (!obs.beliefOverrides || typeof obs.beliefOverrides !== 'object') {
+            obs.beliefOverrides = {};
+          }
+          obs.beliefOverrides[b.peerId] = deepClone(b.prevOverride);
+          if (!b.hadInKnownBy && Array.isArray(obs.knownBy)) {
+            obs.knownBy = obs.knownBy.filter(id => id !== b.peerId);
+          }
+        }
+        if (remainingBackups.length > 0) {
+          obs._resolvedBeliefBackups = remainingBackups;
+        } else {
+          delete obs._resolvedBeliefBackups;
+        }
+      }
+    }
     if (obs.updatedFloor != null && obs.updatedFloor >= cutoff) {
       obs.updatedFloor = Math.max(sf ?? -1, cutoff - 1);
     }
@@ -1254,12 +1287,26 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
   }
 
   // 2. Observations
+  const pendingSupersedes = [];
+  const pendingResolvesBeliefs = [];
+  let firstObsId = null;
+
   for (const raw of rawObs) {
     if (!raw || typeof raw !== 'object') continue;
     const id = raw.id || generateShortUid('obs');
+    if (!firstObsId) firstObsId = id;
     const knownBy = redirectPeerIdList(ledger, raw.knownBy || ['user']);
     const beliefOverrides = normalizeBeliefOverrides(ledger, raw.beliefOverrides, floorNum);
     const conflictRumors = normalizeConflictRumors(ledger, raw.conflictRumors, floorNum);
+    const rawSupersedes = raw.supersedesObsIds !== undefined ? raw.supersedesObsIds : raw.supersedes;
+    const supersedesList = Array.isArray(rawSupersedes)
+      ? rawSupersedes
+      : (typeof rawSupersedes === 'string' ? [rawSupersedes] : []);
+    const supersedesObsIds = dedupeStrings(
+      supersedesList
+        .map(s => (typeof s === 'string' ? s.trim() : ''))
+        .filter(s => s && s !== id),
+    );
     const normalized = {
       id,
       sourceFloor: floorNum,
@@ -1279,6 +1326,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         : [],
       ...(Object.keys(beliefOverrides).length > 0 ? { beliefOverrides } : {}),
       ...(Object.keys(conflictRumors).length > 0 ? { conflictRumors } : {}),
+      ...(supersedesObsIds.length > 0 ? { supersedesObsIds } : {}),
       priority: raw.priority || 'normal',
       pinned: Boolean(raw.pinned),
       archived: Boolean(raw.archived),
@@ -1304,6 +1352,9 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         if (!isFieldLocked(existing, 'conflictRumors') && Object.keys(conflictRumors).length > 0) {
           existing.conflictRumors = mergeConflictRumorsMaps(existing.conflictRumors, conflictRumors);
         }
+        if (!isFieldLocked(existing, 'supersedesObsIds') && supersedesObsIds.length > 0) {
+          existing.supersedesObsIds = dedupeStrings([...(existing.supersedesObsIds || []), ...supersedesObsIds]).filter(s => s !== id);
+        }
         if (existing.sourceFloor !== null) existing.sourceFloor = floorNum;
         existing.updatedFloor = floorNum;
       }
@@ -1311,9 +1362,81 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       ledger.observations.push(normalized);
     }
 
+    for (const oldId of supersedesObsIds) {
+      pendingSupersedes.push({ oldId, newId: id });
+    }
+    if (Array.isArray(raw.resolvesBeliefs)) {
+      pendingResolvesBeliefs.push(...raw.resolvesBeliefs);
+    }
+
     // Wake dormant peers mentioned in knownBy
     for (const pid of knownBy) {
       if (pid !== 'user') wakePeerIfDormant(ledger, pid, floorNum);
+    }
+  }
+
+  // 2b. Bi-Temporal Supersedes & Misbelief Resolution
+  if (Array.isArray(safeDelta.supersedes)) {
+    const fallbackNewId = firstObsId || `floor_${floorNum}`;
+    for (const item of safeDelta.supersedes) {
+      if (typeof item === 'string' && item.trim()) {
+        pendingSupersedes.push({ oldId: item.trim(), newId: fallbackNewId });
+      } else if (item && typeof item === 'object') {
+        const oldId = String(item.obsId || item.oldId || item.targetId || '').trim();
+        const newId = String(item.byObsId || item.newId || item.supersededBy || fallbackNewId).trim();
+        if (oldId && newId) pendingSupersedes.push({ oldId, newId });
+      }
+    }
+  } else if (safeDelta.supersedes && typeof safeDelta.supersedes === 'object') {
+    for (const [oldId, newId] of Object.entries(safeDelta.supersedes)) {
+      if (!UNSAFE_KEYS.has(oldId) && typeof newId === 'string' && newId.trim()) {
+        pendingSupersedes.push({ oldId: oldId.trim(), newId: newId.trim() });
+      }
+    }
+  }
+  for (const { oldId, newId } of pendingSupersedes) {
+    if (!oldId || oldId === newId) continue;
+    const target = ledger.observations.find(o => o && o.id === oldId);
+    if (target && !target.userLocked && !isFieldLocked(target, 'supersededBy')) {
+      target.supersededBy = newId;
+      target.supersededFloor = floorNum;
+    }
+  }
+
+  if (Array.isArray(safeDelta.resolvesBeliefs)) {
+    pendingResolvesBeliefs.push(...safeDelta.resolvesBeliefs);
+  }
+  for (const entry of pendingResolvesBeliefs) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obsId = typeof entry.obsId === 'string' ? entry.obsId.trim() : '';
+    if (!obsId) continue;
+    const target = ledger.observations.find(o => o && o.id === obsId);
+    if (!target || target.userLocked || isFieldLocked(target, 'beliefOverrides')) continue;
+    if (!target.beliefOverrides || typeof target.beliefOverrides !== 'object') continue;
+
+    const targetPeerIds = Array.isArray(entry.peerIds) && entry.peerIds.length > 0
+      ? dedupeStrings(entry.peerIds.map(pid => resolveBeliefPeerKey(ledger, pid)).filter(Boolean))
+      : Object.keys(target.beliefOverrides);
+
+    for (const pid of targetPeerIds) {
+      if (!target.beliefOverrides || !Object.prototype.hasOwnProperty.call(target.beliefOverrides, pid)) continue;
+      if (!Array.isArray(target._resolvedBeliefBackups)) {
+        target._resolvedBeliefBackups = [];
+      }
+      target._resolvedBeliefBackups.push({
+        floor: floorNum,
+        peerId: pid,
+        prevOverride: deepClone(target.beliefOverrides[pid]),
+        hadInKnownBy: Array.isArray(target.knownBy) && target.knownBy.includes(pid),
+      });
+      delete target.beliefOverrides[pid];
+      if (Object.keys(target.beliefOverrides).length === 0) {
+        delete target.beliefOverrides;
+      }
+      if (!Array.isArray(target.knownBy)) target.knownBy = [];
+      if (!target.knownBy.includes(pid)) {
+        target.knownBy.push(pid);
+      }
     }
   }
 
