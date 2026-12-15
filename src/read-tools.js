@@ -54,6 +54,10 @@ export const READ_TOOL_DEFINITIONS = Object.freeze([
             type: 'boolean',
             description: 'Include archived/folded observations when true (default false)',
           },
+          includeSuperseded: {
+            type: 'boolean',
+            description: 'Include superseded/outdated observations when true (default false)',
+          },
           peerId: {
             type: 'string',
             description: 'Optional peer ID (or peer name/alias) filter',
@@ -246,9 +250,10 @@ function matchesPeerInList(list, peerMatchSet) {
   return list.some(id => peerMatchSet.has(id));
 }
 
-function observationMatchesFilters(ledger, obs, { includeArchived, peerMatchSet, category, frame }) {
+function observationMatchesFilters(ledger, obs, { includeArchived, includeSuperseded, peerMatchSet, category, frame }) {
   if (!obs || typeof obs !== 'object') return false;
   if (!includeArchived && obs.archived === true) return false;
+  if (!includeSuperseded && Boolean(obs.supersededBy)) return false;
   if (category && obs.category !== category) return false;
   if (frame && (obs.frame || 'present') !== frame) return false;
 
@@ -282,6 +287,7 @@ function formatObservationHit(obs, score, sources) {
     priority: obs.priority || 'normal',
     pinned: Boolean(obs.pinned),
     archived: Boolean(obs.archived),
+    ...(obs.supersededBy ? { supersededBy: obs.supersededBy, supersededFloor: obs.supersededFloor ?? null } : {}),
     ...(obs.epochId ? { epochId: obs.epochId } : {}),
   };
 }
@@ -339,13 +345,13 @@ function formatCustomTableRowHit(tableId, schema, pkValue, row, score, sources) 
 }
 
 function buildSearchRecords(ledger, options) {
-  const { includeArchived, peerMatchSet, category, frame, enabledTypes } = options;
+  const { includeArchived, includeSuperseded, peerMatchSet, category, frame, enabledTypes } = options;
   const eligibleRecords = new Map();
   const hasObsOnlyFilter = Boolean(category || frame);
 
   if (enabledTypes.has('observations')) {
     for (const obs of ledger?.observations || []) {
-      if (!observationMatchesFilters(ledger, obs, { includeArchived, peerMatchSet, category, frame })) {
+      if (!observationMatchesFilters(ledger, obs, { includeArchived, includeSuperseded, peerMatchSet, category, frame })) {
         continue;
       }
       const claimTexts = (obs.claims || []).map(c => (typeof c === 'string' ? c : (c?.claim || c?.text || c?.statement || ''))).join(' ');
@@ -584,6 +590,7 @@ function executeListMemoryIndex(ledger, chat) {
 async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter }) {
   const query = typeof args?.query === 'string' ? args.query.trim() : '';
   const includeArchived = args?.includeArchived === true;
+  const includeSuperseded = args?.includeSuperseded === true;
   const rawPeerId = typeof args?.peerId === 'string' ? args.peerId.trim() : '';
   const canonicalPeerId = rawPeerId ? resolveCanonicalPeerId(ledger, rawPeerId) : '';
   const peerMatchSet = canonicalPeerId ? buildPeerMatchSet(ledger, canonicalPeerId, rawPeerId) : null;
@@ -598,6 +605,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
 
   const eligibleRecords = buildSearchRecords(ledger, {
     includeArchived,
+    includeSuperseded,
     peerMatchSet,
     category,
     frame,
@@ -624,6 +632,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
     const hybridHits = hybridLocalRetrieveObservations(query, ledger, {
       topK: Math.max(limit * 2, 12),
       includeArchived,
+      includeSuperseded,
     });
     for (const hit of hybridHits) {
       const hitId = hit?.obs?.id;
@@ -738,6 +747,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
   const result = {
     query,
     includeArchived,
+    includeSuperseded,
     filters: {
       peerId: canonicalPeerId || null,
       category: category || null,

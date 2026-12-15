@@ -23,6 +23,8 @@ import {
   hybridLocalRetrieveObservations,
 } from './local-search.js';
 import { cleanFloorText } from './regex-cleaner.js';
+import { recordObservationRecalls } from './ledger-store.js';
+import { runConsistencyLinter } from './consistency-linter.js';
 
 export const BUDGET_PRESETS = Object.freeze({
   light: 6000,
@@ -351,6 +353,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     .filter(obs => {
       if (!obs || typeof obs !== 'object') return false;
       if (obs.archived === true) return false;
+      if (Boolean(obs.supersededBy)) return false;
       if (obs.pinned === true) return true;
       if (obs.sourceFloor === null || obs.sourceFloor === undefined) return true;
       return obs.sourceFloor <= cutoff;
@@ -953,7 +956,7 @@ export function selectRawFloorExcerpts({
  *   3. Optional selective knownBy-gated raw-floor story excerpts (<recalled_raw_excerpts>).
  *
  * @param {object} params
- * @returns {{ text: string, tokenEstimate: number, deltaCount: number, briefingCount: number, rawExcerptCount: number, rawExcerptFloors: number[] }}
+ * @returns {{ text: string, tokenEstimate: number, deltaCount: number, briefingCount: number, rawExcerptCount: number, rawExcerptFloors: number[], consistencyWarningsCount: number }}
  */
 export function compileDynamicInjection({
   ledger = {},
@@ -981,7 +984,7 @@ export function compileDynamicInjection({
     : (safeLedger.staticPrefixSnapshot?.checkpointFloor ?? safeLedger.lastArchivedFloor ?? -1);
 
   const postCheckpointObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
-    .filter(obs => obs && obs.archived !== true && obs.sourceFloor != null && obs.sourceFloor > checkpointFloor)
+    .filter(obs => obs && obs.archived !== true && !obs.supersededBy && obs.sourceFloor != null && obs.sourceFloor > checkpointFloor)
     .sort((a, b) => a.sourceFloor - b.sourceFloor);
 
   const effectiveMvu = mvuMirror || safeLedger.mvuMirror;
@@ -1043,9 +1046,32 @@ export function compileDynamicInjection({
     });
   }
 
+  if (options?.recordRecalls === true && rawExcerpts.length > 0) {
+    const matchedObsIds = [
+      ...new Set(
+        rawExcerpts.flatMap(ex => (Array.isArray(ex?.matchedObsIds) ? ex.matchedObsIds : [])),
+      ),
+    ];
+    if (matchedObsIds.length > 0) {
+      recordObservationRecalls(safeLedger, matchedObsIds, currentFloor);
+    }
+  }
+
+  const consistencyWarnings = options?.enableConsistencyLinter !== false
+    ? runConsistencyLinter({
+      ledger: safeLedger,
+      latestUserText,
+      currentFloor,
+      maxWarnings: options?.consistencyMaxWarnings ?? 3,
+    })
+    : [];
+
   const sections = [];
   if (headerLines.length > 0) {
     sections.push(`【当前场景与近期增量】\n${headerLines.join('\n')}`);
+  }
+  if (consistencyWarnings.length > 0) {
+    sections.push(`【防吃设定校验】\n${consistencyWarnings.map(w => `- ${w.message}`).join('\n')}`);
   }
   if (briefingLines.length > 0) {
     sections.push(`【克制情绪与伏笔简报】\n（${ANTI_RECITATION_INSTRUCTION}）\n${briefingLines.join('\n')}`);
@@ -1071,5 +1097,6 @@ export function compileDynamicInjection({
     briefingCount: briefingLines.length,
     rawExcerptCount: rawExcerpts.length,
     rawExcerptFloors: rawExcerpts.map(ex => ex.floor),
+    consistencyWarningsCount: consistencyWarnings.length,
   };
 }

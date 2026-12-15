@@ -258,12 +258,13 @@ function buildPeerEntryContent(ledger, peer, userName) {
     for (const o of personalObs) {
       const floorTag = o.sourceFloor !== null && o.sourceFloor !== undefined ? `#${o.sourceFloor}楼` : '初始';
       const frameTag = o.frame && o.frame !== 'present' ? `[${o.frame}]` : '';
+      const supersededTag = o.supersededBy ? `[已过时·#${o.supersededFloor ?? '?'}楼更新]` : '';
       const kb = Array.isArray(o.knownBy) ? o.knownBy : [];
       const override = o.beliefOverrides && Object.prototype.hasOwnProperty.call(o.beliefOverrides, peer.id)
         ? o.beliefOverrides[peer.id]
         : null;
       if (!kb.includes(peer.id) && override?.content) {
-        memLines.push(`- [${floorTag}${frameTag}][传闻/误信] ${override.content}`);
+        memLines.push(`- [${floorTag}${frameTag}]${supersededTag}[传闻/误信] ${override.content}`);
         continue;
       }
       const quoteStr = Array.isArray(o.verifiedQuotes) && o.verifiedQuotes.length > 0
@@ -278,7 +279,7 @@ function buildPeerEntryContent(ledger, peer, userName) {
       const rumorStr = rumors.length > 0
         ? `（另有冲突传闻：${rumors.map(r => r.content).join('；')}）`
         : '';
-      memLines.push(`- [${floorTag}${frameTag}] ${o.fact}${quoteStr}${rumorStr}`);
+      memLines.push(`- [${floorTag}${frameTag}]${supersededTag} ${o.fact}${quoteStr}${rumorStr}`);
     }
     sections.push(memLines.join('\n'));
   }

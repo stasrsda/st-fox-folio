@@ -466,9 +466,67 @@ function jaccardSimilarity(setA, setB) {
 }
 
 function toFiniteNumber(value, fallback) {
-  if (value === null || value === undefined || value === '') return fallback;
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
+}
+
+/**
+ * Infers observation salience in [0, 1] with deterministic fallback.
+ * @param {object|null|undefined} obs
+ * @returns {number}
+ */
+export function inferObservationSalience(obs) {
+  if (obs && typeof obs === 'object' && typeof obs.salience === 'number' && Number.isFinite(obs.salience)) {
+    return Math.min(1, Math.max(0, obs.salience));
+  }
+  if (obs?.pinned === true) return 1.0;
+  if (obs?.priority === 'high') return 0.8;
+  if (obs?.category === 'promise' || obs?.category === 'secret') return 0.65;
+  return 0.3;
+}
+
+/**
+ * Computes Anderson ACT-R base-level activation blended with flashbulb salience anchor.
+ * @param {object|null|undefined} obs
+ * @param {number} currentFloor
+ * @param {{ decayRate?: number, salienceWeight?: number }} [options]
+ * @returns {number} Finite activation score in [0, 1]
+ */
+export function computeActRActivation(obs, currentFloor, options = {}) {
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  const decayRate = Math.max(0, toFiniteNumber(safeOpts.decayRate, 0.5));
+  const salienceWeight = Math.min(1, Math.max(0, toFiniteNumber(safeOpts.salienceWeight, 0.45)));
+  const safeCurrentFloor = toFiniteNumber(currentFloor, 0);
+
+  const floorSet = new Set();
+  const rawFloors = [
+    obs?.sourceFloor,
+    ...(Array.isArray(obs?.recallFloors) ? obs.recallFloors : []),
+  ];
+  for (const raw of rawFloors) {
+    if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) {
+      floorSet.add(n);
+    }
+  }
+  const recallFloors = floorSet.size > 0 ? Array.from(floorSet) : [0];
+
+  let sum = 0;
+  for (const tk of recallFloors) {
+    const lag = Math.max(1, safeCurrentFloor - tk);
+    sum += Math.pow(lag, -decayRate);
+  }
+  const baseLevel = Math.log(Math.max(1e-6, sum));
+  const baseNorm = 1 / (1 + Math.exp(-(baseLevel + 1.5)));
+
+  const S = inferObservationSalience(obs);
+  let activation = Math.min(1, Math.max(0, (1 - salienceWeight) * baseNorm + salienceWeight * S));
+  if (S >= 0.85) {
+    activation = Math.max(activation, 0.72);
+  }
+  return Number.isFinite(activation) ? Math.min(1, Math.max(0, activation)) : 0;
 }
 
 /**
@@ -486,6 +544,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   if (topK <= 0) return [];
 
   const includeArchived = safeOpts.includeArchived !== false;
+  const includeSuperseded = safeOpts.includeSuperseded === true;
   const mmrLambda = Math.max(0, Math.min(1, toFiniteNumber(safeOpts.mmrLambda, 0.72)));
   const halfLifeFloors = Math.max(1, toFiniteNumber(safeOpts.halfLifeFloors, 80));
   const recentSpineCount = Math.max(0, Math.trunc(toFiniteNumber(safeOpts.recentSpineCount, 2)));
@@ -493,7 +552,11 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   const minLexicalOrGraph = Math.max(0, toFiniteNumber(safeOpts.minLexicalOrGraph, 0.05));
 
   const candidates = ledger.observations.filter(
-    obs => obs && typeof obs === 'object' && (includeArchived || obs.archived !== true),
+    obs =>
+      obs &&
+      typeof obs === 'object' &&
+      (includeArchived || obs.archived !== true) &&
+      (includeSuperseded || !obs.supersededBy),
   );
   const N = candidates.length;
   if (N === 0) return [];
@@ -730,6 +793,8 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
     if (age > 20) hasOlderObsBeyond20 = true;
 
     const recencyScore = Math.exp((-Math.LN2 * age) / halfLifeFloors);
+    const activationScore = computeActRActivation(obs, currentFloor);
+    const salienceScore = inferObservationSalience(obs);
     const lexicalScore = lexicalScores[i];
     const graphScore = graphScores[i];
     const presentPeerHit = presentPeerSet.size > 0 && docPeers[i].some(pid => presentPeerSet.has(pid));
@@ -741,7 +806,8 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
       (presentPeerHit ? 0.25 : 0) +
       (isPinned ? 0.35 : 0);
 
-    let score = baseRelevance * (0.65 + 0.35 * recencyScore);
+    const temporalFactor = 0.55 + 0.20 * recencyScore + 0.25 * activationScore;
+    let score = baseRelevance * temporalFactor;
 
     let directTemporalMatch = false;
     let isTemporalMatch = false;
@@ -764,6 +830,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
     if (presentPeerHit) matchedBy.push('present_peer');
     if (isPinned) matchedBy.push('pinned');
     if (isTemporalMatch) matchedBy.push('temporal');
+    if (salienceScore >= 0.8) matchedBy.push('flashbulb');
 
     const passesThreshold = lexicalScore + graphScore >= minLexicalOrGraph || isTemporalMatch;
     const isRecentSpineCandidate = obs.archived !== true && age <= 20 && lexicalScore + graphScore > 0;
@@ -777,6 +844,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
       lexicalScore,
       graphScore,
       recencyScore: Number.isFinite(recencyScore) ? recencyScore : 0,
+      activationScore: Number.isFinite(activationScore) ? activationScore : 0,
       matchedBy,
       tokenSet: docTokenSets[i],
       directTemporalMatch,
@@ -899,6 +967,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
     lexicalScore: Number.isFinite(item.lexicalScore) ? item.lexicalScore : 0,
     graphScore: Number.isFinite(item.graphScore) ? item.graphScore : 0,
     recencyScore: Number.isFinite(item.recencyScore) ? item.recencyScore : 0,
+    activationScore: Number.isFinite(item.activationScore) ? item.activationScore : 0,
     matchedBy: item.matchedBy,
   }));
 }
