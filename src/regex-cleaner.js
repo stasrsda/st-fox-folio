@@ -186,7 +186,7 @@ export function cleanChatRange(chat, startFloor, endFloor, options = {}) {
   const results = [];
   for (let floor = clampedStart; floor <= clampedEnd; floor++) {
     const msg = chat[floor];
-    if (!msg || msg.is_system === true) continue;
+    if (!msg || (msg.is_system === true && msg.extra?.foxfolioAutoHidden !== true)) continue;
 
     const isUser = Boolean(msg.is_user);
     const name = msg.name || (isUser ? 'User' : 'Char');

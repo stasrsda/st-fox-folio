@@ -6892,7 +6892,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261216-4';
+  const UI_BUILD_ID = '20261216-5';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

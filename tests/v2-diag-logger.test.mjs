@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createDiagnosticLogger, redactSensitiveData } from '../src/diag-logger.js';
+import { cleanChatRange } from '../src/regex-cleaner.js';
+import { createReadTools } from '../src/read-tools.js';
 import { createArcLedgerController } from '../index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -196,5 +198,23 @@ describe('Diagnostic Flight Recorder (Mobile Alpha Testing)', () => {
     assert.equal(restored, 5);
     assert.equal(chat[1].is_system, false);
     assert.equal(chat[2].is_system, true);
+  });
+
+  it('7. Auto-hidden floors (foxfolioAutoHidden:true) remain readable by backfill cleaner & read_raw_floors, while manual is_system stays skipped', async () => {
+    const chat = [
+      { is_user: false, mes: '开场白' },
+      { is_user: true, mes: '自动隐藏的旧楼原文：银锁片藏在米缸底。', is_system: true, extra: { foxfolioAutoHidden: true } },
+      { is_user: false, mes: '用户手动隐藏的系统消息', is_system: true, extra: {} },
+    ];
+    const cleaned = cleanChatRange(chat, 0, 2);
+    assert.deepEqual(cleaned.map(r => r.floor), [0, 1]);
+    assert.match(cleaned[1].text, /银锁片/);
+
+    const tools = createReadTools({ ledger: {}, chat });
+    const rawStr = await tools.executeTool('read_raw_floors', { startFloor: 0, endFloor: 2, cleaned: false });
+    const parsedRaw = typeof rawStr === 'string' ? JSON.parse(rawStr) : rawStr;
+    const items = parsedRaw?.floors || [];
+    assert.deepEqual(items.map(f => f.floor), [0, 1]);
+    assert.match(items[1].text, /银锁片/);
   });
 });

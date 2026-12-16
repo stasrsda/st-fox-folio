@@ -672,7 +672,7 @@ function formatSubagentBriefingItems(subagentBriefing) {
 }
 
 function cleanRawFloorStoryText(msg, { floor, chatLength, cleanerOptions = {}, nativeRegex = null } = {}) {
-  if (!msg || typeof msg !== 'object' || msg.is_system === true) return '';
+  if (!msg || typeof msg !== 'object' || (msg.is_system === true && msg.extra?.foxfolioAutoHidden !== true)) return '';
   const activeSwipe = Array.isArray(msg.swipes) ? msg.swipes[msg.swipe_id ?? 0] : undefined;
   const rawText = String(msg.mes ?? activeSwipe ?? msg.text ?? '');
   if (!rawText.trim()) return '';

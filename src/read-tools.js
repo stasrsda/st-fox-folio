@@ -776,7 +776,7 @@ function readRawFloorSlice(chat, startFloor, endFloor) {
   const rows = [];
   for (let floor = startFloor; floor <= endFloor; floor++) {
     const msg = chat[floor];
-    if (!msg || msg.is_system === true) continue;
+    if (!msg || (msg.is_system === true && msg.extra?.foxfolioAutoHidden !== true)) continue;
     const isUser = Boolean(msg.is_user);
     const name = msg.name || (isUser ? 'User' : 'Char');
     const activeSwipe = Array.isArray(msg.swipes) ? msg.swipes[msg.swipe_id ?? 0] : undefined;

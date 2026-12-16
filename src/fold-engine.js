@@ -189,7 +189,7 @@ export function buildVisiblePath(chat = []) {
   const path = [];
   for (let i = 0; i < chat.length; i++) {
     const msg = chat[i];
-    if (!msg || msg.is_system) continue;
+    if (!msg || (msg.is_system && msg.extra?.foxfolioAutoHidden !== true)) continue;
     const keyInfo = ensureBranchKey(msg);
     const mvuStatData = extractStatDataFromMessage(msg, keyInfo.swipeId);
     path.push({
