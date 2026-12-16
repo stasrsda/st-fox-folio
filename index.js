@@ -735,9 +735,6 @@ export function createArcLedgerController({
     autoRefreshTimer = setTimeout(() => {
       autoRefreshTimer = null;
       runAutoStaticRefresh({ force: activeLedger?.staticPrefixSnapshot === null });
-      if (getSettings().autoSyncDynamicWorldbook === true && activeLedger) {
-        void syncDynamicWorldbookNow({ bindToChat: true }).catch(() => {});
-      }
     }, Math.max(0, delayMs));
     autoRefreshTimer.unref?.();
   }
@@ -2300,15 +2297,6 @@ export function createArcLedgerController({
       const snap = await refreshStaticPrefix();
       result.staticTokens = snap?.tokenEstimate ?? snap?.tokenCount ?? 0;
 
-      if (getSettings().autoSyncDynamicWorldbook === true && !isStale()) {
-        try {
-          const wbRes = await syncDynamicWorldbookNow({ bindToChat: true });
-          result.worldbookSynced = Boolean(wbRes?.synced);
-        } catch (err) {
-          result.warnings.push(`动态世界书同步失败：${err?.message || err}`);
-        }
-      }
-
       const parts = [];
       if (result.createdTables > 0) parts.push(`新建 ${result.createdTables} 张表`);
       if (result.seededRows > 0) parts.push(`补齐 ${result.seededRows} 行初始数据`);
@@ -3530,7 +3518,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             </div>
             <div class="arc-action-group" style="margin-top:10px;">
               <button type="button" class="arc-btn primary" id="arc-run-backfill" ${status.backfillRunning ? 'disabled' : ''}>▶️ 立即补档 (${status.pendingFloors.length} 待归档)</button>
-              <button type="button" class="arc-btn" id="arc-sync-wb-now" title="把角色记忆、历史变化与世界演化同步为当前聊天专属世界书副本">📚 同步动态世界书</button>
               <button type="button" class="arc-btn" id="arc-run-manual-reflector" ${settings.reflectorEnabled === false ? 'disabled title="周期反思已关闭（可在下方重新开启）"' : ''}>🧠 手动反思</button>
               <button type="button" class="arc-btn" id="arc-manual-epoch-compact">📦 手动压缩篇章</button>
               <button type="button" class="arc-btn warn" id="arc-toggle-pause">${status.backfillPaused ? '▶️ 恢复补档' : '⏸️ 暂停补档'}</button>
@@ -3611,11 +3598,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <label class="arc-toggle-row">
                 <span class="arc-toggle-text"><strong>出场角色世界书初始化</strong><small>填表/重填时附带角色原始设定</small></span>
                 <input type="checkbox" class="arc-toggle-input" id="arc-cfg-observer-wb-init" ${settings.observerWorldbookInit === true ? 'checked' : ''}/>
-                <span class="arc-toggle-track" aria-hidden="true"></span>
-              </label>
-              <label class="arc-toggle-row">
-                <span class="arc-toggle-text"><strong>自动同步动态世界书副本</strong><small>角色记忆与世界演化写入聊天专属书</small></span>
-                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-auto-sync-wb" ${settings.autoSyncDynamicWorldbook === true ? 'checked' : ''}/>
                 <span class="arc-toggle-track" aria-hidden="true"></span>
               </label>
               <label class="arc-toggle-row">
@@ -4812,9 +4794,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             <div class="arc-action-group">
               <button type="button" class="arc-btn primary" id="arc-diag-download">📥 下载诊断包 (.json)</button>
               <button type="button" class="arc-btn" id="arc-diag-copy">📋 复制诊断 JSON（手机推荐）</button>
+              <button type="button" class="arc-btn" id="arc-export-wb-now" title="将当前世界与角色演化档案一次性导出为标准酒馆世界书（不自动绑定当前聊天，避免重复注入）">📚 导出为世界书副本</button>
               <button type="button" class="arc-btn danger" id="arc-diag-clear">🧹 清空历史日志</button>
             </div>
             ${diagStatusMsg ? `<div class="arc-muted" style="margin-top:8px;">${escapeHtml(diagStatusMsg)}</div>` : ''}
+            ${wbSyncStatusMsg ? `<div class="arc-muted" style="margin-top:6px;">${escapeHtml(wbSyncStatusMsg)}</div>` : ''}
             <details style="margin-top:8px;">
               <summary class="arc-muted" style="cursor:pointer;">展开查看最近 ${diagEvents.length} 条黑匣子事件</summary>
               <pre class="arc-pre" style="margin-top:6px;">${escapeHtml(diagEvents.length ? JSON.stringify(diagEvents.slice().reverse(), null, 2) : '暂无黑匣子事件')}</pre>
@@ -5052,7 +5036,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           skipLatestFloor: Boolean(backdrop.querySelector('#arc-cfg-skip-latest')?.checked),
           autoRefreshStaticPrefix: Boolean(backdrop.querySelector('#arc-cfg-auto-refresh-static')?.checked),
           observerWorldbookInit: Boolean(backdrop.querySelector('#arc-cfg-observer-wb-init')?.checked),
-          autoSyncDynamicWorldbook: Boolean(backdrop.querySelector('#arc-cfg-auto-sync-wb')?.checked),
           autoCheckUpdate: backdrop.querySelector('#arc-cfg-auto-check-update') ? Boolean(backdrop.querySelector('#arc-cfg-auto-check-update').checked) : (prev.autoCheckUpdate !== false),
           autoInstallUpdate: backdrop.querySelector('#arc-cfg-auto-install-update') ? Boolean(backdrop.querySelector('#arc-cfg-auto-install-update').checked) : (prev.autoInstallUpdate === true),
           showFloatingOrb: backdrop.querySelector('#arc-cfg-show-orb') ? Boolean(backdrop.querySelector('#arc-cfg-show-orb').checked) : (prev.showFloatingOrb !== false),
@@ -5589,19 +5572,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         await controller.triggerTruncateRefill(f);
         render();
       });
-      backdrop.querySelector('#arc-sync-wb-now')?.addEventListener('click', async e => {
-        saveOverviewForm();
+      backdrop.querySelector('#arc-export-wb-now')?.addEventListener('click', async e => {
         const btn = e.currentTarget;
         btn.disabled = true;
-        wbSyncStatusMsg = '⏳ 正在生成并同步动态世界书副本...';
+        wbSyncStatusMsg = '⏳ 正在导出为酒馆世界书副本...';
         render();
         try {
-          const res = await controller.syncDynamicWorldbookNow({ bindToChat: true });
+          const res = await controller.syncDynamicWorldbookNow({ bindToChat: false });
           wbSyncStatusMsg = res?.synced
-            ? `✅ 已同步动态世界书「${res.bookName}」（共 ${res.entryCount} 条：1 条世界演化总览 + ${res.peerEntryCount} 条角色演化档案${res.bound ? '，已自动绑定至当前聊天' : '，未覆盖你手动绑定的聊天世界书'}）`
-            : `⚠️ 未同步：${res?.reason || '当前无活跃账本'}`;
+            ? `✅ 已导出世界书「${res.bookName}」（共 ${res.entryCount} 条：1 条世界演化总览 + ${res.peerEntryCount} 条角色档案）。未自动绑定当前聊天以避免重复注入，如需脱插件续玩或开新档请在酒馆世界书列表中手动勾选。`
+            : `⚠️ 未导出：${res?.reason || '当前无活跃账本'}`;
         } catch (err) {
-          wbSyncStatusMsg = `❌ 同步失败：${err.message}`;
+          wbSyncStatusMsg = `❌ 导出失败：${err.message}`;
         }
         render();
       });
@@ -6487,9 +6469,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         <button type="button" class="arc-qm-btn" id="arc-qm-refresh-static">
           <span>🔄 刷新静态快照</span>
         </button>
-        <button type="button" class="arc-qm-btn" id="arc-qm-sync-wb">
-          <span>📚 同步动态世界书</span>
-        </button>
         <button type="button" class="arc-qm-btn" id="arc-qm-reflect">
           <span>🧠 手动反思</span>
         </button>
@@ -6626,20 +6605,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           setMsg(snap ? `✅ 快照已刷新（${snap.tokenEstimate ?? 0} tokens）` : '⚠️ 当前无活跃账本');
         } catch (err) {
           setMsg(`❌ 刷新失败：${err.message}`);
-        } finally {
-          btn.disabled = false;
-        }
-      });
-
-      menu.querySelector('#arc-qm-sync-wb')?.addEventListener('click', async e => {
-        const btn = e.currentTarget;
-        btn.disabled = true;
-        setMsg('⏳ 正在同步动态世界书...');
-        try {
-          const res = await controller.syncDynamicWorldbookNow({ bindToChat: true });
-          setMsg(res?.synced ? `✅ 已同步 ${res.entryCount} 条（1 世界 + ${res.peerEntryCount} 角色）` : `⚠️ ${res?.reason || '未同步'}`);
-        } catch (err) {
-          setMsg(`❌ 同步失败：${err.message}`);
         } finally {
           btn.disabled = false;
         }
@@ -6977,7 +6942,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261216-9';
+  const UI_BUILD_ID = '20261216-10';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
