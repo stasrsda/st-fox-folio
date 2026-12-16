@@ -10,8 +10,8 @@
  */
 
 const DEFAULT_STORAGE_KEY = 'arc_ledger_v2_diag_flight_log';
-const DEFAULT_MAX_EVENTS = 300;
-const MAX_STORAGE_BYTES = 260000;
+const DEFAULT_MAX_EVENTS = 1500;
+const MAX_STORAGE_BYTES = 1200000;
 
 const SECRET_KEY_RE = /(apiKey|api_key|token|secret|password|authorization|cookie)/i;
 
@@ -195,7 +195,7 @@ export function createDiagnosticLogger({
         customTables: tableSummary,
       } : null,
       visibleErrors: redactSensitiveData(visibleErrors || [], { maxStringLen: 400 }),
-      recentTraces: redactSensitiveData((traceLog || []).slice(0, 40), { maxStringLen: 320 }),
+      recentTraces: redactSensitiveData((traceLog || []).slice(0, 120), { maxStringLen: 320 }),
       flightEventsCount: events.length,
       flightEvents: [...events],
     };
