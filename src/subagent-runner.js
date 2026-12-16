@@ -14,11 +14,14 @@
  */
 
 import { createReadTools } from './read-tools.js';
+import { cleanChatRange } from './regex-cleaner.js';
 import { callSecondaryLLM, parseRobustJson, assertNotTruncated, FOXFOLIO_ENVELOPE_RULE } from './llm-agents.js';
 import { normalizeTextForCompare } from './message-key.js';
 
-const DEFAULT_MAX_TURNS = 3;
+const DEFAULT_MAX_TURNS = 2;
 const DEFAULT_TIMEOUT_MS = 600000;
+const MAX_UNARCHIVED_CONTEXT_CHARS = 24000;
+const MAX_TOOL_HISTORY_CHARS = 18000;
 const MAX_VERIFIED_ITEMS = 5;
 const TERSE_REPLY_MAX_CHARS = 12;
 const TOOLS_UNSUPPORTED_RE = /tools|function_call|unsupported|tool_choice|\b400\b/i;
@@ -162,6 +165,7 @@ export function shouldRunSubagent({
   recentMvuDeltas,
   forceDeepRecall = false,
   gateMode = 'auto',
+  enableMvuGate = true,
 } = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
   const mode = gateMode || 'auto';
@@ -242,11 +246,13 @@ export function shouldRunSubagent({
   }
 
   // (c) Significant recentMvuDeltas present
-  const deltas = Array.isArray(recentMvuDeltas)
-    ? recentMvuDeltas
-    : (Array.isArray(safeLedger.mvuMirror?.recentDeltas) ? safeLedger.mvuMirror.recentDeltas : []);
-  if (deltas.some(isSignificantMvuDelta)) {
-    reasons.push('significant_mvu_deltas');
+  if (enableMvuGate !== false) {
+    const deltas = Array.isArray(recentMvuDeltas)
+      ? recentMvuDeltas
+      : (Array.isArray(safeLedger.mvuMirror?.recentDeltas) ? safeLedger.mvuMirror.recentDeltas : []);
+    if (deltas.some(isSignificantMvuDelta)) {
+      reasons.push('significant_mvu_deltas');
+    }
   }
 
   // (d) Terse reply (<= 12 trimmed chars) while any present peer has an open knot
@@ -290,19 +296,127 @@ export function buildSubagentSystemPrompt() {
 5. ${FOXFOLIO_ENVELOPE_RULE}`;
 }
 
-function buildToolTurnUserPrompt({ ledger, latestUserText, activeTurnPeers, toolHistory, turn, maxTurns }) {
+function buildUnarchivedFloorsContext({
+  ledger,
+  chat = [],
+  nativeRegex = null,
+  cleanerOptions = {},
+  maxChars = MAX_UNARCHIVED_CONTEXT_CHARS,
+} = {}) {
+  if (!Array.isArray(chat) || chat.length === 0) return [];
+  const lastArchived = Number.isInteger(ledger?.lastArchivedFloor) ? ledger.lastArchivedFloor : -1;
+  const startFloor = Math.max(0, lastArchived + 1);
+  const endFloor = chat.length - 1;
+  if (startFloor > endFloor) return [];
+
+  let cleanedRows;
+  try {
+    cleanedRows = cleanChatRange(chat, startFloor, endFloor, {
+      ...(cleanerOptions || {}),
+      nativeRegex: nativeRegex || undefined,
+    });
+  } catch {
+    cleanedRows = [];
+    for (let f = startFloor; f <= endFloor; f++) {
+      const m = chat[f];
+      if (!m) continue;
+      cleanedRows.push({
+        floor: f,
+        role: m.is_user ? 'user' : 'assistant',
+        name: m.name || '',
+        text: String(m.mes || ''),
+      });
+    }
+  }
+
+  const selected = [];
+  let usedChars = 0;
+  for (let i = cleanedRows.length - 1; i >= 0; i--) {
+    const row = cleanedRows[i];
+    const text = String(row?.text || '').trim();
+    if (!text) continue;
+    const remaining = maxChars - usedChars;
+    if (remaining <= 0) break;
+    const clipped = text.length > remaining ? `${text.slice(0, remaining)}…` : text;
+    selected.push({
+      floor: row.floor,
+      role: row.role || (chat[row.floor]?.is_user ? 'user' : 'assistant'),
+      name: row.name || chat[row.floor]?.name || '',
+      text: clipped,
+    });
+    usedChars += clipped.length;
+  }
+  return selected.reverse();
+}
+
+function buildCompactLedgerIndex(ledger, mvuMirror = null) {
+  const peers = Object.values(ledger?.peers || {}).filter(p => p && p.status !== 'merged');
+  const tables = Object.entries(ledger?.customTables || {}).map(([tid, t]) => ({
+    tableId: tid,
+    name: t?.schema?.name || tid,
+    rows: Array.isArray(t?.rows) ? t.rows.length : 0,
+  }));
+  const recentDeltas = Array.isArray(mvuMirror?.recentDeltas)
+    ? mvuMirror.recentDeltas.slice(0, 6)
+    : (Array.isArray(ledger?.mvuMirror?.recentDeltas) ? ledger.mvuMirror.recentDeltas.slice(0, 6) : []);
+  return {
+    lastArchivedFloor: ledger?.lastArchivedFloor ?? -1,
+    observations: Array.isArray(ledger?.observations) ? ledger.observations.length : 0,
+    epochs: Array.isArray(ledger?.epochs) ? ledger.epochs.length : 0,
+    peers: peers.length,
+    relations: Array.isArray(ledger?.relations) ? ledger.relations.length : 0,
+    threads: Array.isArray(ledger?.threads) ? ledger.threads.length : 0,
+    customTables: tables,
+    recentMvuDeltas: recentDeltas,
+  };
+}
+
+function trimToolHistoryForBudget(toolHistory, maxChars = MAX_TOOL_HISTORY_CHARS) {
+  if (!Array.isArray(toolHistory) || toolHistory.length === 0) return [];
+  const raw = JSON.stringify(toolHistory);
+  if (raw.length <= maxChars) return toolHistory;
+
+  return toolHistory.map(entry => ({
+    ...entry,
+    toolResults: (entry.toolResults || []).map(tr => {
+      const s = JSON.stringify(tr.output);
+      const perItemCap = Math.max(1200, Math.floor(maxChars / Math.max(1, (entry.toolResults || []).length)));
+      if (s.length <= perItemCap) return tr;
+      return {
+        ...tr,
+        output: {
+          truncated: true,
+          preview: `${s.slice(0, perItemCap)}…`,
+        },
+      };
+    }),
+  }));
+}
+
+function buildToolTurnUserPrompt({
+  ledger,
+  latestUserText,
+  activeTurnPeers,
+  unarchivedRecentFloors = [],
+  ledgerIndex = null,
+  toolHistory,
+  turn,
+  maxTurns,
+}) {
   return JSON.stringify({
     latestUserText,
     sceneState: ledger?.worldState?.sceneState || {},
     activeTurnPeers: activeTurnPeers.map(pid => ({ id: pid, name: getPeerDisplayName(ledger, pid) })),
+    ledgerIndex,
+    unarchivedRecentFloors,
     turn: turn + 1,
     maxTurns,
     remainingTurns: Math.max(0, maxTurns - turn - 1),
     instruction:
       turn >= maxTurns - 1
-        ? '这是最后一轮，请停止调用工具，直接基于已有工具结果输出最终 JSON。'
-        : '如需更多上下文，请调用只读工具；信息足够时请直接输出最终 JSON。',
-    toolHistory,
+        ? '这是最后一轮，请停止调用工具，直接基于已有工具结果与未归档原文输出最终 JSON。'
+        : 'ledgerIndex 与 unarchivedRecentFloors 已完整提供目录索引和尚未归档的近期原文，无需调用 list_memory_index 或用 read_raw_floors 重复读近楼；请直接用 search_ledger 检索久远历史记忆/伏笔/关系，信息足够时直接输出最终 JSON。',
+    toolHistory: trimToolHistoryForBudget(toolHistory),
     outputSchema: {
       items: [
         {
@@ -317,7 +431,7 @@ function buildToolTurnUserPrompt({ ledger, latestUserText, activeTurnPeers, tool
   });
 }
 
-function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPeers }) {
+function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPeers, unarchivedRecentFloors = [] }) {
   const obsCatalog = (Array.isArray(ledger?.observations) ? ledger.observations : [])
     .filter(o => o && typeof o === 'object' && !o.supersededBy)
     .slice(-80)
@@ -348,6 +462,7 @@ function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPe
     mode: 'single_shot_fallback',
     latestUserText,
     sceneState: ledger?.worldState?.sceneState || {},
+    unarchivedRecentFloors,
     activeTurnPeers: activeTurnPeers.map(pid => ({ id: pid, name: getPeerDisplayName(ledger, pid) })),
     observations: obsCatalog,
     threads: threadCatalog,
@@ -538,6 +653,13 @@ export async function runMemorySubagent({
   };
 
   const activeTurnPeers = resolveActiveTurnPeers(safeLedger, latestUserText);
+  const unarchivedRecentFloors = buildUnarchivedFloorsContext({
+    ledger: safeLedger,
+    chat,
+    nativeRegex,
+    cleanerOptions,
+  });
+  const ledgerIndex = buildCompactLedgerIndex(safeLedger, mvuMirror);
   const systemPrompt = String(customSystemPrompt || '').trim() || buildSubagentSystemPrompt();
   const readTools = createReadTools({
     ledger: safeLedger,
@@ -559,7 +681,7 @@ export async function runMemorySubagent({
 
   try {
     let rawItems = null;
-    let shouldFallbackToSingleShot = apiConfig?.supportsTools === false;
+    let shouldFallbackToSingleShot = apiConfig?.supportsTools === false || effectiveMaxTurns <= 1;
     const toolHistory = [];
 
     if (!shouldFallbackToSingleShot) {
@@ -572,6 +694,8 @@ export async function runMemorySubagent({
           ledger: safeLedger,
           latestUserText,
           activeTurnPeers,
+          unarchivedRecentFloors,
+          ledgerIndex,
           toolHistory,
           turn,
           maxTurns: effectiveMaxTurns,
@@ -660,6 +784,7 @@ export async function runMemorySubagent({
         ledger: safeLedger,
         latestUserText,
         activeTurnPeers,
+        unarchivedRecentFloors,
       });
 
       try {

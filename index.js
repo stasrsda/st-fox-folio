@@ -93,6 +93,11 @@ function createDefaultSettingsV2() {
     readMode: 'hybrid_subagent', // 'pure_wide_prefix' | 'hybrid_subagent' | 'native_main_tools'
     nativeFallbackMode: 'hybrid_subagent', // 'hybrid_subagent' | 'pure_wide_prefix'
     subagentGateMode: 'auto', // 'auto' | 'always' | 'manual'
+    subagentMaxTurns: 2, // 1 | 2 | 3
+    subagentMvuGate: true,
+    haltOnSubagentError: true,
+    autoHideArchivedFloors: false,
+    keepRecentVisibleFloors: 16,
     budgetPreset: 'standard', // 'light' | 'standard' | 'deep_sandbox' | 'custom'
     customBudgetTokens: 18000,
     injectionDepth: 1,
@@ -500,6 +505,13 @@ export function createArcLedgerController({
             runAutoStaticRefresh({ force: activeLedger.staticPrefixSnapshot === null });
           }
         }
+      }
+    }
+    if (patch && typeof patch === 'object' && 'autoHideArchivedFloors' in patch) {
+      if (settings.autoHideArchivedFloors === false) {
+        unhideAllAutoHiddenFloors();
+      } else if (activeLedger && ctx && !ctx.groupId) {
+        syncAutoHiddenFloors(ctx, activeLedger);
       }
     }
     ctx?.saveSettingsDebounced?.();
@@ -1042,6 +1054,90 @@ export function createArcLedgerController({
     });
   }
 
+  function updateChatMessageHiddenDom(floor, isHidden) {
+    if (typeof document === 'undefined') return;
+    try {
+      const el = document.querySelector(`.mes[mesid="${floor}"]`);
+      if (el) {
+        el.setAttribute('is_system', isHidden ? 'true' : 'false');
+      }
+    } catch {
+      // ignore DOM errors
+    }
+  }
+
+  function syncAutoHiddenFloors(ctx, ledger) {
+    const settings = getSettings();
+    if (settings.autoHideArchivedFloors !== true || !ctx || ctx.groupId || !Array.isArray(ctx.chat) || !ledger) {
+      return { hiddenCount: 0, restoredCount: 0 };
+    }
+    const keepRecent = Math.max(4, Math.min(100, Math.floor(Number(settings.keepRecentVisibleFloors) || 16)));
+    const lastArchived = Number.isInteger(ledger.lastArchivedFloor) ? ledger.lastArchivedFloor : -1;
+    const maxHideFloor = Math.min(lastArchived, ctx.chat.length - 1 - keepRecent);
+    let hiddenCount = 0;
+    let restoredCount = 0;
+
+    for (let f = 1; f < ctx.chat.length; f++) {
+      const msg = ctx.chat[f];
+      if (!msg || typeof msg !== 'object') continue;
+      const shouldHide = f <= maxHideFloor;
+      if (shouldHide && !msg.is_system) {
+        msg.is_system = true;
+        msg.extra = { ...(msg.extra || {}), foxfolioAutoHidden: true };
+        updateChatMessageHiddenDom(f, true);
+        hiddenCount += 1;
+      } else if (!shouldHide && msg.extra?.foxfolioAutoHidden === true) {
+        msg.is_system = false;
+        delete msg.extra.foxfolioAutoHidden;
+        updateChatMessageHiddenDom(f, false);
+        restoredCount += 1;
+      }
+    }
+    if (hiddenCount > 0 || restoredCount > 0) {
+      ctx.saveChat?.();
+      diagLogger.log('hide', 'sync_auto_hidden', { hiddenCount, restoredCount, maxHideFloor, keepRecent });
+    }
+    return { hiddenCount, restoredCount };
+  }
+
+  function unhideAllAutoHiddenFloors() {
+    const ctx = getContext();
+    if (!ctx || !Array.isArray(ctx.chat)) return 0;
+    let restored = 0;
+    for (let f = 0; f < ctx.chat.length; f++) {
+      const msg = ctx.chat[f];
+      if (!msg || typeof msg !== 'object') continue;
+      if (msg.extra?.foxfolioAutoHidden === true) {
+        msg.is_system = false;
+        delete msg.extra.foxfolioAutoHidden;
+        updateChatMessageHiddenDom(f, false);
+        restored += 1;
+      }
+    }
+    if (restored > 0) {
+      ctx.saveChat?.();
+      diagLogger.log('hide', 'unhide_all', { restored });
+    }
+    return restored;
+  }
+
+  function getAutoHiddenFloorCount() {
+    const ctx = getContext();
+    if (!ctx || !Array.isArray(ctx.chat)) return 0;
+    let count = 0;
+    for (const msg of ctx.chat) {
+      if (msg?.is_system && msg?.extra?.foxfolioAutoHidden === true) count += 1;
+    }
+    return count;
+  }
+
+  function isPendingBacklogAbnormal(pendingCount = null) {
+    const settings = getSettings();
+    const count = pendingCount !== null ? Number(pendingCount) : (runtimeStatus.pendingFloors?.length || 0);
+    const threshold = Math.max(1, Number(settings.archiveEveryNFloors) || 1);
+    return count >= threshold;
+  }
+
   async function runPostObserverMaintenance({
     ledger,
     processedCount,
@@ -1513,6 +1609,7 @@ export function createArcLedgerController({
           recentMvuDeltas: mvuMirror?.recentDeltas,
           forceDeepRecall: routerTriggered,
           gateMode: settings.subagentGateMode,
+          enableMvuGate: settings.subagentMvuGate !== false,
         });
         if (Array.isArray(detGate.reasons)) {
           gateReasons.push(...detGate.reasons);
@@ -1536,6 +1633,7 @@ export function createArcLedgerController({
             mvuMirror,
             embeddingRecall,
             decisionRouter,
+            maxTurns: Math.max(1, Math.min(3, Math.floor(Number(settings.subagentMaxTurns) || 2))),
             customSystemPrompt: settings.customPrompts?.subagent || '',
             signal: currentRecallController.signal,
           });
@@ -1575,13 +1673,27 @@ export function createArcLedgerController({
           kind: 'subagent_error',
           message: err?.message || String(err),
         });
-        if (err?.name !== 'AbortError' && err?.message !== 'ABORTED_BY_USER') {
+        const isUserAbort = err?.name === 'AbortError' || err?.message === 'ABORTED_BY_USER';
+        if (!isUserAbort) {
           recordVisibleError({
             slot: 'subagent',
             message: err?.message || String(err),
           });
+          if (settings.haltOnSubagentError !== false) {
+            runtimeStatus.state = 'error';
+            runtimeStatus.label = '查档失败已阻断正文';
+            emitStatusChange();
+            if (typeof abort === 'function') {
+              abort(true);
+            }
+            return;
+          }
         }
       }
+    }
+
+    if (settings.autoHideArchivedFloors === true) {
+      syncAutoHiddenFloors(ctx, activeLedger);
     }
 
     // Step 6: Compile Volatile @D1 Dynamic Injection & inject via setExtensionPrompt
@@ -1766,6 +1878,9 @@ export function createArcLedgerController({
       (!expectedChatId || getContext()?.chatId === expectedChatId)
     ) {
       ledgerRef.staticPrefixSnapshot = null;
+      if (getSettings().autoHideArchivedFloors === true) {
+        syncAutoHiddenFloors(getContext(), ledgerRef);
+      }
       await persistLedger(ledgerRef, { immediate: true });
     }
     diagLogger.log('backfill', 'finish', {
@@ -2009,19 +2124,18 @@ export function createArcLedgerController({
     const pendingCount = runtimeStatus.pendingFloors?.length || 0;
     const archivedFloor = activeLedger?.lastArchivedFloor ?? -1;
     const hasStaticSnapshot = Boolean(activeLedger?.staticPrefixSnapshot);
-    if (pendingCount > 0 || (chatLen > 3 && archivedFloor < 0)) {
-      return { recommended: 'takeover', chatLen, pendingCount, tableCount, archivedFloor };
+    const abnormalPending = isPendingBacklogAbnormal(pendingCount);
+    // 1 floor (opening greeting only) = New Card; multi-floor = Old Card
+    if (chatLen <= 1) {
+      if (tableCount > 0 && (archivedFloor >= 0 || hasStaticSnapshot)) {
+        return { recommended: 'ready', chatLen, pendingCount, tableCount, archivedFloor, abnormalPending };
+      }
+      return { recommended: 'new', chatLen, pendingCount, tableCount, archivedFloor, abnormalPending };
     }
-    if (tableCount > 0 && (archivedFloor >= 0 || hasStaticSnapshot)) {
-      return { recommended: 'ready', chatLen, pendingCount, tableCount, archivedFloor };
+    if (archivedFloor < 0 || tableCount === 0 || abnormalPending) {
+      return { recommended: 'takeover', chatLen, pendingCount, tableCount, archivedFloor, abnormalPending };
     }
-    if (archivedFloor < 0 && chatLen <= 3) {
-      return { recommended: 'new', chatLen, pendingCount, tableCount, archivedFloor };
-    }
-    if (tableCount === 0) {
-      return { recommended: 'new', chatLen, pendingCount, tableCount, archivedFloor };
-    }
-    return { recommended: 'ready', chatLen, pendingCount, tableCount, archivedFloor };
+    return { recommended: 'ready', chatLen, pendingCount, tableCount, archivedFloor, abnormalPending };
   }
 
   async function runOneClickSetup({ mode = 'auto', batchSize = 20, onProgress = null } = {}) {
@@ -2774,6 +2888,10 @@ export function createArcLedgerController({
     confirmSchemaProposal,
     getOneClickRecommendation,
     runOneClickSetup,
+    syncAutoHiddenFloors: () => syncAutoHiddenFloors(getContext(), activeLedger),
+    unhideAllAutoHiddenFloors,
+    getAutoHiddenFloorCount,
+    isPendingBacklogAbnormal,
     detectSelfExtensionInfo,
     checkForPluginUpdate,
     installPluginUpdate,
@@ -2837,9 +2955,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       isHidden ? 'arc-hidden' : '',
       hasUpdate ? 'has-update' : '',
     ].filter(Boolean).join(' ');
+    const isPendingAbnormal = controller.isPendingBacklogAbnormal(status.pendingFloors?.length || 0);
     const fullLabel = isPaused
       ? '狐影笺 0.1测试版 · 未接管（已暂停）'
-      : `狐影笺 0.1测试版 · ${status.label || '就绪'}${status.pendingFloors?.length ? ` · 待归档 ${status.pendingFloors.length} 楼` : ''}${hasUpdate ? ' · 有新版本可用' : ''}`;
+      : `狐影笺 0.1测试版 · ${status.label || '就绪'}${isPendingAbnormal ? ` · 待归档 ${status.pendingFloors.length} 楼` : ''}${hasUpdate ? ' · 有新版本可用' : ''}`;
     el.title = `${fullLabel}（单击打开快捷菜单，拖动可移动位置）`;
     const textSpan = el.querySelector('.arc-badge-text');
     if (textSpan) {
@@ -3265,7 +3384,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <select class="arc-select arc-header-theme-select" id="arc-hdr-theme" title="切换界面主题皮肤" aria-label="切换界面主题皮肤">
                 ${UI_THEMES.map(t => `<option value="${t.id}" ${getCurrentUiThemeId() === t.id ? 'selected' : ''}>🎨 ${escapeHtml(t.name)}</option>`).join('')}
               </select>
-              <button type="button" class="arc-btn ${status.pendingFloors.length > 0 ? 'primary' : ''}" id="arc-hdr-backfill" ${status.backfillRunning ? 'disabled' : ''} title="一键归档所有待填楼层">▶️ 补档${status.pendingFloors.length > 0 ? ` (${status.pendingFloors.length})` : ''}</button>
+              <button type="button" class="arc-btn ${controller.isPendingBacklogAbnormal(status.pendingFloors.length) ? 'primary' : ''}" id="arc-hdr-backfill" ${status.backfillRunning ? 'disabled' : ''} title="一键归档所有待填楼层">▶️ 补档${controller.isPendingBacklogAbnormal(status.pendingFloors.length) ? ` (${status.pendingFloors.length})` : ''}</button>
               <button type="button" class="arc-btn" id="arc-hdr-refresh-static" title="立即重编并注入静态宽前缀快照">🔄 刷新快照</button>
               ${status.recallInFlight ? `<button type="button" class="arc-btn danger" id="arc-abort-recall">⏭️ 跳过查档</button>` : ''}
               <button type="button" class="arc-btn arc-btn-close" id="arc-close-modal" title="关闭工作台 (Esc)" aria-label="关闭工作台">✕</button>
@@ -3421,6 +3540,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 <span class="arc-toggle-track" aria-hidden="true"></span>
               </label>
               <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>查档失败时阻断正文生成</strong><small>防止子代理报错后主模型无记忆盲写（手动跳过除外）</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-halt-subagent-err" ${settings.haltOnSubagentError !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>MVU 变化自动触发查档</strong><small>MVU 高频变动卡可关闭，减少无意义查档</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-mvu-gate" ${settings.subagentMvuGate !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>自动隐藏已归档远楼层</strong><small>酒馆 /hide 机制省上下文（保留最近 N 楼与第 0 楼，可一键恢复）</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-auto-hide" ${settings.autoHideArchivedFloors === true ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
                 <span class="arc-toggle-text"><strong>酒馆原生正则清洗</strong><small>归档前优先走酒馆正则净化正文</small></span>
                 <input type="checkbox" class="arc-toggle-input" id="arc-cfg-native-regex" ${settings.useNativeRegex ? 'checked' : ''}/>
                 <span class="arc-toggle-track" aria-hidden="true"></span>
@@ -3543,6 +3677,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <label class="arc-field">
                 <span>单次回捞原文总字数上限（4000~40000 字）</span>
                 <input class="arc-input" type="number" id="arc-cfg-raw-recall-chars" min="4000" max="40000" step="1000" value="${escapeHtml(Math.max(4000, Math.min(40000, Math.floor(Number(settings.rawFloorRecallMaxChars) || 18000))))}"/>
+              </label>
+            </div>
+            <div class="arc-grid-2" style="margin-top:8px;">
+              <label class="arc-field">
+                <span>模式 2 查档最大轮数（已自带完整未归档原文）</span>
+                <select class="arc-select" id="arc-cfg-subagent-turns">
+                  <option value="1" ${Number(settings.subagentMaxTurns) === 1 ? 'selected' : ''}>1 轮：本地目录 + 未归档原文直出（最省次数）</option>
+                  <option value="2" ${(Number(settings.subagentMaxTurns) || 2) === 2 ? 'selected' : ''}>2 轮：AI 精准搜远古记忆 + 汇总简报（推荐）</option>
+                  <option value="3" ${Number(settings.subagentMaxTurns) === 3 ? 'selected' : ''}>3 轮：深度多轮探索</option>
+                </select>
+              </label>
+              <label class="arc-field">
+                <span>自动隐藏远楼层时保留最近原文楼数（4~100 楼）</span>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input class="arc-input" type="number" id="arc-cfg-keep-recent-floors" min="4" max="100" style="flex:1;" value="${escapeHtml(Math.max(4, Math.min(100, Math.floor(Number(settings.keepRecentVisibleFloors) || 16))))}"/>
+                  <button type="button" class="arc-btn" id="arc-unhide-all-floors" title="一键恢复全部由狐影笺自动隐藏的楼层">👁️ 恢复隐藏 (${controller.getAutoHiddenFloorCount()})</button>
+                </div>
               </label>
             </div>
           </div>
@@ -4806,6 +4957,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           budgetPreset: backdrop.querySelector('#arc-cfg-budget')?.value || prev.budgetPreset || 'standard',
           customBudgetTokens: Number(backdrop.querySelector('#arc-cfg-custom-budget')?.value) || prev.customBudgetTokens || 18000,
           subagentGateMode: backdrop.querySelector('#arc-cfg-gate')?.value || prev.subagentGateMode || 'auto',
+          subagentMaxTurns: Math.max(1, Math.min(3, Math.floor(Number(backdrop.querySelector('#arc-cfg-subagent-turns')?.value) || prev.subagentMaxTurns || 2))),
+          subagentMvuGate: backdrop.querySelector('#arc-cfg-mvu-gate') ? Boolean(backdrop.querySelector('#arc-cfg-mvu-gate').checked) : (prev.subagentMvuGate !== false),
+          haltOnSubagentError: backdrop.querySelector('#arc-cfg-halt-subagent-err') ? Boolean(backdrop.querySelector('#arc-cfg-halt-subagent-err').checked) : (prev.haltOnSubagentError !== false),
+          autoHideArchivedFloors: backdrop.querySelector('#arc-cfg-auto-hide') ? Boolean(backdrop.querySelector('#arc-cfg-auto-hide').checked) : (prev.autoHideArchivedFloors === true),
+          keepRecentVisibleFloors: Math.max(4, Math.min(100, Math.floor(Number(backdrop.querySelector('#arc-cfg-keep-recent-floors')?.value) || prev.keepRecentVisibleFloors || 16))),
           useNativeRegex: Boolean(backdrop.querySelector('#arc-cfg-native-regex')?.checked),
           rawFloorRecallEnabled: backdrop.querySelector('#arc-cfg-raw-recall') ? Boolean(backdrop.querySelector('#arc-cfg-raw-recall').checked) : (prev.rawFloorRecallEnabled !== false),
           consistencyLinterEnabled: backdrop.querySelector('#arc-consistency-linter-enabled') ? Boolean(backdrop.querySelector('#arc-consistency-linter-enabled').checked) : (prev.consistencyLinterEnabled !== false),
@@ -5046,13 +5202,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           render();
         });
       }
-      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-cfg-auto-check-update', '#arc-cfg-auto-install-update', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
+      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-subagent-turns', '#arc-cfg-mvu-gate', '#arc-cfg-halt-subagent-err', '#arc-cfg-auto-hide', '#arc-cfg-keep-recent-floors', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-cfg-auto-check-update', '#arc-cfg-auto-install-update', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
         backdrop.querySelector(sel)?.addEventListener('change', async () => {
           saveOverviewForm();
           await controller.syncWaterlineNow();
           render();
         });
       }
+      backdrop.querySelector('#arc-unhide-all-floors')?.addEventListener('click', () => {
+        const restored = controller.unhideAllAutoHiddenFloors();
+        wbSyncStatusMsg = restored > 0
+          ? `✅ 已恢复 ${restored} 层自动隐藏楼层（不影响你手动隐藏的楼层）。`
+          : 'ℹ️ 当前没有由狐影笺自动隐藏的楼层。';
+        render();
+      });
       backdrop.querySelector('#arc-save-main-key')?.addEventListener('click', () => {
         saveOverviewForm();
         mainApiStatusMsg = '✅ 副 API 密钥与配置已保存';
@@ -6171,13 +6334,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const status = controller.getRuntimeStatus();
       const ledger = controller.getActiveLedger();
       const pendingCount = status.pendingFloors?.length || 0;
+      const isPendingAbnormal = controller.isPendingBacklogAbnormal(pendingCount);
       const floorText = ledger ? `#${ledger.lastArchivedFloor}` : '#-';
       const isTakeoverOn = controller.getSettings().enabled !== false;
       const hasUpdate = Boolean(status.updateInfo?.hasUpdate);
       const rec = controller.getOneClickRecommendation();
       const oneClickMode = rec.recommended === 'takeover' ? 'takeover' : 'new';
       const oneClickLabel = oneClickMode === 'takeover'
-        ? `⚡ 一键接管旧卡${pendingCount > 0 ? ` (补${pendingCount}楼)` : ''}`
+        ? `⚡ 一键接管旧卡${isPendingAbnormal ? ` (补${pendingCount}楼)` : ''}`
         : '🚀 一键开新卡 (建表+就绪)';
 
       const menu = document.createElement('div');
@@ -6194,7 +6358,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       menu.innerHTML = `
         <div class="arc-qm-hdr">
           <span>🦊 狐影笺 · 水位 ${escapeHtml(floorText)}</span>
-          <span class="arc-tag ${!isTakeoverOn ? 'muted' : (pendingCount > 0 ? 'warn' : 'ok')}" style="margin:0;">${!isTakeoverOn ? '未接管' : (pendingCount > 0 ? `待填 ${pendingCount}` : '已接管')}</span>
+          <span class="arc-tag ${!isTakeoverOn ? 'muted' : (isPendingAbnormal ? 'warn' : 'ok')}" style="margin:0;">${!isTakeoverOn ? '未接管' : (isPendingAbnormal ? `待填 ${pendingCount}` : '已接管')}</span>
         </div>
         <button type="button" class="arc-qm-btn" id="arc-qm-toggle-enabled">
           <span>${isTakeoverOn ? '🟢 插件已接管（点此暂停）' : '⏸️ 插件未接管（点此开启）'}</span>
@@ -6660,7 +6824,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     controller.subscribeStatus(st => {
       const line = document.getElementById('arc-ext-status-line');
       if (line) {
-        line.textContent = `状态：${st.label || '就绪'}${st.pendingFloors?.length ? ` · 待归档 ${st.pendingFloors.length} 楼` : ''}`;
+        const abnormal = controller.isPendingBacklogAbnormal(st.pendingFloors?.length || 0);
+        line.textContent = `状态：${st.label || '就绪'}${abnormal ? ` · 待归档 ${st.pendingFloors.length} 楼` : ''}`;
       }
     });
 
@@ -6696,7 +6861,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261216-1';
+  const UI_BUILD_ID = '20261216-2';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

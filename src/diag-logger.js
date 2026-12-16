@@ -13,7 +13,7 @@ const DEFAULT_STORAGE_KEY = 'arc_ledger_v2_diag_flight_log';
 const DEFAULT_MAX_EVENTS = 5000;
 const MAX_STORAGE_BYTES = 3500000;
 
-const SECRET_KEY_RE = /(apiKey|api_key|token|secret|password|authorization|cookie)/i;
+const SECRET_KEY_RE = /(apiKey|api_key|authToken|accessToken|refreshToken|sessionToken|bearerToken|secret|password|authorization|cookie)/i;
 
 function maskSecretValue(val) {
   const s = String(val ?? '').trim();

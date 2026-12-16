@@ -84,4 +84,117 @@ describe('Diagnostic Flight Recorder (Mobile Alpha Testing)', () => {
     assert.ok(indexSrc.includes('id="arc-diag-copy"'));
     assert.ok(indexSrc.includes('id="arc-qm-export-diag"'));
   });
+
+  it('4. Does NOT redact numeric token counters (staticTokens/dynamicTokens/customBudgetTokens)', () => {
+    const redacted = redactSensitiveData({
+      staticTokens: 31877,
+      dynamicTokens: 499,
+      customBudgetTokens: 18000,
+      apiKey: 'sk-real-secret-key-12345',
+    });
+    assert.equal(redacted.staticTokens, 31877);
+    assert.equal(redacted.dynamicTokens, 499);
+    assert.equal(redacted.customBudgetTokens, 18000);
+    assert.match(redacted.apiKey, /\*\*\*/);
+  });
+
+  it('5. Halts main generation (calls abort(true)) when Mode 2 subagent fails and haltOnSubagentError is enabled', async () => {
+    const ctx = {
+      chatId: 'chat_halt_1',
+      groupId: null,
+      characterId: 0,
+      name1: '主角',
+      name2: '苏知夏',
+      characters: [{ name: '苏知夏' }],
+      chat: [
+        { is_user: false, mes: '开场白' },
+        { is_user: true, mes: '你记得上次那个约定吗？' },
+      ],
+      chatMetadata: {},
+      extensionSettings: {},
+      saveSettingsDebounced() {},
+      setExtensionPrompt() {},
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 502,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      async text() { return 'HTTP 502 Upstream Reset'; },
+    });
+    try {
+      const controller = createArcLedgerController({ getContext: () => ctx });
+      controller.updateSettings({
+        enabled: true,
+        readMode: 'hybrid_subagent',
+        subagentGateMode: 'always',
+        haltOnSubagentError: true,
+        apiConfig: { channel: 'direct', baseUrl: 'https://mock.local/v1', apiKey: 'sk-test', model: 'mock-model' },
+      });
+      await controller.onChatChanged();
+      let aborted = false;
+      await controller.onGenerateInterceptor(ctx.chat, 8192, v => { aborted = Boolean(v); }, 'normal');
+      assert.equal(aborted, true, 'abort(true) must be called when subagent fails');
+      assert.equal(controller.getRuntimeStatus().label, '查档失败已阻断正文');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('6. Distinguishes 1-floor new card vs multi-floor old card, calm pending accumulation, and safe auto-hide/unhide', async () => {
+    let savedChatCount = 0;
+    const chat = Array.from({ length: 12 }, (_, i) => ({
+      is_user: i % 2 === 1,
+      mes: `第 ${i} 楼剧情`,
+      is_system: i === 2, // floor 2 manually hidden by user
+      extra: {},
+    }));
+    const ctx = {
+      chatId: 'chat_hide_1',
+      groupId: null,
+      characterId: 0,
+      name1: '主角',
+      name2: '苏知夏',
+      characters: [{ name: '苏知夏' }],
+      chat,
+      chatMetadata: {},
+      extensionSettings: {},
+      saveSettingsDebounced() {},
+      saveChat() { savedChatCount += 1; },
+      setExtensionPrompt() {},
+    };
+    const controller = createArcLedgerController({ getContext: () => ctx });
+    controller.updateSettings({
+      archiveEveryNFloors: 6,
+      autoHideArchivedFloors: true,
+      keepRecentVisibleFloors: 5,
+    });
+    await controller.onChatChanged();
+
+    // Multi-floor unarchived -> takeover
+    assert.equal(controller.getOneClickRecommendation().recommended, 'takeover');
+    // Normal pending (3 < 6) is NOT abnormal; 6 >= 6 IS abnormal
+    assert.equal(controller.isPendingBacklogAbnormal(3), false);
+    assert.equal(controller.isPendingBacklogAbnormal(6), true);
+
+    // Simulate archived up to floor 8, keepRecentVisibleFloors = 5 -> maxHide = min(8, 11 - 5) = 6
+    const ledger = controller.getActiveLedger();
+    ledger.lastArchivedFloor = 8;
+    const res = controller.syncAutoHiddenFloors();
+    // Floors 1, 3, 4, 5, 6 hidden (floor 0 preserved, floor 2 already manually hidden)
+    assert.equal(res.hiddenCount, 5);
+    assert.equal(chat[0].is_system, false);
+    assert.equal(chat[1].is_system, true);
+    assert.equal(chat[1].extra.foxfolioAutoHidden, true);
+    assert.equal(chat[2].is_system, true);
+    assert.equal(chat[2].extra.foxfolioAutoHidden, undefined);
+    assert.equal(chat[7].is_system, false);
+    assert.ok(savedChatCount >= 1);
+
+    // Unhide restores ONLY auto-hidden floors, preserving manually hidden floor 2
+    const restored = controller.unhideAllAutoHiddenFloors();
+    assert.equal(restored, 5);
+    assert.equal(chat[1].is_system, false);
+    assert.equal(chat[2].is_system, true);
+  });
 });

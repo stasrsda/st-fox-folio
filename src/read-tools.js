@@ -16,10 +16,10 @@ import {
 
 const MAX_FLOORS_PER_CALL = 6;
 const MAX_TOTAL_TEXT_CHARS = 12000;
-const DEFAULT_SEARCH_LIMIT = 15;
-const MAX_SEARCH_LIMIT = 50;
-const DEFAULT_MAX_TABLE_ROWS = 50;
-const MAX_TABLE_ROWS = 100;
+const DEFAULT_SEARCH_LIMIT = 12;
+const MAX_SEARCH_LIMIT = 30;
+const DEFAULT_MAX_TABLE_ROWS = 15;
+const MAX_TABLE_ROWS = 50;
 const ALL_SEARCH_TYPES = Object.freeze(['observations', 'threads', 'relations', 'customTables']);
 const ROW_META_KEYS = new Set(['sourceFloor', 'lockedFields', 'fieldLockFloors', 'userLocked', 'updatedAt']);
 
