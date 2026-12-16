@@ -369,7 +369,7 @@ export async function proposeCardSchemas({
       ],
       disableBuiltins: [],
       initialSeeds: {
-        peers: [{ id: 'peer_example', name: '角色名', aliases: ['别名/字/号/常见称呼'], tier: 'core', summary: '简介', factionIds: ['fac_example'] }],
+        peers: [{ id: 'peer_example', name: '角色名', aliases: ['别名/字/号/常见称呼'], tier: 'core', summary: '简介', appearance: '可选：从世界书完整摘录的外貌、衣着、饰物与体态特征', factionIds: ['fac_example'] }],
         locations: [{ id: 'loc_example', name: '地点名', status: '当前状态', description: '简介' }],
         factions: [{ id: 'fac_example', name: '势力名', stance: '立场', description: '简介' }],
         relations: [{ fromId: 'peer_example', toId: 'user', label: '关系称谓（如义兄妹/未婚夫妻/上下属）', surfaceAttitude: '表面态度', innerAttitude: '内心真实态度' }],
@@ -513,6 +513,7 @@ export function applySchemaProposal(ledger, proposal, { mode = 'append', selecte
       if (seed.currentLocationId !== undefined) patch.currentLocationId = seed.currentLocationId;
       if (seed.summary !== undefined) patch.summary = String(seed.summary);
       if (seed.currentMindset !== undefined) patch.currentMindset = String(seed.currentMindset);
+      if (typeof seed.appearance === 'string' && seed.appearance.trim()) patch.appearance = seed.appearance.trim();
 
       if (
         patchUnlockedFields(existing, patch, [
@@ -524,6 +525,7 @@ export function applySchemaProposal(ledger, proposal, { mode = 'append', selecte
           'currentLocationId',
           'summary',
           'currentMindset',
+          'appearance',
         ])
       ) {
         seededCount++;
@@ -544,6 +546,8 @@ export function applySchemaProposal(ledger, proposal, { mode = 'append', selecte
         interactionCount: 0,
         summary: typeof seed.summary === 'string' ? seed.summary : '',
         currentMindset: typeof seed.currentMindset === 'string' ? seed.currentMindset : '',
+        appearance: typeof seed.appearance === 'string' ? seed.appearance.trim() : '',
+        appearanceHistory: [],
         epistemicNotes: [],
         lockedFields: [],
         fieldLockFloors: {},

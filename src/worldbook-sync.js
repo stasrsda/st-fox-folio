@@ -194,6 +194,13 @@ function buildPeerEntryContent(ledger, peer, userName) {
   if (locName) basicLines.push(`- 当前位置：${locName}`);
   if (peer.summary) basicLines.push(`- 角色概要：${peer.summary}`);
   if (peer.currentMindset) basicLines.push(`- 当前心境：${peer.currentMindset}`);
+  if (peer.appearance) basicLines.push(`- 外貌与体态：${peer.appearance}`);
+  if (Array.isArray(peer.appearanceHistory) && peer.appearanceHistory.length > 0) {
+    basicLines.push(`- 体态演变记录：`);
+    for (const h of peer.appearanceHistory.slice().sort((a, b) => (a.floor ?? 0) - (b.floor ?? 0))) {
+      basicLines.push(`  - #${h.floor ?? 0}楼前曾为：${h.prevValue}`);
+    }
+  }
   sections.push(basicLines.join('\n'));
 
   // 2. Custom tables (appearance, age, evolution, bonds, etc.) + field change history

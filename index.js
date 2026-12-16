@@ -4433,7 +4433,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
                   <div class="arc-card">
                     <div class="arc-card-title">
-                      <span>✨ 体态、外貌与自定义表汇总（含历史变更轨迹）</span>
+                      <span>✨ 内置外貌、衣着与体态档案（不依赖建表 · 自动记录历史变化）</span>
+                      <span class="arc-muted">${Array.isArray(p.appearanceHistory) && p.appearanceHistory.length > 0 ? `${p.appearanceHistory.length} 条历史演变` : '直接编辑自动加 P0 锁'}</span>
+                    </div>
+                    ${dossierPeerId !== 'user' ? `
+                      <textarea class="arc-textarea" id="arc-dossier-appearance" data-peer-id="${escapeHtml(dossierPeerId)}" rows="${Math.min(10, Math.max(3, Math.ceil(String(p.appearance || '').length / 36)))}" placeholder="暂未记录该角色的外貌、衣着、饰物与体态特征（可在此手动填写，或随开局读世界书/后续剧情变化自动记录）...">${escapeHtml(p.appearance || '')}</textarea>
+                      ${Array.isArray(p.appearanceHistory) && p.appearanceHistory.length > 0 ? `
+                        <div class="arc-dossier-history">
+                          <strong>🕰️ 内置体态历史演变（按楼层）：</strong>
+                          ${p.appearanceHistory.slice().sort((a, b) => (a.floor ?? 0) - (b.floor ?? 0)).map(h => `<div>· #${h.floor ?? 0}楼前曾为：${escapeHtml(h.prevValue || '(空)')}</div>`).join('')}
+                        </div>
+                      ` : ''}
+                    ` : '<div class="arc-muted">主角外貌与状态由角色卡设定及下方自定义表维护。</div>'}
+                  </div>
+
+                  <div class="arc-card">
+                    <div class="arc-card-title">
+                      <span>📋 关联自定义表汇总（含字段历史变更轨迹）</span>
                       <span class="arc-muted">${d.tableBlocks.length} 项关联记录</span>
                     </div>
                     ${d.tableBlocks.length > 0 ? d.tableBlocks.map(tb => `
@@ -5642,6 +5658,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           }
         });
       }
+      backdrop.querySelector('#arc-dossier-appearance')?.addEventListener('change', async e => {
+        const pid = e.currentTarget?.dataset?.peerId;
+        const cur = controller.getActiveLedger();
+        if (!cur || !pid || pid === 'user') return;
+        setEntityFieldLock(cur, 'peer', pid, 'appearance', e.currentTarget.value.trim(), { locked: true });
+        cur.staticPrefixSnapshot = null;
+        await controller.saveActiveLedger({ immediate: true });
+      });
       backdrop.querySelector('#arc-dossier-add-mem')?.addEventListener('click', async e => {
         const pid = e.currentTarget?.dataset?.peerId;
         const cur = controller.getActiveLedger();
@@ -6868,7 +6892,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261216-3';
+  const UI_BUILD_ID = '20261216-4';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

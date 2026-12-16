@@ -939,6 +939,19 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
       });
       removedCount += prevLen - peer.epistemicNotes.length;
     }
+    if (Array.isArray(peer.appearanceHistory) && peer.appearanceHistory.length > 0) {
+      const rolledBack = peer.appearanceHistory
+        .filter(h => h && Number.isFinite(h.floor) && h.floor >= cutoff)
+        .sort((a, b) => a.floor - b.floor);
+      if (rolledBack.length > 0) {
+        if (dropLocked || !isFieldLocked(peer, 'appearance')) {
+          peer.appearance = String(rolledBack[0].prevValue ?? '');
+        }
+        peer.appearanceHistory = peer.appearanceHistory.filter(
+          h => !(h && Number.isFinite(h.floor) && h.floor >= cutoff),
+        );
+      }
+    }
     if (peer.lastSeenFloor != null && peer.lastSeenFloor >= cutoff) {
       peer.lastSeenFloor = Math.max(-1, cutoff - 1);
     }
@@ -1265,6 +1278,8 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         interactionCount: 1,
         summary: sig.summary || '',
         currentMindset: sig.currentMindset || '',
+        appearance: typeof sig.appearance === 'string' ? sig.appearance.trim() : '',
+        appearanceHistory: [],
         epistemicNotes: normalizeEpistemicNotes(sig.epistemicNotes, floorNum),
         lockedFields: [],
         fieldLockFloors: {},
@@ -1295,6 +1310,23 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       }
     }
     applyUnlockedFields(existing, patch, ['name', 'tier', 'status', 'currentLocationId', 'summary', 'currentMindset']);
+
+    if (
+      allowWorldAndTables &&
+      !isFieldLocked(existing, 'appearance') &&
+      typeof sig.appearance === 'string' &&
+      sig.appearance.trim()
+    ) {
+      const nextAppearance = sig.appearance.trim();
+      const prevAppearance = String(existing.appearance || '').trim();
+      if (prevAppearance && prevAppearance !== nextAppearance) {
+        if (!Array.isArray(existing.appearanceHistory)) existing.appearanceHistory = [];
+        if (!existing.appearanceHistory.some(h => h && h.floor === floorNum)) {
+          existing.appearanceHistory.push({ floor: floorNum, prevValue: prevAppearance });
+        }
+      }
+      existing.appearance = nextAppearance;
+    }
 
     if (!isFieldLocked(existing, 'aliases') && Array.isArray(sig.aliases)) {
       existing.aliases = dedupeStrings([...(existing.aliases || []), ...sig.aliases]).filter(a => a !== existing.name);
