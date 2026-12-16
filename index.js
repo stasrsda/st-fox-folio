@@ -24,7 +24,7 @@ import {
   applyPeerLifecycleTransitions,
 } from './src/ledger-store.js';
 import { detectMVUEnvironment, computeMvuDeltas } from './src/mvu-bridge.js';
-import { callSecondaryLLM, fetchAvailableModels } from './src/llm-agents.js';
+import { callSecondaryLLM, fetchAvailableModels, setLlmDebugHook } from './src/llm-agents.js';
 import {
   proposeCardSchemas,
   applySchemaProposal,
@@ -116,6 +116,7 @@ function createDefaultSettingsV2() {
     showWandMenuEntry: true,
     autoCheckUpdate: true,
     autoInstallUpdate: false,
+    debugLlmCapture: false,
     uiTheme: 'ivory_jade',
     requestTimeoutSec: 600,
     useNativeRegex: true,
@@ -338,6 +339,11 @@ export function createArcLedgerController({
   }
 
   const diagLogger = createDiagnosticLogger();
+  setLlmDebugHook(payload => {
+    if (getSettings().debugLlmCapture === true) {
+      diagLogger.recordLlmExchange(payload);
+    }
+  });
 
   function recordTrace(entry) {
     traceLog.unshift({
@@ -2899,6 +2905,7 @@ export function createArcLedgerController({
     installPluginUpdate,
     logDiagnostic: (cat, ev, data, opts) => diagLogger.log(cat, ev, data, opts),
     getDiagnosticEvents: (limit = null) => diagLogger.getEvents(limit),
+    getDebugLlmExchanges: () => diagLogger.getLlmExchanges(),
     clearDiagnosticLog: () => diagLogger.clear(),
     exportDiagnosticBundle: ({ buildId = '' } = {}) => diagLogger.buildExportBundle({
       buildId,
@@ -4204,7 +4211,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               ${p.status === 'deceased' ? '<span class="arc-tag danger">已故</span>' : ''}
               ${p.status === 'dormant' ? '<span class="arc-tag muted">已休眠</span>' : ''}
               <span class="arc-tag">${escapeHtml((p.aliases || []).join(' / ') || '无别名')}</span>
-              <button class="arc-btn primary arc-open-dossier" data-peer-id="${escapeHtml(p.id)}">📜 弧光与体态档案（经历 ${dSummary.memories.length} · 表 ${dSummary.tableBlocks.length}）</button>
+              <button class="arc-btn primary arc-open-dossier" data-peer-id="${escapeHtml(p.id)}">📜 角色档案（经历 ${dSummary.memories.length} · 表 ${dSummary.tableBlocks.length}）</button>
               <select class="arc-select arc-peer-tier" data-id="${escapeHtml(p.id)}">
                 ${activeTiers.map(t => `<option value="${t}" ${(p.tier || 'recurring') === t ? 'selected' : ''}>${TIER_ZH[t] || t}</option>`).join('')}
               </select>
@@ -4307,7 +4314,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <div class="arc-card-title">
                 <span>👤 当前聚焦：${escapeHtml(peerNameOf(graphSelectedPeerId))}</span>
                 <div class="arc-action-group">
-                  <button class="arc-btn primary arc-open-dossier" data-peer-id="${escapeHtml(graphSelectedPeerId)}">📜 查看 TA 的弧光与体态档案</button>
+                  <button class="arc-btn primary arc-open-dossier" data-peer-id="${escapeHtml(graphSelectedPeerId)}">📜 查看 TA 的角色档案</button>
                   <button class="arc-btn" id="arc-graph-add-rel">＋ 新增从 TA 出发的有向关系</button>
                 </div>
               </div>
@@ -4409,7 +4416,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <div class="arc-dossier-window">
                 <div class="arc-dossier-header">
                   <div class="arc-modal-title">
-                    <span id="arc-dossier-title-text">📜 角色弧光档案 · ${escapeHtml(p.name || dossierPeerId)}</span>
+                    <span id="arc-dossier-title-text">📜 角色档案 · ${escapeHtml(p.name || dossierPeerId)}</span>
                     <span class="arc-tag ok">经历 ${d.memories.length}</span>
                     <span class="arc-tag">体态/表 ${d.tableBlocks.length}</span>
                     <span class="arc-tag">关系 ${d.outRels.length + d.inRels.length}</span>
@@ -4750,13 +4757,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const errs = controller.getVisibleErrors();
         const diagEvents = controller.getDiagnosticEvents(25);
         const totalDiagCount = controller.getDiagnosticEvents().length;
+        const debugExchanges = controller.getDebugLlmExchanges();
         body.innerHTML = `
           <div class="arc-card arc-command-deck">
             <div class="arc-card-title">
               <span>🐛 内测诊断黑匣子（自动脱敏密钥 · 导出发给开发者定位 Bug）</span>
-              <span class="arc-tag">${totalDiagCount} 条事件 · ${errs.length} 条报错</span>
+              <span class="arc-tag">${totalDiagCount} 条事件 · ${errs.length} 条报错${debugExchanges.length ? ` · 抓包 ${debugExchanges.length} 次` : ''}</span>
             </div>
-            <div class="arc-muted" style="margin-bottom:8px;">后台自动记录每次发消息拦截耗时、门控触发原因、模型调用状态与报错（跨刷新保留在本地，不包含 API 密钥与私密正文）。</div>
+            <div class="arc-muted" style="margin-bottom:8px;">后台自动记录每次发消息拦截耗时、门控触发原因、模型调用状态与报错（跨刷新保留在本地，密钥自动脱敏）。</div>
+            <label class="arc-toggle-row" style="margin-bottom:8px;padding:7px 9px;border:1px dashed var(--arc-gold-line);">
+              <span class="arc-toggle-text">
+                <strong>🔬 调试抓包模式（记录每次 AI 完整输入与原始回复）</strong>
+                <small>仅内测调试用：开启后在内存中保留最近 20 次完整发给副 AI 的提示词与原始返回，导出 JSON 时一并打包（当前已抓包 ${debugExchanges.length} 次）</small>
+              </span>
+              <input type="checkbox" class="arc-toggle-input" id="arc-cfg-debug-llm" ${settings.debugLlmCapture === true ? 'checked' : ''}/>
+              <span class="arc-toggle-track" aria-hidden="true"></span>
+            </label>
             <div class="arc-action-group">
               <button type="button" class="arc-btn primary" id="arc-diag-download">📥 下载诊断包 (.json)</button>
               <button type="button" class="arc-btn" id="arc-diag-copy">📋 复制诊断 JSON（手机推荐）</button>
@@ -6245,6 +6261,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       });
 
       // Tab 6 handlers
+      backdrop.querySelector('#arc-cfg-debug-llm')?.addEventListener('change', e => {
+        const on = Boolean(e.target?.checked);
+        controller.updateSettings({ debugLlmCapture: on });
+        diagStatusMsg = on
+          ? '🔬 调试抓包模式已开启：后续每次副 AI 调用的完整输入与原始回复都会随诊断包导出。'
+          : '✅ 调试抓包模式已关闭。';
+        render();
+      });
       backdrop.querySelector('#arc-refresh-static')?.addEventListener('click', async () => {
         await controller.refreshStaticPrefix();
         render();
@@ -6892,7 +6916,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261216-5';
+  const UI_BUILD_ID = '20261216-6';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

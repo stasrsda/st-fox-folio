@@ -763,6 +763,21 @@ async function readOpenAISseResponse(res) {
  * Unified Dual-Channel Secondary LLM Caller with real retry, backoff, timeout, and race-token protection.
  * All transports (direct fetch, ST profile, and customTransport) go through the exact same retry/timeout loop.
  */
+let llmDebugHook = null;
+
+export function setLlmDebugHook(fn) {
+  llmDebugHook = typeof fn === 'function' ? fn : null;
+}
+
+function emitLlmDebug(payload) {
+  if (!llmDebugHook) return;
+  try {
+    llmDebugHook(payload);
+  } catch {
+    // never let debug hook break LLM calls
+  }
+}
+
 export async function callSecondaryLLM({
   role = 'archivist',
   systemPrompt,
@@ -778,6 +793,10 @@ export async function callSecondaryLLM({
   const timeoutMs = apiConfig.timeoutMs ?? 600000;
   const backoffBaseMs = apiConfig.backoffBaseMs ?? 400;
   let lastError = null;
+  const callStartedAt = Date.now();
+  const debugModel = apiConfig?.channel === 'profile'
+    ? (apiConfig?.profileId || 'profile')
+    : (apiConfig?.model || 'gpt-4o-mini');
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) throw new Error('ABORTED_BY_USER');
@@ -897,6 +916,18 @@ export async function callSecondaryLLM({
       if (signal?.aborted) throw new Error('ABORTED_BY_USER');
       if (raceGuard && !raceGuard()) throw new Error('RACE_GUARD_ABORTED');
       const normalized = normalizeRawChoiceResponse(rawResult);
+      emitLlmDebug({
+        role,
+        model: debugModel,
+        channel: apiConfig?.channel || 'direct',
+        latencyMs: Date.now() - callStartedAt,
+        ok: true,
+        finishReason: normalized.finishReason || '',
+        systemPrompt: String(systemPrompt || ''),
+        userPrompt: String(userPrompt || ''),
+        rawOutput: String(normalized.content || rawContent || ''),
+        toolCalls: Array.isArray(normalized.toolCalls) ? normalized.toolCalls : [],
+      });
       if (returnRawChoice) {
         return normalized;
       }
@@ -912,6 +943,17 @@ export async function callSecondaryLLM({
         lastError = err;
       }
       if (isFatalNonRetryableError(lastError)) {
+        emitLlmDebug({
+          role,
+          model: debugModel,
+          channel: apiConfig?.channel || 'direct',
+          latencyMs: Date.now() - callStartedAt,
+          ok: false,
+          systemPrompt: String(systemPrompt || ''),
+          userPrompt: String(userPrompt || ''),
+          rawOutput: '',
+          error: lastError?.message || String(lastError),
+        });
         throw lastError;
       }
     } finally {
@@ -920,6 +962,17 @@ export async function callSecondaryLLM({
     }
   }
 
+  emitLlmDebug({
+    role,
+    model: debugModel,
+    channel: apiConfig?.channel || 'direct',
+    latencyMs: Date.now() - callStartedAt,
+    ok: false,
+    systemPrompt: String(systemPrompt || ''),
+    userPrompt: String(userPrompt || ''),
+    rawOutput: '',
+    error: lastError?.message || '副 API 调用失败',
+  });
   throw lastError || new Error('副 API 调用失败');
 }
 

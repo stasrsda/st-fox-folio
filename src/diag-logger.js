@@ -66,6 +66,8 @@ export function createDiagnosticLogger({
   };
 
   let events = [];
+  let llmExchanges = [];
+  const MAX_LLM_EXCHANGES = 20;
 
   const loadFromStorage = () => {
     const st = getStorage();
@@ -124,8 +126,40 @@ export function createDiagnosticLogger({
     return [...events];
   }
 
+  function recordLlmExchange(exchange) {
+    if (!exchange || typeof exchange !== 'object') return null;
+    const cap = (s, n) => {
+      const str = String(s ?? '');
+      return str.length > n ? `${str.slice(0, n)}…[+${str.length - n}c]` : str;
+    };
+    const item = {
+      t: new Date().toISOString(),
+      role: String(exchange.role || 'unknown'),
+      model: String(exchange.model || ''),
+      channel: String(exchange.channel || 'direct'),
+      latencyMs: Number(exchange.latencyMs) || 0,
+      ok: Boolean(exchange.ok),
+      finishReason: String(exchange.finishReason || ''),
+      systemPrompt: redactSensitiveData(cap(exchange.systemPrompt, 8000), { maxStringLen: 8200 }),
+      userPrompt: redactSensitiveData(cap(exchange.userPrompt, 30000), { maxStringLen: 30200 }),
+      rawOutput: redactSensitiveData(cap(exchange.rawOutput, 16000), { maxStringLen: 16200 }),
+      toolCalls: Array.isArray(exchange.toolCalls) ? redactSensitiveData(exchange.toolCalls, { maxStringLen: 2000 }) : [],
+      ...(exchange.error ? { error: redactSensitiveData(String(exchange.error), { maxStringLen: 800 }) } : {}),
+    };
+    llmExchanges.push(item);
+    if (llmExchanges.length > MAX_LLM_EXCHANGES) {
+      llmExchanges.splice(0, llmExchanges.length - MAX_LLM_EXCHANGES);
+    }
+    return item;
+  }
+
+  function getLlmExchanges() {
+    return [...llmExchanges];
+  }
+
   function clear() {
     events = [];
+    llmExchanges = [];
     const st = getStorage();
     try {
       st?.removeItem?.(storageKey);
@@ -198,12 +232,16 @@ export function createDiagnosticLogger({
       recentTraces: redactSensitiveData((traceLog || []).slice(0, 300), { maxStringLen: 600 }),
       flightEventsCount: events.length,
       flightEvents: [...events],
+      debugLlmExchangesCount: llmExchanges.length,
+      debugLlmExchanges: [...llmExchanges],
     };
   }
 
   return {
     log,
     getEvents,
+    recordLlmExchange,
+    getLlmExchanges,
     clear,
     buildExportBundle,
   };

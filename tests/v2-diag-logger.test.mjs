@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createDiagnosticLogger, redactSensitiveData } from '../src/diag-logger.js';
 import { cleanChatRange } from '../src/regex-cleaner.js';
 import { createReadTools } from '../src/read-tools.js';
+import { callSecondaryLLM } from '../src/llm-agents.js';
 import { createArcLedgerController } from '../index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -216,5 +217,52 @@ describe('Diagnostic Flight Recorder (Mobile Alpha Testing)', () => {
     const items = parsedRaw?.floors || [];
     assert.deepEqual(items.map(f => f.floor), [0, 1]);
     assert.match(items[1].text, /银锁片/);
+  });
+
+  it('8. Debug LLM capture mode records full prompt input and raw output into exported diagnostic bundle', async () => {
+    const ctx = {
+      chatId: 'chat_dbg_1',
+      groupId: null,
+      characterId: 0,
+      name1: '主角',
+      name2: '苏知夏',
+      characters: [{ name: '苏知夏' }],
+      chat: [{ is_user: false, mes: '开场白' }],
+      chatMetadata: {},
+      extensionSettings: {},
+      saveSettingsDebounced() {},
+      setExtensionPrompt() {},
+    };
+    const controller = createArcLedgerController({ getContext: () => ctx });
+    controller.updateSettings({ debugLlmCapture: true });
+
+    const mockFetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      async json() {
+        return {
+          choices: [{
+            finish_reason: 'stop',
+            message: { content: '<foxfolio_json>{"ok":true}</foxfolio_json>' },
+          }],
+        };
+      },
+    });
+
+    await callSecondaryLLM({
+      role: 'retriever',
+      systemPrompt: 'DEBUG_SYS_PROMPT',
+      userPrompt: 'DEBUG_USER_PROMPT',
+      apiConfig: { channel: 'direct', baseUrl: 'https://mock.local/v1', apiKey: 'sk-secret-key-999', model: 'mock-flash', fetchImpl: mockFetch },
+    });
+
+    const bundle = controller.exportDiagnosticBundle({ buildId: '20261216-6' });
+    assert.equal(bundle.debugLlmExchangesCount, 1);
+    assert.equal(bundle.debugLlmExchanges[0].role, 'retriever');
+    assert.equal(bundle.debugLlmExchanges[0].systemPrompt, 'DEBUG_SYS_PROMPT');
+    assert.equal(bundle.debugLlmExchanges[0].userPrompt, 'DEBUG_USER_PROMPT');
+    assert.match(bundle.debugLlmExchanges[0].rawOutput, /foxfolio_json/);
+    assert.ok(!JSON.stringify(bundle).includes('sk-secret-key-999'));
   });
 });
