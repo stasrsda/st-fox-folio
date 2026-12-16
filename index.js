@@ -3380,7 +3380,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <div class="arc-title-stack">
                 <div class="arc-title-row">
                   <span id="arc-modal-title-text" class="arc-brand-name">狐影笺 · FoxFolio</span>
-                  <span class="arc-version-pill">0.1测试版</span>
+                  <span class="arc-version-pill">0.1测试版 · ${escapeHtml(UI_BUILD_ID.slice(-6))}</span>
                   <span class="arc-tag ok">水位 #${ledger.lastArchivedFloor}</span>
                 </div>
                 <div class="arc-kpi-strip">
@@ -4971,13 +4971,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           btn.disabled = true;
           btn.textContent = '⏳ 正在清理缓存并刷新...';
         }
-        await refreshPluginHttpCache();
-        window.location?.reload?.();
+        await hardReloadAfterUpdate();
       });
       backdrop.querySelector('#arc-banner-install-update')?.addEventListener('click', async () => {
         updateStatusMsg = '⏳ 正在拉取插件更新...';
         render();
         const res = await controller.installPluginUpdate();
+        if (res?.ok && res.updated) {
+          updateStatusMsg = `${res.message} 正在清理缓存并自动刷新...`;
+          render();
+          setTimeout(() => { void hardReloadAfterUpdate(); }, 900);
+          return;
+        }
         updateStatusMsg = res?.ok ? res.message : `❌ ${res?.error || '更新失败'}`;
         render();
       });
@@ -5205,6 +5210,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           updateStatusMsg = '⏳ 正在拉取最新更新...';
           render();
           const res = await controller.installPluginUpdate();
+          if (res?.ok && res.updated) {
+            updateStatusMsg = `${res.message} 正在清理缓存并自动刷新...`;
+            render();
+            setTimeout(() => { void hardReloadAfterUpdate(); }, 900);
+            return;
+          }
           updateStatusMsg = res?.ok ? res.message : `❌ ${res?.error || '更新失败'}`;
           render();
           return;
@@ -5215,7 +5226,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (!info?.ok) {
           updateStatusMsg = `⚠️ 检查更新失败：${info?.error || '请确认是通过酒馆 Git 扩展安装的插件'}`;
         } else if (info.justUpdated) {
-          updateStatusMsg = '✅ 已自动拉取最新更新，请点击顶部横幅刷新酒馆生效。';
+          updateStatusMsg = '✅ 已自动拉取最新更新，正在清理缓存并自动刷新...';
+          render();
+          setTimeout(() => { void hardReloadAfterUpdate(); }, 900);
+          return;
         } else if (info.hasUpdate) {
           updateStatusMsg = `🆕 发现新版本（分支 ${info.currentBranchName || 'main'}），点击上方「⬇️ 一键更新」即可更新。`;
         } else {
@@ -6514,6 +6528,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         btn.disabled = true;
         setMsg('⏳ 正在拉取最新更新...');
         const res = await controller.installPluginUpdate();
+        if (res?.ok && res.updated) {
+          setMsg(`${res.message} 正在自动刷新...`);
+          setTimeout(() => { void hardReloadAfterUpdate(); }, 900);
+          return;
+        }
         setMsg(res?.ok ? res.message : `❌ ${res?.error || '更新失败'}`);
         btn.disabled = false;
       });
@@ -6851,9 +6870,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       } else if (info.hasUpdate) {
         if (line) line.textContent = '状态：发现新版本，正在拉取更新...';
         const up = await controller.installPluginUpdate();
+        if (up?.ok && up.updated) {
+          if (line) line.textContent = '状态：更新完成，正在自动刷新...';
+          setTimeout(() => { void hardReloadAfterUpdate(); }, 900);
+          return;
+        }
         if (line) line.textContent = `状态：${up?.ok ? up.message : (up?.error || '更新失败')}`;
       } else if (info.justUpdated) {
-        if (line) line.textContent = '状态：已更新至最新版，刷新页面生效';
+        if (line) line.textContent = '状态：已更新至最新版，正在自动刷新...';
+        setTimeout(() => { void hardReloadAfterUpdate(); }, 900);
       } else {
         if (line) line.textContent = `状态：已是最新版${info.currentCommitHash ? ` (${info.currentCommitHash.slice(0, 7)})` : ''}`;
       }
@@ -6916,7 +6941,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261216-6';
+  const UI_BUILD_ID = '20261216-7';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -6954,8 +6979,37 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     );
   }
 
+  async function hardReloadAfterUpdate() {
+    await refreshPluginHttpCache();
+    try {
+      if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+        const keys = await caches.keys();
+        await Promise.allSettled(keys.map(k => caches.delete(k)));
+      }
+    } catch {
+      // ignore CacheStorage errors
+    }
+    try {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('_foxf_r', String(Date.now()));
+      window.location.replace(nextUrl.href);
+    } catch {
+      window.location?.reload?.();
+    }
+  }
+
   async function detectAndHealStaleBundle() {
     if (typeof fetch !== 'function') return;
+    try {
+      // Clean temporary cache-buster param from URL bar after hard reload
+      const curUrl = new URL(window.location.href);
+      if (curUrl.searchParams.has('_foxf_r')) {
+        curUrl.searchParams.delete('_foxf_r');
+        window.history?.replaceState?.(null, '', curUrl.pathname + curUrl.search + curUrl.hash);
+      }
+    } catch {
+      // ignore
+    }
     try {
       const manifestUrl = new URL('./manifest.json', import.meta.url).href;
       const resp = await fetch(manifestUrl, { cache: 'no-store' });
@@ -6970,8 +7024,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       } catch {
         // ignore storage errors
       }
-      await refreshPluginHttpCache();
-      window.location?.reload?.();
+      await hardReloadAfterUpdate();
     } catch {
       // non-fatal
     }
