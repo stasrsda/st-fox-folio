@@ -2355,38 +2355,45 @@ export function createArcLedgerController({
   }
 
   let cachedDiscoveredExtInfo = null;
-  async function resolveSelfExtensionInfo(doFetch, headers) {
+  async function resolveSelfExtensionInfo(doFetch, getHeaders) {
     if (cachedDiscoveredExtInfo) return cachedDiscoveredExtInfo;
     const guessed = detectSelfExtensionInfo();
     try {
       const resp = await doFetch('/api/extensions/discover', {
         method: 'GET',
-        headers,
+        headers: getHeaders,
       });
       if (resp?.ok) {
         const list = await resp.json();
         if (Array.isArray(list)) {
           const folder = guessed.extensionName;
+          const folderLower = folder.toLowerCase();
           const match = list.find(item => {
             const n = String(item?.name || '');
-            return n === `third-party/${folder}` || n === folder || n.endsWith(`/${folder}`);
+            const nl = n.toLowerCase();
+            return nl === `third-party/${folderLower}` || nl === folderLower || nl.endsWith(`/${folderLower}`);
           });
           if (match) {
             const shortName = String(match.name || folder).replace(/^third-party\//i, '');
             cachedDiscoveredExtInfo = {
               extensionName: shortName,
               global: match.type === 'global',
+              type: String(match.type || ''),
               discovered: true,
             };
+            diagLogger.log('update', 'discover_ok', cachedDiscoveredExtInfo);
             return cachedDiscoveredExtInfo;
           }
-          return { ...guessed, discovered: false };
+          diagLogger.log('update', 'discover_miss', { folder, listCount: list.length });
+          return { ...guessed, discovered: false, reason: 'not_in_discover_list' };
         }
+      } else {
+        diagLogger.log('update', 'discover_http_err', { status: resp?.status || 0 });
       }
-    } catch {
-      // ignore discover failures in unit tests or older hosts
+    } catch (err) {
+      diagLogger.log('update', 'discover_err', { message: err?.message || String(err) });
     }
-    return { ...guessed, discovered: true };
+    return { ...guessed, discovered: false, reason: 'discover_failed' };
   }
 
   async function checkForPluginUpdate({ force = false, throttleMs = 30 * 60 * 1000 } = {}) {
@@ -2397,8 +2404,14 @@ export function createArcLedgerController({
     if (!force) {
       try {
         const last = Number(localStorage.getItem(LAST_CHECK_KEY) || 0);
-        if (last > 0 && Date.now() - last < throttleMs && runtimeStatus.updateInfo) {
-          return runtimeStatus.updateInfo;
+        if (last > 0 && Date.now() - last < throttleMs) {
+          return runtimeStatus.updateInfo || {
+            ok: true,
+            skipped: true,
+            throttled: true,
+            hasUpdate: false,
+            isUpToDate: true,
+          };
         }
       } catch {
         // ignore storage errors
@@ -2409,12 +2422,31 @@ export function createArcLedgerController({
     if (typeof doFetch !== 'function') {
       return { ok: false, error: '当前环境不支持网络请求' };
     }
-    const headers = typeof ctx?.getRequestHeaders === 'function'
-      ? { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' }
-      : { 'Content-Type': 'application/json' };
-    const extInfo = await resolveSelfExtensionInfo(doFetch, headers);
-    if (extInfo.discovered === false && !force) {
-      return { ok: false, skipped: true, hasUpdate: false, isUpToDate: true, extensionName: extInfo.extensionName };
+    const baseHeaders = typeof ctx?.getRequestHeaders === 'function'
+      ? { ...ctx.getRequestHeaders() }
+      : {};
+    const headers = { ...baseHeaders, 'Content-Type': 'application/json' };
+    let extInfo = await resolveSelfExtensionInfo(doFetch, baseHeaders);
+    if (!extInfo.discovered && force) {
+      await new Promise(r => setTimeout(r, 300));
+      extInfo = await resolveSelfExtensionInfo(doFetch, baseHeaders);
+    }
+    if (!extInfo.discovered) {
+      if (!force) {
+        return { ok: false, skipped: true, hasUpdate: false, isUpToDate: true, extensionName: extInfo.extensionName };
+      }
+      const info = {
+        ok: false,
+        checkedAt: Date.now(),
+        hasUpdate: false,
+        isUpToDate: true,
+        extensionName: extInfo.extensionName,
+        error: extInfo.reason === 'discover_failed'
+          ? '暂未能连接酒馆扩展列表（后端可能仍在启动，请稍后重试）'
+          : `未在酒馆扩展列表中找到 ${extInfo.extensionName}`,
+      };
+      runtimeStatus.updateInfo = info;
+      return info;
     }
 
     runtimeStatus.updateChecking = true;
@@ -2488,10 +2520,14 @@ export function createArcLedgerController({
     if (typeof doFetch !== 'function') {
       return { ok: false, error: '当前环境不支持网络请求' };
     }
-    const headers = typeof ctx?.getRequestHeaders === 'function'
-      ? { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' }
-      : { 'Content-Type': 'application/json' };
-    const extInfo = await resolveSelfExtensionInfo(doFetch, headers);
+    const baseHeaders = typeof ctx?.getRequestHeaders === 'function'
+      ? { ...ctx.getRequestHeaders() }
+      : {};
+    const headers = { ...baseHeaders, 'Content-Type': 'application/json' };
+    const extInfo = await resolveSelfExtensionInfo(doFetch, baseHeaders);
+    if (!extInfo.discovered) {
+      return { ok: false, error: '未能在酒馆扩展列表中定位本插件，请稍后重试或直接在酒馆扩展管理中更新' };
+    }
 
     runtimeStatus.updateInstalling = true;
     emitStatusChange();
@@ -6941,7 +6977,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261216-8';
+  const UI_BUILD_ID = '20261216-9';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

@@ -343,4 +343,24 @@ describe('One-Click Setup (New Card & Old Card Takeover)', () => {
     assert.ok(manifest.build, 'manifest.json must declare a build ID');
     assert.ok(indexSrc.includes(`UI_BUILD_ID = '${manifest.build}'`), 'index.js UI_BUILD_ID must match manifest.json build');
   });
+
+  it('8. Auto-update skips /api/extensions/version when /api/extensions/discover fails so TauriTavern never pops a 404 toast', async () => {
+    const ctx = makeMockCtx([{ is_user: false, mes: '开场白' }]);
+    const calls = [];
+    const mockFetch = async url => {
+      calls.push(url);
+      if (url === '/api/extensions/discover') {
+        return { ok: false, status: 503, async text() { return 'Service Unavailable'; } };
+      }
+      throw new Error(`Should not call ${url} when discover fails`);
+    };
+    const controller = createArcLedgerController({
+      getContext: () => ctx,
+      storageAdapter: createMemoryStorageAdapter(),
+      fetchImpl: mockFetch,
+    });
+    const res = await controller.checkForPluginUpdate({ force: false });
+    assert.equal(res.skipped, true);
+    assert.deepEqual(calls, ['/api/extensions/discover']);
+  });
 });
