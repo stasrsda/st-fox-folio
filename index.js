@@ -94,6 +94,7 @@ function createDefaultSettingsV2() {
     nativeFallbackMode: 'hybrid_subagent', // 'hybrid_subagent' | 'pure_wide_prefix'
     subagentGateMode: 'auto', // 'auto' | 'always' | 'manual'
     subagentMaxTurns: 2, // 1 | 2 | 3
+    subagentUnarchivedMaxChars: 60000,
     subagentMvuGate: true,
     haltOnSubagentError: true,
     autoHideArchivedFloors: false,
@@ -1634,6 +1635,7 @@ export function createArcLedgerController({
             embeddingRecall,
             decisionRouter,
             maxTurns: Math.max(1, Math.min(3, Math.floor(Number(settings.subagentMaxTurns) || 2))),
+            unarchivedMaxChars: Math.max(4000, Math.min(200000, Math.floor(Number(settings.subagentUnarchivedMaxChars) || 60000))),
             customSystemPrompt: settings.customPrompts?.subagent || '',
             signal: currentRecallController.signal,
           });
@@ -3679,20 +3681,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 <input class="arc-input" type="number" id="arc-cfg-raw-recall-chars" min="4000" max="40000" step="1000" value="${escapeHtml(Math.max(4000, Math.min(40000, Math.floor(Number(settings.rawFloorRecallMaxChars) || 18000))))}"/>
               </label>
             </div>
-            <div class="arc-grid-2" style="margin-top:8px;">
+            <div class="arc-grid-3" style="margin-top:8px;">
               <label class="arc-field">
-                <span>模式 2 查档最大轮数（已自带完整未归档原文）</span>
+                <span>模式 2 查档最大轮数（已自带未归档原文）</span>
                 <select class="arc-select" id="arc-cfg-subagent-turns">
-                  <option value="1" ${Number(settings.subagentMaxTurns) === 1 ? 'selected' : ''}>1 轮：本地目录 + 未归档原文直出（最省次数）</option>
-                  <option value="2" ${(Number(settings.subagentMaxTurns) || 2) === 2 ? 'selected' : ''}>2 轮：AI 精准搜远古记忆 + 汇总简报（推荐）</option>
+                  <option value="1" ${Number(settings.subagentMaxTurns) === 1 ? 'selected' : ''}>1 轮：本地目录 + 未归档原文直出</option>
+                  <option value="2" ${(Number(settings.subagentMaxTurns) || 2) === 2 ? 'selected' : ''}>2 轮：AI 精准搜远古 + 简报（推荐）</option>
                   <option value="3" ${Number(settings.subagentMaxTurns) === 3 ? 'selected' : ''}>3 轮：深度多轮探索</option>
                 </select>
               </label>
               <label class="arc-field">
-                <span>自动隐藏远楼层时保留最近原文楼数（4~100 楼）</span>
+                <span>查档附带未归档原文上限（4千~20万字）</span>
+                <input class="arc-input" type="number" id="arc-cfg-subagent-unarchived-chars" min="4000" max="200000" step="2000" value="${escapeHtml(Math.max(4000, Math.min(200000, Math.floor(Number(settings.subagentUnarchivedMaxChars) || 60000))))}"/>
+              </label>
+              <label class="arc-field">
+                <span>自动隐藏远楼层保留最近楼数（4~100 楼）</span>
                 <div style="display:flex;gap:6px;align-items:center;">
                   <input class="arc-input" type="number" id="arc-cfg-keep-recent-floors" min="4" max="100" style="flex:1;" value="${escapeHtml(Math.max(4, Math.min(100, Math.floor(Number(settings.keepRecentVisibleFloors) || 16))))}"/>
-                  <button type="button" class="arc-btn" id="arc-unhide-all-floors" title="一键恢复全部由狐影笺自动隐藏的楼层">👁️ 恢复隐藏 (${controller.getAutoHiddenFloorCount()})</button>
+                  <button type="button" class="arc-btn" id="arc-unhide-all-floors" title="一键恢复全部由狐影笺自动隐藏的楼层">👁️ 恢复 (${controller.getAutoHiddenFloorCount()})</button>
                 </div>
               </label>
             </div>
@@ -4958,6 +4964,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           customBudgetTokens: Number(backdrop.querySelector('#arc-cfg-custom-budget')?.value) || prev.customBudgetTokens || 18000,
           subagentGateMode: backdrop.querySelector('#arc-cfg-gate')?.value || prev.subagentGateMode || 'auto',
           subagentMaxTurns: Math.max(1, Math.min(3, Math.floor(Number(backdrop.querySelector('#arc-cfg-subagent-turns')?.value) || prev.subagentMaxTurns || 2))),
+          subagentUnarchivedMaxChars: Math.max(4000, Math.min(200000, Math.floor(Number(backdrop.querySelector('#arc-cfg-subagent-unarchived-chars')?.value) || prev.subagentUnarchivedMaxChars || 60000))),
           subagentMvuGate: backdrop.querySelector('#arc-cfg-mvu-gate') ? Boolean(backdrop.querySelector('#arc-cfg-mvu-gate').checked) : (prev.subagentMvuGate !== false),
           haltOnSubagentError: backdrop.querySelector('#arc-cfg-halt-subagent-err') ? Boolean(backdrop.querySelector('#arc-cfg-halt-subagent-err').checked) : (prev.haltOnSubagentError !== false),
           autoHideArchivedFloors: backdrop.querySelector('#arc-cfg-auto-hide') ? Boolean(backdrop.querySelector('#arc-cfg-auto-hide').checked) : (prev.autoHideArchivedFloors === true),
@@ -5202,7 +5209,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           render();
         });
       }
-      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-subagent-turns', '#arc-cfg-mvu-gate', '#arc-cfg-halt-subagent-err', '#arc-cfg-auto-hide', '#arc-cfg-keep-recent-floors', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-cfg-auto-check-update', '#arc-cfg-auto-install-update', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
+      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-subagent-turns', '#arc-cfg-subagent-unarchived-chars', '#arc-cfg-mvu-gate', '#arc-cfg-halt-subagent-err', '#arc-cfg-auto-hide', '#arc-cfg-keep-recent-floors', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-cfg-auto-check-update', '#arc-cfg-auto-install-update', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
         backdrop.querySelector(sel)?.addEventListener('change', async () => {
           saveOverviewForm();
           await controller.syncWaterlineNow();
@@ -6861,7 +6868,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261216-2';
+  const UI_BUILD_ID = '20261216-3';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

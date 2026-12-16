@@ -20,7 +20,7 @@ import { normalizeTextForCompare } from './message-key.js';
 
 const DEFAULT_MAX_TURNS = 2;
 const DEFAULT_TIMEOUT_MS = 600000;
-const MAX_UNARCHIVED_CONTEXT_CHARS = 24000;
+const MAX_UNARCHIVED_CONTEXT_CHARS = 60000;
 const MAX_TOOL_HISTORY_CHARS = 18000;
 const MAX_VERIFIED_ITEMS = 5;
 const TERSE_REPLY_MAX_CHARS = 12;
@@ -616,6 +616,7 @@ export async function runMemorySubagent({
   embeddingRecall,
   decisionRouter,
   maxTurns = DEFAULT_MAX_TURNS,
+  unarchivedMaxChars = MAX_UNARCHIVED_CONTEXT_CHARS,
   timeoutMs,
   customSystemPrompt = '',
   signal,
@@ -653,11 +654,16 @@ export async function runMemorySubagent({
   };
 
   const activeTurnPeers = resolveActiveTurnPeers(safeLedger, latestUserText);
+  const effectiveUnarchivedMaxChars =
+    Number.isFinite(Number(unarchivedMaxChars)) && Number(unarchivedMaxChars) >= 1000
+      ? Math.trunc(Number(unarchivedMaxChars))
+      : MAX_UNARCHIVED_CONTEXT_CHARS;
   const unarchivedRecentFloors = buildUnarchivedFloorsContext({
     ledger: safeLedger,
     chat,
     nativeRegex,
     cleanerOptions,
+    maxChars: effectiveUnarchivedMaxChars,
   });
   const ledgerIndex = buildCompactLedgerIndex(safeLedger, mvuMirror);
   const systemPrompt = String(customSystemPrompt || '').trim() || buildSubagentSystemPrompt();
