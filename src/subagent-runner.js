@@ -407,7 +407,7 @@ function buildToolTurnUserPrompt({
     latestUserText,
     sceneState: ledger?.worldState?.sceneState || {},
     activeTurnPeers: activeTurnPeers.map(pid => ({ id: pid, name: getPeerDisplayName(ledger, pid) })),
-    ledgerIndex,
+    ...(turn === 0 && ledgerIndex ? { ledgerIndex } : {}),
     unarchivedRecentFloors,
     turn: turn + 1,
     maxTurns,
