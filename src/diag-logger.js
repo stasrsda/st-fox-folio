@@ -10,8 +10,8 @@
  */
 
 const DEFAULT_STORAGE_KEY = 'arc_ledger_v2_diag_flight_log';
-const DEFAULT_MAX_EVENTS = 1500;
-const MAX_STORAGE_BYTES = 1200000;
+const DEFAULT_MAX_EVENTS = 5000;
+const MAX_STORAGE_BYTES = 3500000;
 
 const SECRET_KEY_RE = /(apiKey|api_key|token|secret|password|authorization|cookie)/i;
 
@@ -194,8 +194,8 @@ export function createDiagnosticLogger({
         mvuSource: ledger.mvuMirror?.source || '',
         customTables: tableSummary,
       } : null,
-      visibleErrors: redactSensitiveData(visibleErrors || [], { maxStringLen: 400 }),
-      recentTraces: redactSensitiveData((traceLog || []).slice(0, 120), { maxStringLen: 320 }),
+      visibleErrors: redactSensitiveData(visibleErrors || [], { maxStringLen: 800 }),
+      recentTraces: redactSensitiveData((traceLog || []).slice(0, 300), { maxStringLen: 600 }),
       flightEventsCount: events.length,
       flightEvents: [...events],
     };
