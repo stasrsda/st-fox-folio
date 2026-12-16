@@ -111,6 +111,7 @@ function createDefaultSettingsV2() {
     skipLatestFloor: true,
     autoRefreshStaticPrefix: true,
     observerWorldbookInit: false,
+    progressClocksEnabled: false,
     autoSyncDynamicWorldbook: false,
     showFloatingOrb: true,
     showWandMenuEntry: true,
@@ -280,6 +281,9 @@ export function createArcLedgerController({
   let lastMvuStatData = null;
 
   let currentRecallController = null;
+  let lastRecallCache = null; // { key, briefing, cachedAt }
+  const RECALL_CACHE_STORAGE_KEY = 'arc_ledger_v2_recall_cache';
+  const RECALL_CACHE_TTL_MS = 30 * 60 * 1000;
   const inFlightWriteControllers = new Set();
   let autoRefreshTimer = null;
   let backfillPaused = false;
@@ -868,6 +872,7 @@ export function createArcLedgerController({
       recentWindow: Number(settings.recentWindow) || 12,
       mvuDedup,
       mvuMirror: mvuDedup ? (ledger?.mvuMirror || null) : null,
+      progressClocksEnabled: settings.progressClocksEnabled === true,
     };
   }
 
@@ -1265,6 +1270,7 @@ export function createArcLedgerController({
           batchSize: Math.max(10, floors.length),
           customSystemPrompt: settings.customPrompts?.observer || '',
           worldInfoEntries,
+          progressClocksEnabled: settings.progressClocksEnabled === true,
           signal: ctrl.signal,
         });
 
@@ -1341,8 +1347,14 @@ export function createArcLedgerController({
     if (!ledger.customTables || typeof ledger.customTables !== 'object' || Array.isArray(ledger.customTables)) { ledger.customTables = {}; changed = true; }
     if (!ledger.floorIndex || typeof ledger.floorIndex !== 'object' || Array.isArray(ledger.floorIndex)) { ledger.floorIndex = {}; changed = true; }
     if (!ledger.worldState || typeof ledger.worldState !== 'object' || Array.isArray(ledger.worldState)) {
-      ledger.worldState = { locations: [], factions: [], items: [], sceneState: { presentPeers: [] } };
+      ledger.worldState = { locations: [], factions: [], items: [], canonicalOverrides: [], clocks: [], sceneState: { presentPeers: [] } };
       changed = true;
+    } else {
+      if (!Array.isArray(ledger.worldState.locations)) { ledger.worldState.locations = []; changed = true; }
+      if (!Array.isArray(ledger.worldState.factions)) { ledger.worldState.factions = []; changed = true; }
+      if (!Array.isArray(ledger.worldState.items)) { ledger.worldState.items = []; changed = true; }
+      if (!Array.isArray(ledger.worldState.canonicalOverrides)) { ledger.worldState.canonicalOverrides = []; changed = true; }
+      if (!Array.isArray(ledger.worldState.clocks)) { ledger.worldState.clocks = []; changed = true; }
     }
     // 1. Purge nameless phantom peer_xxx_xxxx entries cached in IndexedDB from earlier peerId mismatch
     if (ledger.peers && typeof ledger.peers === 'object') {
@@ -1518,7 +1530,58 @@ export function createArcLedgerController({
     const latestRow = cleanedRows[cleanedRows.length - 1];
     const latestUserText = latestRow?.text || '';
 
+    const buildRecallCacheKey = () => {
+      let anchorRow = latestRow;
+      for (let i = cleanedRows.length - 1; i >= 0; i--) {
+        const msg = activeChat[cleanedRows[i].floor];
+        if (msg?.is_user) {
+          anchorRow = cleanedRows[i];
+          break;
+        }
+      }
+      const chatKey = String(ctx.chatId || activeChatId || activeLedger?.boundChatId || '');
+      const anchorFloor = anchorRow?.floor ?? -1;
+      const anchorText = String(anchorRow?.text || '').trim();
+      const archivedFloor = activeLedger?.lastArchivedFloor ?? -1;
+      return `${chatKey}|f:${anchorFloor}|a:${archivedFloor}|l:${anchorText.length}|${anchorText.slice(0, 600)}`;
+    };
+
+    const readCachedRecall = cacheKey => {
+      const now = Date.now();
+      if (lastRecallCache && lastRecallCache.key === cacheKey && now - lastRecallCache.cachedAt < RECALL_CACHE_TTL_MS) {
+        return lastRecallCache.briefing;
+      }
+      try {
+        const raw = globalThis?.sessionStorage?.getItem(RECALL_CACHE_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.key === cacheKey && now - Number(parsed.cachedAt || 0) < RECALL_CACHE_TTL_MS && parsed.briefing) {
+            lastRecallCache = parsed;
+            return parsed.briefing;
+          }
+        }
+      } catch {
+        // ignore storage access errors
+      }
+      return null;
+    };
+
+    const writeCachedRecall = (cacheKey, briefing) => {
+      if (!briefing || briefing.aborted) return;
+      const entry = { key: cacheKey, briefing, cachedAt: Date.now() };
+      lastRecallCache = entry;
+      try {
+        globalThis?.sessionStorage?.setItem(RECALL_CACHE_STORAGE_KEY, JSON.stringify(entry));
+      } catch {
+        // ignore quota/storage errors
+      }
+    };
+
+    const recallCacheKey = buildRecallCacheKey();
+    const cachedBriefing = readCachedRecall(recallCacheKey);
+
     // Fast 0ms pass for non-normal generation types (quiet / impersonate / swipe / regenerate / continue)
+    // Preserves cached subagentBriefing so swipe / regenerate / retry after 503 never loses recalled memories!
     if (type && type !== 'normal') {
       const staticRes = getOrRefreshStaticPrefix(activeLedger, getStaticCompileOptions(activeLedger));
       const dynRes = compileDynamicInjection({
@@ -1526,6 +1589,7 @@ export function createArcLedgerController({
         latestUserText,
         currentChatLength: activeChat.length,
         mode: runtimeStatus.effectiveReadMode || settings.readMode,
+        subagentBriefing: cachedBriefing || null,
         mvuMirror,
         chat: activeChat,
         options: {
@@ -1539,6 +1603,14 @@ export function createArcLedgerController({
         },
       });
       injectPrompts(ctx, staticRes.snapshot.text, dynRes.text, settings.injectionDepth ?? 1);
+      if (cachedBriefing) {
+        recordTrace({
+          kind: 'subagent_cache_hit',
+          type,
+          itemsCount: Array.isArray(cachedBriefing?.items) ? cachedBriefing.items.length : 0,
+        });
+        diagLogger.log('turn', 'recall_cache_hit', { type, itemsCount: Array.isArray(cachedBriefing?.items) ? cachedBriefing.items.length : 0 });
+      }
       return;
     }
 
@@ -1570,10 +1642,25 @@ export function createArcLedgerController({
     const { snapshot } = getOrRefreshStaticPrefix(activeLedger, staticOpts);
 
     // Step 5: Mode 2 Hybrid Subagent (+ optional Decision Router & Embedding Recall)
+    // Reuses cached briefing on 503 retry for the identical user turn.
     let subagentBriefing = null;
+    let recallReusedFromCache = false;
     const { decisionRouter, embeddingRecall } = buildEnhancementSlots();
 
     if (effectiveMode === 'hybrid_subagent') {
+      if (cachedBriefing) {
+        subagentBriefing = cachedBriefing;
+        recallReusedFromCache = true;
+        recordTrace({
+          kind: 'subagent_cache_hit',
+          type: type || 'normal',
+          itemsCount: Array.isArray(cachedBriefing?.items) ? cachedBriefing.items.length : 0,
+        });
+        diagLogger.log('turn', 'recall_cache_hit', {
+          type: type || 'normal',
+          itemsCount: Array.isArray(cachedBriefing?.items) ? cachedBriefing.items.length : 0,
+        });
+      } else {
       try {
         let routerTriggered = false;
         const gateReasons = [];
@@ -1646,6 +1733,7 @@ export function createArcLedgerController({
           runtimeStatus.recallInFlight = false;
 
           subagentBriefing = subRes;
+          writeCachedRecall(recallCacheKey, subRes);
           recordTrace({
             kind: 'subagent_recall',
             mode: effectiveMode,
@@ -1695,6 +1783,7 @@ export function createArcLedgerController({
           }
         }
       }
+      }
     }
 
     if (settings.autoHideArchivedFloors === true) {
@@ -1738,7 +1827,9 @@ export function createArcLedgerController({
     };
 
     runtimeStatus.state = visibleErrors.length > 0 ? 'error' : 'idle';
-    runtimeStatus.label = `就绪 (${lastCompiledSnapshot.staticTokens + lastCompiledSnapshot.dynamicTokens}t)`;
+    runtimeStatus.label = recallReusedFromCache
+      ? `♻️ 复用查档 (${lastCompiledSnapshot.staticTokens + lastCompiledSnapshot.dynamicTokens}t)`
+      : `就绪 (${lastCompiledSnapshot.staticTokens + lastCompiledSnapshot.dynamicTokens}t)`;
     diagLogger.log('turn', 'intercept_done', {
       type: type || 'normal',
       mode: effectiveMode,
@@ -1819,6 +1910,7 @@ export function createArcLedgerController({
           batchSize: Math.max(10, slice.length),
           customSystemPrompt: settings.customPrompts?.observer || '',
           worldInfoEntries,
+          progressClocksEnabled: settings.progressClocksEnabled === true,
           signal: ctrl.signal,
         });
 
@@ -3086,6 +3178,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     const TAB_PERSIST_KEY = 'arc_ledger_v2_last_tab';
     let activeTab = 'overview';
+    let worldSubTab = 'locations';
     try {
       const savedTab = localStorage.getItem(TAB_PERSIST_KEY);
       if (['overview', 'observations', 'peers', 'threads', 'world', 'trace'].includes(savedTab)) {
@@ -3598,6 +3691,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <label class="arc-toggle-row">
                 <span class="arc-toggle-text"><strong>出场角色世界书初始化</strong><small>填表/重填时附带角色原始设定</small></span>
                 <input type="checkbox" class="arc-toggle-input" id="arc-cfg-observer-wb-init" ${settings.observerWorldbookInit === true ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>⏳ 离线势力进度钟（暗线推演）</strong><small>默认关闭；开启后复用归档调用自动推进不在场势力进度条</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-cfg-progress-clocks" ${settings.progressClocksEnabled === true ? 'checked' : ''}/>
                 <span class="arc-toggle-track" aria-hidden="true"></span>
               </label>
               <label class="arc-toggle-row">
@@ -4653,15 +4751,69 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         `;
       } else if (activeTab === 'world') {
         const ss = ledger.worldState?.sceneState || {};
+        const locs = Array.isArray(ledger.worldState?.locations) ? ledger.worldState.locations : [];
+        const facs = Array.isArray(ledger.worldState?.factions) ? ledger.worldState.factions : [];
+        const itms = Array.isArray(ledger.worldState?.items) ? ledger.worldState.items : [];
+        const ovrs = Array.isArray(ledger.worldState?.canonicalOverrides) ? ledger.worldState.canonicalOverrides : [];
+        const clks = Array.isArray(ledger.worldState?.clocks) ? ledger.worldState.clocks : [];
+        const epochs = Array.isArray(ledger.epochs) ? ledger.epochs : [];
         const tables = Object.values(ledger.customTables || {});
         const mvu = ledger.mvuMirror || {};
+        const OVR_CAT_ZH = { death: '生死', faction: '势力', location: '地缘', status: '格局', rule: '法则' };
+        const renderHistoryHtml = hist => {
+          if (!Array.isArray(hist) || hist.length === 0) return '';
+          return `
+            <details style="margin-top:4px;">
+              <summary class="arc-muted" style="cursor:pointer;font-size:11px;">📜 查看演变历史 (${hist.length} 次变更)</summary>
+              <div style="margin-top:4px;padding-left:8px;border-left:2px solid var(--arc-border);font-size:11px;">
+                ${hist.slice().reverse().map(h => {
+                  const diffs = h?.changes && typeof h.changes === 'object'
+                    ? Object.entries(h.changes).map(([k, v]) => `${k}: ${v?.from ?? '空'} → ${v?.to ?? '空'}`).join('；')
+                    : `${h?.from ?? 0} → ${h?.to ?? 0}${h?.note ? ` (${h.note})` : ''}`;
+                  return `<div class="arc-muted">#${h?.floor ?? 0}楼：${escapeHtml(diffs)}</div>`;
+                }).join('')}
+              </div>
+            </details>
+          `;
+        };
+        const renderWorldEntityList = (kind, list) => {
+          if (!list.length) return '<div class="arc-muted">暂无记录，归档正文时自动收录，也可点右上角手动新增。</div>';
+          return list.map(entry => {
+            const metaParts = [];
+            if (entry.status) metaParts.push(`状态: ${entry.status}`);
+            if (entry.stance) metaParts.push(`立场: ${entry.stance}`);
+            if (entry.currentActivity) metaParts.push(`动向: ${entry.currentActivity}`);
+            if (entry.owner) metaParts.push(`持有者: ${displayPeerName(entry.owner)}`);
+            if (entry.origin) metaParts.push(`来历: ${entry.origin}`);
+            if (entry.relationsSummary) metaParts.push(`外交: ${entry.relationsSummary}`);
+            return `
+              <div class="arc-card" style="margin-bottom:8px;padding:10px 12px;">
+                <div class="arc-action-split" style="align-items:flex-start;">
+                  <div>
+                    <strong>${escapeHtml(entry.name || entry.id)}</strong>
+                    ${entry.userLocked ? '<span class="arc-tag gold">🔒已锁</span>' : ''}
+                    ${entry.updatedFloor != null ? `<span class="arc-tag muted">#${entry.updatedFloor}楼</span>` : ''}
+                    ${metaParts.length ? `<div class="arc-muted" style="margin-top:3px;">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
+                    ${entry.description ? `<div style="margin-top:4px;font-size:12px;">${escapeHtml(entry.description)}</div>` : ''}
+                    ${renderHistoryHtml(entry.history)}
+                  </div>
+                  <div class="arc-action-group" style="flex-shrink:0;">
+                    <button type="button" class="arc-btn arc-we-edit" data-kind="${kind}" data-id="${escapeHtml(entry.id)}" title="编辑">✏️</button>
+                    <button type="button" class="arc-btn arc-we-lock" data-kind="${kind}" data-id="${escapeHtml(entry.id)}" title="切换锁定">${entry.userLocked ? '🔓' : '🔒'}</button>
+                    <button type="button" class="arc-btn danger arc-we-del" data-kind="${kind}" data-id="${escapeHtml(entry.id)}" title="删除">🗑️</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join('');
+        };
         body.innerHTML = `
           <div class="arc-grid-2">
             <div class="arc-card">
               <div class="arc-card-title"><span>📍 当前场景与世界状态</span></div>
               <div class="arc-muted">时间: ${escapeHtml(ss.storyTime || '-')} | 地点: ${escapeHtml(ss.location || '-')} | 氛围: ${escapeHtml(ss.atmosphere || '-')}</div>
               <div class="arc-muted" style="margin-top:4px;">在场人物：${escapeHtml((ss.presentPeers || []).map(displayPeerName).join('、') || '-')}</div>
-              <div class="arc-muted" style="margin-top:4px;">地点 (${(ledger.worldState?.locations || []).length}) · 势力 (${(ledger.worldState?.factions || []).length}) · 物品 (${(ledger.worldState?.items || []).length})</div>
+              <div class="arc-muted" style="margin-top:4px;">地点 (${locs.length}) · 势力 (${facs.length}) · 物品 (${itms.length}) · 既定变更 (${ovrs.length}) · 纪元 (${epochs.length})</div>
             </div>
             <div class="arc-card">
               <div class="arc-card-title"><span>📊 MVU 只读镜像（含 Delta 去重）</span></div>
@@ -4675,6 +4827,88 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               ` : ''}
               <div class="arc-muted" style="margin-top:4px;">近期 Delta: ${escapeHtml((mvu.recentDeltas || []).slice(0, 4).map(d => (typeof d === 'string' ? d : (d?.formatted ?? (d?.path ? `${d.path}: ${d.before ?? ''} -> ${d.after ?? ''}` : JSON.stringify(d))))).join(' | ') || '无变化')}</div>
             </div>
+          </div>
+
+          <div class="arc-card">
+            <div class="arc-card-title arc-action-split">
+              <span>⚠️ 不可逆世界变更（硬覆盖开局世界书 · ${ovrs.length} 条）</span>
+              <button type="button" class="arc-btn primary" id="arc-ovr-add">＋ 新增既定变更</button>
+            </div>
+            <div class="arc-muted" style="margin-bottom:6px;">此处条目会以最高优先级注入静态前缀顶部，明确告知写文 AI 这些现实变更已覆盖开局设定（如人物死亡、城池易主、势力覆灭）。</div>
+            ${ovrs.length ? ovrs.map(o => `
+              <div class="arc-action-split" style="padding:6px 8px;border-bottom:1px dashed var(--arc-border);align-items:center;">
+                <div>
+                  <span class="arc-tag warn">${escapeHtml(OVR_CAT_ZH[o.category] || o.category || '格局')}</span>
+                  ${o.sourceFloor != null ? `<span class="arc-tag muted">#${o.sourceFloor}楼</span>` : ''}
+                  <strong>${escapeHtml(o.subject || '')}</strong>：${escapeHtml(o.summary || '')}
+                </div>
+                <div class="arc-action-group" style="flex-shrink:0;">
+                  <button type="button" class="arc-btn arc-ovr-edit" data-id="${escapeHtml(o.id)}">✏️</button>
+                  <button type="button" class="arc-btn danger arc-ovr-del" data-id="${escapeHtml(o.id)}">🗑️</button>
+                </div>
+              </div>
+            `).join('') : '<div class="arc-muted">暂无不可逆世界变更。归档重大转折时会自动提炼，也可手动添加。</div>'}
+          </div>
+
+          ${(settings.progressClocksEnabled === true || clks.length > 0) ? `
+            <div class="arc-card">
+              <div class="arc-card-title arc-action-split">
+                <span>⏳ 离线势力进度钟（${settings.progressClocksEnabled === true ? '自动推进已开' : '自动推进已关 · 仅手动管理'} · ${clks.length} 个）</span>
+                <button type="button" class="arc-btn primary" id="arc-clk-add">＋ 新建进度钟</button>
+              </div>
+              ${clks.length ? clks.map(c => {
+                const max = Math.max(1, Number(c.max) || 4);
+                const cur = Math.max(0, Math.min(max, Number(c.current) || 0));
+                const pct = Math.round((cur / max) * 100);
+                const statusBadge = c.status === 'triggered' ? '🔥已触发' : (c.status === 'paused' ? '⏸️暂停' : (c.status === 'cancelled' ? '✖️取消' : '推进中'));
+                return `
+                  <div class="arc-card" style="margin-bottom:8px;padding:10px 12px;">
+                    <div class="arc-action-split" style="align-items:center;">
+                      <div>
+                        <strong>${escapeHtml(c.name || c.id)}</strong>
+                        ${c.owner ? `<span class="arc-tag muted">${escapeHtml(c.owner)}</span>` : ''}
+                        <span class="arc-tag ${c.status === 'triggered' ? 'warn' : ''}">${statusBadge} · ${cur}/${max}</span>
+                      </div>
+                      <div class="arc-action-group">
+                        <button type="button" class="arc-btn arc-clk-step" data-id="${escapeHtml(c.id)}" data-delta="-1" title="回退1格">-1</button>
+                        <button type="button" class="arc-btn primary arc-clk-step" data-id="${escapeHtml(c.id)}" data-delta="1" title="推进1格">+1</button>
+                        <button type="button" class="arc-btn arc-clk-pause" data-id="${escapeHtml(c.id)}" title="暂停/恢复">${c.status === 'paused' ? '▶️' : '⏸️'}</button>
+                        <button type="button" class="arc-btn danger arc-clk-del" data-id="${escapeHtml(c.id)}" title="删除">🗑️</button>
+                      </div>
+                    </div>
+                    <div style="height:6px;background:var(--arc-border);border-radius:999px;overflow:hidden;margin:6px 0;">
+                      <div style="width:${pct}%;height:100%;background:${c.status === 'triggered' ? 'var(--arc-danger)' : 'var(--arc-accent)'};transition:width .2s;"></div>
+                    </div>
+                    ${c.triggerEffect ? `<div class="arc-muted" style="font-size:12px;">满格后果：${escapeHtml(c.triggerEffect)}</div>` : ''}
+                    ${renderHistoryHtml(c.history)}
+                  </div>
+                `;
+              }).join('') : '<div class="arc-muted">暂无暗线进度钟。开启后归档时自动建立/推进，也可手动新建。</div>'}
+            </div>
+          ` : ''}
+
+          <div class="arc-card">
+            <div class="arc-card-title arc-action-split">
+              <span>🌍 世界实体演化档案</span>
+              ${worldSubTab !== 'epochs' ? `<button type="button" class="arc-btn primary" id="arc-we-add" data-kind="${worldSubTab}">＋ 新增${worldSubTab === 'locations' ? '地点' : (worldSubTab === 'factions' ? '势力' : '物品')}</button>` : ''}
+            </div>
+            <div class="arc-action-group" style="margin-bottom:10px;">
+              <button type="button" class="arc-btn ${worldSubTab === 'locations' ? 'primary' : ''}" data-world-subtab="locations">🗺️ 地点 (${locs.length})</button>
+              <button type="button" class="arc-btn ${worldSubTab === 'factions' ? 'primary' : ''}" data-world-subtab="factions">🏛️ 势力 (${facs.length})</button>
+              <button type="button" class="arc-btn ${worldSubTab === 'items' ? 'primary' : ''}" data-world-subtab="items">🎒 物品 (${itms.length})</button>
+              <button type="button" class="arc-btn ${worldSubTab === 'epochs' ? 'primary' : ''}" data-world-subtab="epochs">📜 纪元编年 (${epochs.length})</button>
+            </div>
+            ${worldSubTab === 'locations' ? renderWorldEntityList('locations', locs) : ''}
+            ${worldSubTab === 'factions' ? renderWorldEntityList('factions', facs) : ''}
+            ${worldSubTab === 'items' ? renderWorldEntityList('items', itms) : ''}
+            ${worldSubTab === 'epochs' ? (epochs.length ? epochs.map(ep => `
+              <div class="arc-card" style="margin-bottom:8px;padding:10px 12px;">
+                <div><strong>${escapeHtml(ep.title || ep.id || '篇章')}</strong> <span class="arc-tag muted">#${ep.startFloor ?? 0}~${ep.endFloor ?? 0}楼</span></div>
+                <div style="margin-top:4px;font-size:12px;">${escapeHtml(ep.summary || '')}</div>
+                ${Array.isArray(ep.keyTurns) && ep.keyTurns.length ? `<div class="arc-muted" style="margin-top:3px;font-size:11px;">关键转折：${escapeHtml(ep.keyTurns.join('、'))}</div>` : ''}
+                ${Array.isArray(ep.consequences) && ep.consequences.length ? `<div class="arc-muted" style="margin-top:2px;font-size:11px;">后续影响：${escapeHtml(ep.consequences.join('、'))}</div>` : ''}
+              </div>
+            `).join('') : '<div class="arc-muted">暂无纪元压缩篇章（当活跃观察超出预算阈值或手动压缩篇章后生成）。</div>') : ''}
           </div>
 
           <div class="arc-card">
@@ -5036,6 +5270,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           skipLatestFloor: Boolean(backdrop.querySelector('#arc-cfg-skip-latest')?.checked),
           autoRefreshStaticPrefix: Boolean(backdrop.querySelector('#arc-cfg-auto-refresh-static')?.checked),
           observerWorldbookInit: Boolean(backdrop.querySelector('#arc-cfg-observer-wb-init')?.checked),
+          progressClocksEnabled: backdrop.querySelector('#arc-cfg-progress-clocks') ? Boolean(backdrop.querySelector('#arc-cfg-progress-clocks').checked) : (prev.progressClocksEnabled === true),
           autoCheckUpdate: backdrop.querySelector('#arc-cfg-auto-check-update') ? Boolean(backdrop.querySelector('#arc-cfg-auto-check-update').checked) : (prev.autoCheckUpdate !== false),
           autoInstallUpdate: backdrop.querySelector('#arc-cfg-auto-install-update') ? Boolean(backdrop.querySelector('#arc-cfg-auto-install-update').checked) : (prev.autoInstallUpdate === true),
           showFloatingOrb: backdrop.querySelector('#arc-cfg-show-orb') ? Boolean(backdrop.querySelector('#arc-cfg-show-orb').checked) : (prev.showFloatingOrb !== false),
@@ -6052,6 +6287,180 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       });
 
       // Tab 5 handlers
+      backdrop.querySelectorAll('[data-world-subtab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          worldSubTab = btn.dataset.worldSubtab || 'locations';
+          render();
+        });
+      });
+      const persistWorldEdit = async cur => {
+        cur.staticPrefixSnapshot = null;
+        cur.updatedAt = Date.now();
+        await controller.saveActiveLedger();
+        render();
+      };
+      backdrop.querySelector('#arc-ovr-add')?.addEventListener('click', async () => {
+        const cur = controller.getActiveLedger();
+        if (!cur) return;
+        const subject = prompt('变更主体（如：沈青砚 / 扬州城 / 东林党）：', '');
+        if (!subject || !subject.trim()) return;
+        const summary = prompt('不可逆既定事实（将硬覆盖开局世界书）：', '');
+        if (!summary || !summary.trim()) return;
+        const cat = prompt('分类（death / faction / location / status / rule）：', 'status') || 'status';
+        if (!Array.isArray(cur.worldState.canonicalOverrides)) cur.worldState.canonicalOverrides = [];
+        cur.worldState.canonicalOverrides.push({
+          id: generateShortUid('ovr'),
+          subject: subject.trim(),
+          summary: summary.trim(),
+          category: ['death', 'faction', 'location', 'status', 'rule'].includes(cat.trim()) ? cat.trim() : 'status',
+          active: true,
+          sourceFloor: cur.lastArchivedFloor ?? 0,
+          updatedFloor: cur.lastArchivedFloor ?? 0,
+          lockedFields: [],
+          fieldLockFloors: {},
+          userLocked: true,
+        });
+        await persistWorldEdit(cur);
+      });
+      backdrop.querySelectorAll('.arc-ovr-edit').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const cur = controller.getActiveLedger();
+          const item = (cur?.worldState?.canonicalOverrides || []).find(o => o.id === btn.dataset.id);
+          if (!item) return;
+          const next = prompt('修改不可逆变更内容：', item.summary || '');
+          if (next === null || !next.trim()) return;
+          item.summary = next.trim();
+          item.userLocked = true;
+          await persistWorldEdit(cur);
+        });
+      });
+      backdrop.querySelectorAll('.arc-ovr-del').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const cur = controller.getActiveLedger();
+          if (!cur || !Array.isArray(cur.worldState?.canonicalOverrides)) return;
+          cur.worldState.canonicalOverrides = cur.worldState.canonicalOverrides.filter(o => o.id !== btn.dataset.id);
+          await persistWorldEdit(cur);
+        });
+      });
+      backdrop.querySelector('#arc-clk-add')?.addEventListener('click', async () => {
+        const cur = controller.getActiveLedger();
+        if (!cur) return;
+        const name = prompt('进度钟名称（例：叛军合围 / 粮价暴涨）：', '');
+        if (!name || !name.trim()) return;
+        const owner = prompt('关联势力（可留空）：', '') || '';
+        const max = Math.max(2, Math.min(12, Math.floor(Number(prompt('总格数（2~12，默认 4）：', '4')) || 4)));
+        const effect = prompt('满格触发后果：', '') || '';
+        if (!Array.isArray(cur.worldState.clocks)) cur.worldState.clocks = [];
+        cur.worldState.clocks.push({
+          id: generateShortUid('clk'),
+          name: name.trim(),
+          owner: owner.trim(),
+          current: 0,
+          max,
+          triggerEffect: effect.trim(),
+          status: 'active',
+          sourceFloor: cur.lastArchivedFloor ?? 0,
+          updatedFloor: cur.lastArchivedFloor ?? 0,
+          triggeredFloor: null,
+          history: [{ floor: cur.lastArchivedFloor ?? 0, from: 0, to: 0, prevStatus: 'active', nextStatus: 'active', note: '手动新建' }],
+          lockedFields: [],
+          fieldLockFloors: {},
+          userLocked: false,
+        });
+        await persistWorldEdit(cur);
+      });
+      backdrop.querySelectorAll('.arc-clk-step').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const cur = controller.getActiveLedger();
+          const clk = (cur?.worldState?.clocks || []).find(c => c.id === btn.dataset.id);
+          if (!clk) return;
+          const delta = Number(btn.dataset.delta) || 0;
+          const prev = Number(clk.current) || 0;
+          const prevStatus = clk.status || 'active';
+          const next = Math.max(0, Math.min(clk.max || 4, prev + delta));
+          clk.current = next;
+          clk.status = next >= (clk.max || 4) ? 'triggered' : (prevStatus === 'triggered' ? 'active' : prevStatus);
+          if (!Array.isArray(clk.history)) clk.history = [];
+          clk.history.push({ floor: cur.lastArchivedFloor ?? 0, from: prev, to: next, prevStatus, nextStatus: clk.status, note: '手动调整' });
+          await persistWorldEdit(cur);
+        });
+      });
+      backdrop.querySelectorAll('.arc-clk-pause').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const cur = controller.getActiveLedger();
+          const clk = (cur?.worldState?.clocks || []).find(c => c.id === btn.dataset.id);
+          if (!clk) return;
+          clk.status = clk.status === 'paused' ? 'active' : 'paused';
+          await persistWorldEdit(cur);
+        });
+      });
+      backdrop.querySelectorAll('.arc-clk-del').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const cur = controller.getActiveLedger();
+          if (!cur || !Array.isArray(cur.worldState?.clocks)) return;
+          cur.worldState.clocks = cur.worldState.clocks.filter(c => c.id !== btn.dataset.id);
+          await persistWorldEdit(cur);
+        });
+      });
+      backdrop.querySelector('#arc-we-add')?.addEventListener('click', async e => {
+        const cur = controller.getActiveLedger();
+        const kind = e.currentTarget.dataset.kind;
+        if (!cur || !['locations', 'factions', 'items'].includes(kind)) return;
+        const label = kind === 'locations' ? '地点' : (kind === 'factions' ? '势力' : '物品');
+        const name = prompt(`新增${label}名称：`, '');
+        if (!name || !name.trim()) return;
+        const status = prompt(`${label}当前状态（可留空，如：正常/已毁/戒严/遗失）：`, '') || '';
+        const description = prompt(`${label}说明/现状：`, '') || '';
+        if (!Array.isArray(cur.worldState[kind])) cur.worldState[kind] = [];
+        cur.worldState[kind].push({
+          id: generateShortUid('w'),
+          name: name.trim(),
+          ...(status.trim() ? { status: status.trim() } : {}),
+          ...(description.trim() ? { description: description.trim() } : {}),
+          sourceFloor: cur.lastArchivedFloor ?? 0,
+          updatedFloor: cur.lastArchivedFloor ?? 0,
+          history: [],
+          lockedFields: [],
+          fieldLockFloors: {},
+          userLocked: false,
+        });
+        await persistWorldEdit(cur);
+      });
+      backdrop.querySelectorAll('.arc-we-edit').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const cur = controller.getActiveLedger();
+          const kind = btn.dataset.kind;
+          const entry = (cur?.worldState?.[kind] || []).find(x => x.id === btn.dataset.id);
+          if (!entry) return;
+          const nextStatus = prompt('修改当前状态（status）：', entry.status || '');
+          if (nextStatus === null) return;
+          const nextDesc = prompt('修改说明/现状（description）：', entry.description || '');
+          if (nextDesc === null) return;
+          entry.status = nextStatus.trim();
+          entry.description = nextDesc.trim();
+          await persistWorldEdit(cur);
+        });
+      });
+      backdrop.querySelectorAll('.arc-we-lock').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const cur = controller.getActiveLedger();
+          const kind = btn.dataset.kind;
+          const entry = (cur?.worldState?.[kind] || []).find(x => x.id === btn.dataset.id);
+          if (!entry) return;
+          entry.userLocked = !entry.userLocked;
+          await persistWorldEdit(cur);
+        });
+      });
+      backdrop.querySelectorAll('.arc-we-del').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const cur = controller.getActiveLedger();
+          const kind = btn.dataset.kind;
+          if (!cur || !Array.isArray(cur.worldState?.[kind])) return;
+          cur.worldState[kind] = cur.worldState[kind].filter(x => x.id !== btn.dataset.id);
+          await persistWorldEdit(cur);
+        });
+      });
+
       backdrop.querySelector('#arc-wizard-propose')?.addEventListener('click', async () => {
         const userRequest = backdrop.querySelector('#arc-wizard-req')?.value?.trim() || '';
         schemaWizardStatus = '⏳ 正在分析角色卡与需求并生成建表提案...';
@@ -6942,7 +7351,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261216-10';
+  const UI_BUILD_ID = '20261216-11';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

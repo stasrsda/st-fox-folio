@@ -582,6 +582,7 @@ function upsertWorldCollectionEntry(collection, rawEntry, allowedFields, floorNu
       id,
       sourceFloor: rawEntry.sourceFloor !== undefined ? rawEntry.sourceFloor : floorNum,
       updatedFloor: floorNum,
+      history: Array.isArray(rawEntry.history) ? deepClone(rawEntry.history).slice(-30) : [],
       lockedFields: Array.isArray(rawEntry.lockedFields) ? dedupeStrings(rawEntry.lockedFields) : [],
       fieldLockFloors: {},
       userLocked: Boolean(rawEntry.userLocked),
@@ -593,7 +594,191 @@ function upsertWorldCollectionEntry(collection, rawEntry, allowedFields, floorNu
     return;
   }
   if (existing.userLocked === true) return;
+  const changes = {};
+  for (const f of allowedFields) {
+    if (rawEntry[f] === undefined) continue;
+    if (isFieldLocked(existing, f)) continue;
+    const prevVal = existing[f];
+    const nextVal = rawEntry[f];
+    const same = JSON.stringify(prevVal ?? null) === JSON.stringify(nextVal ?? null);
+    if (!same) {
+      changes[f] = { from: prevVal !== undefined ? deepClone(prevVal) : null, to: deepClone(nextVal) };
+    }
+  }
   applyUnlockedFields(existing, rawEntry, allowedFields);
+  if (Object.keys(changes).length > 0 && Number.isFinite(floorNum)) {
+    if (!Array.isArray(existing.history)) existing.history = [];
+    const lastH = existing.history[existing.history.length - 1];
+    if (lastH && lastH.floor === floorNum && lastH.changes && typeof lastH.changes === 'object') {
+      for (const [k, v] of Object.entries(changes)) {
+        if (!lastH.changes[k]) {
+          lastH.changes[k] = v;
+        } else {
+          lastH.changes[k].to = v.to;
+        }
+      }
+    } else {
+      existing.history.push({ floor: floorNum, changes });
+      if (existing.history.length > 30) existing.history = existing.history.slice(-30);
+    }
+  }
+  if (Number.isFinite(floorNum)) {
+    existing.updatedFloor = Math.max(existing.updatedFloor ?? -1, floorNum);
+  }
+}
+
+const VALID_OVERRIDE_CATEGORIES = new Set(['death', 'faction', 'location', 'status', 'rule']);
+
+function upsertCanonicalOverride(ledger, rawOverride, floorNum) {
+  if (!rawOverride || typeof rawOverride !== 'object') return;
+  if (rawOverride.frame && rawOverride.frame !== 'present') return;
+  const summary = String(rawOverride.summary || rawOverride.fact || '').trim();
+  if (!summary) return;
+  if (!Array.isArray(ledger.worldState.canonicalOverrides)) {
+    ledger.worldState.canonicalOverrides = [];
+  }
+  const list = ledger.worldState.canonicalOverrides;
+  const subject = String(rawOverride.subject || '').trim();
+  const category = VALID_OVERRIDE_CATEGORIES.has(rawOverride.category) ? rawOverride.category : 'status';
+  const existing = list.find(item =>
+    (rawOverride.id && item.id === rawOverride.id) ||
+    (subject && item.subject && item.subject.toLowerCase() === subject.toLowerCase() && item.category === category) ||
+    item.summary === summary,
+  );
+  if (!existing) {
+    list.push({
+      id: rawOverride.id || generateShortUid('ovr'),
+      subject: subject || summary.slice(0, 16),
+      summary,
+      category,
+      active: rawOverride.active !== false,
+      sourceFloor: rawOverride.sourceFloor !== undefined ? rawOverride.sourceFloor : floorNum,
+      updatedFloor: floorNum,
+      lockedFields: [],
+      fieldLockFloors: {},
+      userLocked: Boolean(rawOverride.userLocked),
+    });
+    return;
+  }
+  if (existing.userLocked === true) return;
+  applyUnlockedFields(existing, {
+    subject: subject || existing.subject,
+    summary,
+    category,
+    ...(rawOverride.active !== undefined ? { active: Boolean(rawOverride.active) } : {}),
+  }, ['subject', 'summary', 'category', 'active']);
+  if (Number.isFinite(floorNum)) {
+    existing.updatedFloor = Math.max(existing.updatedFloor ?? -1, floorNum);
+  }
+}
+
+const VALID_CLOCK_STATUSES = new Set(['active', 'triggered', 'paused', 'cancelled']);
+
+function applyClockUpdate(ledger, rawClock, floorNum) {
+  if (!rawClock || typeof rawClock !== 'object') return;
+  if (rawClock.frame && rawClock.frame !== 'present') return;
+  if (!Array.isArray(ledger.worldState.clocks)) {
+    ledger.worldState.clocks = [];
+  }
+  const list = ledger.worldState.clocks;
+  const name = String(rawClock.name || rawClock.title || '').trim();
+  const existing = list.find(c =>
+    (rawClock.id && c.id === rawClock.id) ||
+    (name && c.name && c.name.toLowerCase() === name.toLowerCase()),
+  );
+  if (!existing) {
+    if (!name) return;
+    const maxVal = Math.max(2, Math.min(12, Math.floor(Number(rawClock.max) || 4)));
+    const initCur = Math.max(0, Math.min(maxVal, Math.floor(Number(rawClock.current ?? rawClock.delta ?? 1) || 0)));
+    const status = VALID_CLOCK_STATUSES.has(rawClock.status)
+      ? rawClock.status
+      : (initCur >= maxVal ? 'triggered' : 'active');
+    const created = {
+      id: rawClock.id || generateShortUid('clk'),
+      name,
+      owner: String(rawClock.owner || rawClock.faction || '').trim(),
+      current: initCur,
+      max: maxVal,
+      triggerEffect: String(rawClock.triggerEffect || rawClock.consequence || '').trim(),
+      status,
+      sourceFloor: rawClock.sourceFloor !== undefined ? rawClock.sourceFloor : floorNum,
+      updatedFloor: floorNum,
+      triggeredFloor: status === 'triggered' ? floorNum : null,
+      history: [{ floor: floorNum, from: 0, to: initCur, prevStatus: 'active', nextStatus: status, note: String(rawClock.note || '新建进度钟').trim() }],
+      lockedFields: [],
+      fieldLockFloors: {},
+      userLocked: Boolean(rawClock.userLocked),
+    };
+    list.push(created);
+    return;
+  }
+  if (existing.userLocked === true) return;
+  const prevCurrent = Number(existing.current) || 0;
+  const prevStatus = existing.status || 'active';
+  const maxVal = rawClock.max !== undefined && !isFieldLocked(existing, 'max')
+    ? Math.max(2, Math.min(12, Math.floor(Number(rawClock.max) || existing.max || 4)))
+    : (existing.max || 4);
+  existing.max = maxVal;
+
+  let nextCurrent = prevCurrent;
+  if (!isFieldLocked(existing, 'current')) {
+    if (rawClock.current !== undefined && Number.isFinite(Number(rawClock.current))) {
+      nextCurrent = Math.max(0, Math.min(maxVal, Math.floor(Number(rawClock.current))));
+    } else if (rawClock.delta !== undefined && Number.isFinite(Number(rawClock.delta))) {
+      nextCurrent = Math.max(0, Math.min(maxVal, prevCurrent + Math.trunc(Number(rawClock.delta))));
+    }
+  }
+  let nextStatus = prevStatus;
+  if (!isFieldLocked(existing, 'status')) {
+    if (VALID_CLOCK_STATUSES.has(rawClock.status)) {
+      nextStatus = rawClock.status;
+    } else if (nextCurrent >= maxVal && prevStatus === 'active') {
+      nextStatus = 'triggered';
+    } else if (nextCurrent < maxVal && prevStatus === 'triggered') {
+      nextStatus = 'active';
+    }
+  }
+  if (rawClock.owner !== undefined && !isFieldLocked(existing, 'owner')) {
+    existing.owner = String(rawClock.owner || '').trim();
+  }
+  if (rawClock.triggerEffect !== undefined && !isFieldLocked(existing, 'triggerEffect')) {
+    existing.triggerEffect = String(rawClock.triggerEffect || '').trim();
+  }
+  existing.current = nextCurrent;
+  existing.status = nextStatus;
+  if (nextStatus === 'triggered' && prevStatus !== 'triggered') {
+    existing.triggeredFloor = floorNum;
+    const obsId = `obs_clock_${existing.id}_${floorNum}`;
+    if (!ledger.observations.some(o => o.id === obsId)) {
+      ledger.observations.push({
+        id: obsId,
+        sourceFloor: floorNum,
+        category: 'event',
+        frame: 'present',
+        visibility: 'spoken',
+        knownBy: ['user'],
+        fact: `【暗线爆发】${existing.name}（${existing.current}/${existing.max}）：${existing.triggerEffect || '进度钟已满格触发'}`,
+        salience: 0.85,
+        archived: false,
+        quoteRefs: [],
+        lockedFields: [],
+        fieldLockFloors: {},
+        userLocked: false,
+      });
+    }
+  }
+  if (nextCurrent !== prevCurrent || nextStatus !== prevStatus || rawClock.note) {
+    if (!Array.isArray(existing.history)) existing.history = [];
+    existing.history.push({
+      floor: floorNum,
+      from: prevCurrent,
+      to: nextCurrent,
+      prevStatus,
+      nextStatus,
+      note: String(rawClock.note || '').trim(),
+    });
+    if (existing.history.length > 30) existing.history = existing.history.slice(-30);
+  }
   if (Number.isFinite(floorNum)) {
     existing.updatedFloor = Math.max(existing.updatedFloor ?? -1, floorNum);
   }
@@ -736,6 +921,8 @@ export function createEmptyLedger({ ledgerId, boundChatId } = {}) {
       locations: [],
       factions: [],
       items: [],
+      canonicalOverrides: [],
+      clocks: [],
     },
     mvuMirror: {
       detected: false,
@@ -1039,9 +1226,77 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
         if (item.updatedFloor != null && item.updatedFloor >= cutoff) {
           item.updatedFloor = Math.max(sf ?? -1, cutoff - 1);
         }
+        if (Array.isArray(item.history) && item.history.length > 0) {
+          const toRevert = item.history.filter(h => h && h.floor >= cutoff).reverse();
+          for (const h of toRevert) {
+            if (h.changes && typeof h.changes === 'object') {
+              for (const [field, diff] of Object.entries(h.changes)) {
+                if (dropLocked || !hasGlobalFieldLock(item, field)) {
+                  if (diff.from === null || diff.from === undefined) {
+                    delete item[field];
+                  } else {
+                    item[field] = deepClone(diff.from);
+                  }
+                }
+              }
+            }
+          }
+          item.history = item.history.filter(h => !h || h.floor < cutoff);
+        }
         kept.push(item);
       }
       ledger.worldState[key] = kept;
+    }
+
+    if (Array.isArray(ledger.worldState.canonicalOverrides)) {
+      const keptOvr = [];
+      for (const ovr of ledger.worldState.canonicalOverrides) {
+        const sf = ovr?.sourceFloor;
+        if (sf !== null && sf !== undefined && sf >= cutoff) {
+          if (dropLocked || !hasAnyLock(ovr)) {
+            removedCount++;
+            continue;
+          }
+        }
+        if (ovr.updatedFloor != null && ovr.updatedFloor >= cutoff) {
+          ovr.updatedFloor = Math.max(sf ?? -1, cutoff - 1);
+        }
+        keptOvr.push(ovr);
+      }
+      ledger.worldState.canonicalOverrides = keptOvr;
+    }
+
+    if (Array.isArray(ledger.worldState.clocks)) {
+      const keptClocks = [];
+      for (const clk of ledger.worldState.clocks) {
+        const sf = clk?.sourceFloor;
+        if (sf !== null && sf !== undefined && sf >= cutoff) {
+          if (dropLocked || !hasAnyLock(clk)) {
+            removedCount++;
+            continue;
+          }
+        }
+        if (Array.isArray(clk.history) && clk.history.length > 0) {
+          const toRevert = clk.history.filter(h => h && h.floor >= cutoff).reverse();
+          for (const h of toRevert) {
+            if (dropLocked || !hasGlobalFieldLock(clk, 'current')) {
+              clk.current = h.from;
+            }
+            if (dropLocked || !hasGlobalFieldLock(clk, 'status')) {
+              clk.status = h.prevStatus || 'active';
+            }
+          }
+          clk.history = clk.history.filter(h => !h || h.floor < cutoff);
+        }
+        if (clk.triggeredFloor != null && clk.triggeredFloor >= cutoff) {
+          clk.triggeredFloor = null;
+        }
+        if (clk.updatedFloor != null && clk.updatedFloor >= cutoff) {
+          clk.updatedFloor = Math.max(sf ?? -1, cutoff - 1);
+        }
+        keptClocks.push(clk);
+      }
+      ledger.worldState.clocks = keptClocks;
     }
 
     const ss = ledger.worldState.sceneState;
@@ -1563,7 +1818,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       }
       if (Array.isArray(wu.factions)) {
         for (const fac of wu.factions) {
-          upsertWorldCollectionEntry(ledger.worldState.factions, fac, ['name', 'stance', 'relationsSummary', 'currentActivity', 'description'], floorNum);
+          upsertWorldCollectionEntry(ledger.worldState.factions, fac, ['name', 'status', 'stance', 'relationsSummary', 'currentActivity', 'description'], floorNum);
         }
       }
       if (Array.isArray(wu.items)) {
@@ -1571,8 +1826,20 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
           const normalizedItem = itm && typeof itm === 'object'
             ? { ...itm, ...(itm.owner ? { owner: resolveCanonicalPeerId(ledger, itm.owner) } : {}) }
             : itm;
-          upsertWorldCollectionEntry(ledger.worldState.items, normalizedItem, ['name', 'owner', 'origin', 'secrets', 'triggerMeaning', 'description'], floorNum);
+          upsertWorldCollectionEntry(ledger.worldState.items, normalizedItem, ['name', 'status', 'owner', 'origin', 'secrets', 'triggerMeaning', 'description'], floorNum);
         }
+      }
+      const rawOverrides = Array.isArray(wu.canonicalOverrides)
+        ? wu.canonicalOverrides
+        : (Array.isArray(wu.canonical_overrides) ? wu.canonical_overrides : []);
+      for (const ovr of rawOverrides) {
+        upsertCanonicalOverride(ledger, ovr, floorNum);
+      }
+      const rawClocks = Array.isArray(wu.clockUpdates)
+        ? wu.clockUpdates
+        : (Array.isArray(wu.clocks) ? wu.clocks : []);
+      for (const clk of rawClocks) {
+        applyClockUpdate(ledger, clk, floorNum);
       }
     }
 
@@ -1812,6 +2079,12 @@ function findEntityForLock(ledger, kind, id) {
     case 'item':
     case 'items':
       return (ledger.worldState?.items || []).find(x => x.id === id) || null;
+    case 'canonicalOverride':
+    case 'canonicalOverrides':
+      return (ledger.worldState?.canonicalOverrides || []).find(x => x.id === id) || null;
+    case 'clock':
+    case 'clocks':
+      return (ledger.worldState?.clocks || []).find(x => x.id === id) || null;
     case 'sceneState':
     case 'scene_state':
       return ledger.worldState?.sceneState || null;

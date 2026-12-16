@@ -283,14 +283,16 @@ function formatCustomTableRows(table, mvuSets) {
 }
 
 const STATIC_SECTION_HEADERS = Object.freeze({
+  overrides: '【⚠️ 已发生不可逆世界变更（优先级严格高于开局角色卡与原世界书设定）】',
   epochs: '【宏观篇章骨架】',
   observations: '【高保真核心记忆（滑窗外与置顶）】',
   peers: '【在场与核心人物档案及关系图谱】',
   threads: '【未完线程与悬念】',
+  clocks: '【⏳ 世界暗线进度钟（可结合剧情时机通过传闻/信使自然引出）】',
   world: '【静态世界设定与自定义状态表】',
 });
 
-const STATIC_SECTION_ORDER = ['epochs', 'observations', 'peers', 'threads', 'world'];
+const STATIC_SECTION_ORDER = ['overrides', 'epochs', 'observations', 'peers', 'threads', 'clocks', 'world'];
 
 function renderStaticPrefixText(acceptedBlocks) {
   if (acceptedBlocks.length === 0) return '';
@@ -334,6 +336,17 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
 
   const candidates = [];
   let orderSeq = 0;
+
+  // Priority 0: Irreversible canonical world overrides (always outranks opening card & static worldbook)
+  const overrides = Array.isArray(safeLedger.worldState?.canonicalOverrides)
+    ? safeLedger.worldState.canonicalOverrides.filter(o => o && o.active !== false && o.summary)
+    : [];
+  for (const ovr of overrides) {
+    const floorTag = ovr.sourceFloor != null ? `#${ovr.sourceFloor}楼` : '全局';
+    const catTag = ovr.category || 'status';
+    const text = `- [${catTag}|${floorTag}] ${ovr.subject ? `${ovr.subject}：` : ''}${ovr.summary}`;
+    candidates.push({ priority: 0, subPriority: 0, orderIndex: orderSeq++, section: 'overrides', text });
+  }
 
   // Priority 1: Epochs skeleton
   const epochs = Array.isArray(safeLedger.epochs) ? [...safeLedger.epochs] : [];
@@ -435,6 +448,25 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
       section: 'threads',
       text: formatThreadLine(safeLedger, th),
     });
+  }
+
+  // Priority 4.5: Progress Clocks (only when explicitly enabled in settings)
+  if (options?.progressClocksEnabled === true) {
+    const visibleClocks = (Array.isArray(safeLedger.worldState?.clocks) ? safeLedger.worldState.clocks : [])
+      .filter(c => c && (c.status === 'active' || c.status === 'triggered'))
+      .sort((a, b) => (a.status === 'triggered' ? 0 : 1) - (b.status === 'triggered' ? 0 : 1));
+    for (const clk of visibleClocks) {
+      const ownerTag = clk.owner ? `(${clk.owner})` : '';
+      const statusTag = clk.status === 'triggered' ? '🔥已满格触发' : '推进中';
+      const effectTag = clk.triggerEffect ? ` | 满格后果:${clk.triggerEffect}` : '';
+      candidates.push({
+        priority: 4,
+        subPriority: clk.status === 'triggered' ? 2 : 3,
+        orderIndex: orderSeq++,
+        section: 'clocks',
+        text: `- [${statusTag}|${clk.current ?? 0}/${clk.max ?? 4}] ${clk.name || clk.id}${ownerTag}${effectTag}`,
+      });
+    }
   }
 
   // Priority 5: Static world tables (never sceneState!) & customTables (respecting disabledBuiltins & mvuTrackedKeys)

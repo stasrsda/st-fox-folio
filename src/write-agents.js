@@ -349,8 +349,8 @@ async function consultDecisionRouter({
   return { proceed: true, draft: enforceNonPresentGuard(audited) };
 }
 
-export function buildObserverSystemPrompt(isMultiFloor = true) {
-  return [
+export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksEnabled = false } = {}) {
+  const lines = [
     '你是角色扮演记忆系统的「异步观察员 (Observer)」。请严格基于给定的已清洗楼层文本提取客观事实增量，仅输出合法 JSON，严禁输出文学描写、抒情套话或多余解释。',
     '核心规则：',
     '1. 严禁虚构台词或引用：优先使用句子编号 quoteRefs（如 "M0.S1"），若提供 quotes 则必须逐字摘自正文，不得改写或引用被剥离的思考内容。',
@@ -358,11 +358,18 @@ export function buildObserverSystemPrompt(isMultiFloor = true) {
     '3. 严格标注信息边界 visibility（spoken | private_to_subset | inner_only）与 knownBy（确切知晓该事实的角色 ID 列表，含 "user"）。若未在 knownBy 中的角色对该事实持有误信/传闻/推断，请填写可选字段 beliefOverrides（{ "<peerId>": { "content": "该角色误以为/听到的版本", "sourceType": "rumor_false|hearsay|inferred|distorted" } }）；若已获真相的知情角色另听闻冲突传闻，请填写可选字段 conflictRumors（{ "<peerId>": [{ "content": "冲突传闻内容", "sourceType": "hearsay|rumor_false" }] }）。若本楼新事实明确替代/推翻某条过时状态或旧事实，可填写可选字段 supersedesObsIds（["obs_旧ID"]）；若某角色此前的误信/假传闻在本楼被澄清，可填写可选字段 resolvesBeliefs（[{ "obsId": "obs_旧ID", "peerIds": ["peer_id"] }]）。',
     '4. 档案白话硬规范（禁八股）：fact、心境、态度、心结必须用平实客观的史官/刑侦档案短语，只记录具体言行、筹码与立场，严禁网文腔、成语堆砌或心理套话（❌「心中五味杂陈」「神色莫测」「一丝不易察觉的涟漪」→ ✅「因药库欠银戒备，暂观望」「当面答应借粮，要求三日后立字据」）。',
     '5. observations[] 每项必填字段：{ "id": "obs_<楼层>_<序号>", "category": "event|promise|secret|state", "frame": "present", "visibility": "spoken|private_to_subset|inner_only", "knownBy": ["user", ...], "fact": "必填，一句完整客观事实摘要（严禁留空或改用其他字段名）", "quoteRefs": ["M0.S1"] }；可选字段："salience": 0.0~1.0（情感/剧情冲击度，日常 0.2~0.4，定情/背叛/生死/立誓等里程碑 0.85~1.0）。短用户消息（1~2句）最多提炼 1 条观察，严禁拆成重复条目。peerSignals[] 每项必须使用 "id"（优先复用 knownPeers 中的 id）和 "name"（角色名），不得改用 peerId 或留空；可选内置字段 "appearance"（外貌、衣着、饰物与体态详细特征：若该角色为新人物，或 knownPeers 中其 hasAppearance 为 false 且本楼出场/提及并在 matchedWorldbookEntries 或正文中有外貌设定，请尽量完整摘录填入；若 hasAppearance 已为 true，仅在发生换装/受伤/体态演变时更新完整新状态，系统会自动留存历史变化，无变化时请留空不输出）；剧情中新出现且有正式姓名/明确身份的新人物可自动收录（默认 tier: "transient"），无名龙套（如「两个婆子」「路人」「衙役甲」）严禁建档。更新 customTableOps 中的长文本描写列时，已有详尽描写仅追加/更新变化，切勿覆盖缩写成一句概括。',
+    '6. 世界演化与不可逆变更：worldUpdates 可包含 sceneState、locations、factions、items（可带 status 字段标记现状如 active/destroyed/disbanded/lost，系统自动留存变更历史）以及 canonicalOverrides[]（仅当发生推翻开局世界书设定的不可逆重大现实变化时输出，如重要人物死亡、城池陷落、势力覆灭、主角身份/官职巨变：{ "subject": "实体名", "category": "death|faction|location|status|rule", "summary": "一句客观既定事实" }，日常小事切勿填入）。',
+  ];
+  if (progressClocksEnabled) {
+    lines.push('7. 离线势力进度钟（已开启）：worldUpdates.clockUpdates[] 可根据本批次的时间跨度与局势演变，推进/回退已有 activeClocks 或新建关键暗线时钟：{ "id": "已有ID或留空新建", "name": "暗线名", "owner": "关联势力", "delta": 1, "max": 6, "triggerEffect": "满格后果", "status": "active|paused|cancelled", "note": "推进/变化原因" }。仅在时间明显流逝或相关局势推进时才变动，无进展则不输出。');
+  }
+  lines.push(
     isMultiFloor
-      ? '6. 本次为多楼层批量提取，请按 { "floors": [ { "floor": 楼层号, "frame": "...", "peerSignals": [], "observations": [], "relations": [], "threads": [], "worldUpdates": {}, "customTableOps": [] } ] } 格式输出，且必须覆盖输入 floors 中的每一楼。'
-      : '6. 本次为单楼层提取，请按 { "frame": "...", "peerSignals": [], "observations": [], "relations": [], "threads": [], "worldUpdates": {}, "customTableOps": [] } 格式输出。',
-    `7. ${FOXFOLIO_ENVELOPE_RULE}`,
-  ].join('\n');
+      ? `${progressClocksEnabled ? 8 : 7}. 本次为多楼层批量提取，请按 { "floors": [ { "floor": 楼层号, "frame": "...", "peerSignals": [], "observations": [], "relations": [], "threads": [], "worldUpdates": {}, "customTableOps": [] } ] } 格式输出，且必须覆盖输入 floors 中的每一楼。`
+      : `${progressClocksEnabled ? 8 : 7}. 本次为单楼层提取，请按 { "frame": "...", "peerSignals": [], "observations": [], "relations": [], "threads": [], "worldUpdates": {}, "customTableOps": [] } 格式输出。`,
+  );
+  lines.push(`${progressClocksEnabled ? 9 : 8}. ${FOXFOLIO_ENVELOPE_RULE}`);
+  return lines.join('\n');
 }
 
 function selectRelevantWorldbookEntriesForBatch(worldInfoEntries, annotatedText, ledger, maxChars = 48000) {
@@ -431,7 +438,7 @@ function selectRelevantWorldbookEntriesForBatch(worldInfoEntries, annotatedText,
   return parts.join(sep);
 }
 
-function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasByFloor, worldInfoEntries = [] }) {
+function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasByFloor, worldInfoEntries = [], progressClocksEnabled = false }) {
   const knownPeers = Object.values(ledger?.peers || {})
     .filter(p => p && p.status !== 'merged')
     .map(p => ({
@@ -462,6 +469,15 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
   }
 
   const matchedWorldbookEntries = selectRelevantWorldbookEntriesForBatch(worldInfoEntries, annotatedText, ledger);
+  const existingCanonicalOverrides = (ledger?.worldState?.canonicalOverrides || [])
+    .filter(o => o && o.active !== false)
+    .slice(-15)
+    .map(o => ({ id: o.id, subject: o.subject, category: o.category, summary: o.summary }));
+  const activeClocks = progressClocksEnabled
+    ? (ledger?.worldState?.clocks || [])
+      .filter(c => c && (c.status === 'active' || c.status === 'paused'))
+      .map(c => ({ id: c.id, name: c.name, owner: c.owner, current: c.current, max: c.max, status: c.status, triggerEffect: c.triggerEffect }))
+    : [];
 
   return JSON.stringify({
     floors: batchItems.map(item => item.floor),
@@ -469,6 +485,8 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
     knownPeers,
     presentPeers: ledger?.worldState?.sceneState?.presentPeers || [],
     customTableSchemas,
+    ...(existingCanonicalOverrides.length > 0 ? { existingCanonicalOverrides } : {}),
+    ...(activeClocks.length > 0 ? { activeClocks } : {}),
     ...(matchedWorldbookEntries ? { matchedWorldbookEntries } : {}),
     ...(Object.keys(mvuContext).length > 0 ? { mvuDeltasByFloor: mvuContext } : {}),
   });
@@ -620,6 +638,7 @@ export async function runObserverBatch({
   batchSize = DEFAULT_OBSERVER_BATCH_SIZE,
   customSystemPrompt = '',
   worldInfoEntries = [],
+  progressClocksEnabled = false,
   signal,
 } = {}) {
   const result = {
@@ -687,13 +706,14 @@ export async function runObserverBatch({
     const { annotatedText, sentenceMap } = annotateMessagesForExtraction(batchItems);
     const itemByFloor = new Map(batchItems.map(item => [item.floor, item]));
 
-    const systemPrompt = String(customSystemPrompt || '').trim() || buildObserverSystemPrompt(batchItems.length > 1);
+    const systemPrompt = String(customSystemPrompt || '').trim() || buildObserverSystemPrompt(batchItems.length > 1, { progressClocksEnabled });
     const userPrompt = buildObserverUserPrompt({
       ledger,
       batchItems,
       annotatedText,
       mvuDeltasByFloor,
       worldInfoEntries,
+      progressClocksEnabled,
     });
 
     let llmOutcome;
@@ -775,6 +795,10 @@ export async function runObserverBatch({
         perFloorSentenceMap,
         perFloorItemsByUid,
       );
+      if (!progressClocksEnabled && draft.worldUpdates && typeof draft.worldUpdates === 'object') {
+        delete draft.worldUpdates.clockUpdates;
+        delete draft.worldUpdates.clocks;
+      }
 
       const presentPeers =
         draft.worldUpdates?.sceneState?.presentPeers ||
