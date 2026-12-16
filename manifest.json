@@ -7,7 +7,7 @@
   "css": "style.css",
   "author": "ArcLedger Team",
   "version": "0.1测试版",
-  "build": "20261215-5",
+  "build": "20261215-6",
   "homePage": "https://github.com/stasrsda/st-fox-folio",
   "generate_interceptor": "arcLedgerGenerateInterceptor"
 }

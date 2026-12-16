@@ -7,6 +7,7 @@
  */
 
 import { cleanChatRange, loadNativeRegexEngine } from './src/regex-cleaner.js';
+import { createDiagnosticLogger } from './src/diag-logger.js';
 import { buildRelationGraphView } from './src/relation-graph.js';
 import { createStorageAdapter } from './src/storage-adapter.js';
 import {
@@ -330,6 +331,8 @@ export function createArcLedgerController({
     }
   }
 
+  const diagLogger = createDiagnosticLogger();
+
   function recordTrace(entry) {
     traceLog.unshift({
       id: generateShortUid('tr'),
@@ -339,6 +342,7 @@ export function createArcLedgerController({
     if (traceLog.length > MAX_TRACE_ENTRIES) {
       traceLog.length = MAX_TRACE_ENTRIES;
     }
+    diagLogger.log('trace', entry?.kind || 'trace', entry);
   }
 
   const SLOT_LABEL_ZH = {
@@ -443,6 +447,7 @@ export function createArcLedgerController({
       visibleErrors.splice(0, visibleErrors.length - MAX_VISIBLE_ERRORS);
     }
     runtimeStatus.lastErrorSummary = `[${entry.slot}] ${entry.httpStatus ? `HTTP ${entry.httpStatus} ` : ''}${entry.message}`;
+    diagLogger.log('error', entry.slot || 'slot', entry, { level: 'error' });
     emitStatusChange();
     showNativeErrorPopup(entry);
   }
@@ -1379,6 +1384,7 @@ export function createArcLedgerController({
   }
 
   async function onGenerateInterceptor(chat, contextSize, abort, type) {
+    const turnStartedAt = Date.now();
     const ctx = getContext();
     const settings = getSettings();
 
@@ -1616,6 +1622,19 @@ export function createArcLedgerController({
 
     runtimeStatus.state = visibleErrors.length > 0 ? 'error' : 'idle';
     runtimeStatus.label = `就绪 (${lastCompiledSnapshot.staticTokens + lastCompiledSnapshot.dynamicTokens}t)`;
+    diagLogger.log('turn', 'intercept_done', {
+      type: type || 'normal',
+      mode: effectiveMode,
+      latencyMs: Date.now() - turnStartedAt,
+      chatLen: activeChat.length,
+      pendingCount: runtimeStatus.pendingFloors.length,
+      dirtyCount: runtimeStatus.dirtyFloors.length,
+      staticTokens: lastCompiledSnapshot.staticTokens,
+      dynamicTokens: lastCompiledSnapshot.dynamicTokens,
+      subagentRan: Boolean(subagentBriefing),
+      subagentItems: Array.isArray(subagentBriefing?.items) ? subagentBriefing.items.length : 0,
+      subagentSteps: Array.isArray(subagentBriefing?.trace) ? subagentBriefing.trace.length : 0,
+    });
     emitStatusChange();
   }
 
@@ -1651,6 +1670,7 @@ export function createArcLedgerController({
     emitStatusChange();
 
     const aggregated = { processedFloors: [], skippedBySafety: [], errors: [] };
+    diagLogger.log('backfill', 'start', { pendingTotal: allPending.length, batchSize });
     const ctrl = new AbortController();
     inFlightWriteControllers.add(ctrl);
     const { decisionRouter, embeddingRecall } = buildEnhancementSlots();
@@ -1748,6 +1768,11 @@ export function createArcLedgerController({
       ledgerRef.staticPrefixSnapshot = null;
       await persistLedger(ledgerRef, { immediate: true });
     }
+    diagLogger.log('backfill', 'finish', {
+      processedCount: aggregated.processedFloors.length,
+      skippedBySafetyCount: aggregated.skippedBySafety.length,
+      errorsCount: aggregated.errors.length,
+    }, { level: aggregated.errors.length > 0 ? 'warn' : 'info' });
     return aggregated;
   }
 
@@ -2171,6 +2196,15 @@ export function createArcLedgerController({
       if (result.worldbookSynced) parts.push('动态世界书已同步');
       const prefix = effectiveMode === 'takeover' ? '✅ 旧卡接管完成' : '✅ 新卡初始化完成';
       result.summary = `${prefix}（${parts.join(' · ')}）。现在直接正常聊天即可，后续每轮自动记账与召回。${result.warnings.length ? ` ⚠️ 提示：${result.warnings.join('；')}` : ''}`;
+      diagLogger.log('oneclick', 'finish', {
+        mode: effectiveMode,
+        createdTables: result.createdTables,
+        seededRows: result.seededRows,
+        processedFloors: result.processedFloors,
+        addedRelations: result.addedRelations,
+        staticTokens: result.staticTokens,
+        warnings: result.warnings,
+      }, { level: result.warnings.length > 0 ? 'warn' : 'info' });
       return result;
     } finally {
       runtimeStatus.oneClickRunning = false;
@@ -2704,6 +2738,18 @@ export function createArcLedgerController({
     detectSelfExtensionInfo,
     checkForPluginUpdate,
     installPluginUpdate,
+    logDiagnostic: (cat, ev, data, opts) => diagLogger.log(cat, ev, data, opts),
+    getDiagnosticEvents: (limit = null) => diagLogger.getEvents(limit),
+    clearDiagnosticLog: () => diagLogger.clear(),
+    exportDiagnosticBundle: ({ buildId = '' } = {}) => diagLogger.buildExportBundle({
+      buildId,
+      settings: getSettings(),
+      runtimeStatus: getRuntimeStatus(),
+      compiledSnapshot: lastCompiledSnapshot,
+      ledger: activeLedger,
+      traceLog: getTraceLog(),
+      visibleErrors: getVisibleErrors(),
+    }),
     abortCurrentRecall,
     resolveConflict,
     purgeLegacyMetadata,
@@ -2893,6 +2939,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let wbSyncStatusMsg = '';
     let oneClickStatusMsg = '';
     let updateStatusMsg = '';
+    let diagStatusMsg = '';
     let activeApiSubTab = 'main'; // 'main' | 'observer' | 'reflector' | 'epoch' | 'enhance'
     let fetchedMainModels = [];
     let fetchedObsModels = [];
@@ -4489,7 +4536,27 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       } else if (activeTab === 'trace') {
         const traces = controller.getTraceLog();
         const errs = controller.getVisibleErrors();
+        const diagEvents = controller.getDiagnosticEvents(25);
+        const totalDiagCount = controller.getDiagnosticEvents().length;
         body.innerHTML = `
+          <div class="arc-card arc-command-deck">
+            <div class="arc-card-title">
+              <span>🐛 内测诊断黑匣子（自动脱敏密钥 · 导出发给开发者定位 Bug）</span>
+              <span class="arc-tag">${totalDiagCount} 条事件 · ${errs.length} 条报错</span>
+            </div>
+            <div class="arc-muted" style="margin-bottom:8px;">后台自动记录每次发消息拦截耗时、门控触发原因、模型调用状态与报错（跨刷新保留在本地，不包含 API 密钥与私密正文）。</div>
+            <div class="arc-action-group">
+              <button type="button" class="arc-btn primary" id="arc-diag-download">📥 下载诊断包 (.json)</button>
+              <button type="button" class="arc-btn" id="arc-diag-copy">📋 复制诊断 JSON（手机推荐）</button>
+              <button type="button" class="arc-btn danger" id="arc-diag-clear">🧹 清空历史日志</button>
+            </div>
+            ${diagStatusMsg ? `<div class="arc-muted" style="margin-top:8px;">${escapeHtml(diagStatusMsg)}</div>` : ''}
+            <details style="margin-top:8px;">
+              <summary class="arc-muted" style="cursor:pointer;">展开查看最近 ${diagEvents.length} 条黑匣子事件</summary>
+              <pre class="arc-pre" style="margin-top:6px;">${escapeHtml(diagEvents.length ? JSON.stringify(diagEvents.slice().reverse(), null, 2) : '暂无黑匣子事件')}</pre>
+            </details>
+          </div>
+
           <div class="arc-card">
             <div class="arc-card-title">
               <span>🧊 静态前缀缓存状态 & 一键刷新</span>
@@ -5949,6 +6016,25 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         await controller.refreshStaticPrefix();
         render();
       });
+      backdrop.querySelector('#arc-diag-download')?.addEventListener('click', () => {
+        const info = downloadDiagnosticBundle();
+        diagStatusMsg = info.ok
+          ? `✅ 已导出 ${info.filename}（${info.sizeKb} KB，密钥已自动脱敏）`
+          : `❌ 导出失败：${info.error}`;
+        render();
+      });
+      backdrop.querySelector('#arc-diag-copy')?.addEventListener('click', async () => {
+        const info = await copyDiagnosticBundle();
+        diagStatusMsg = info.ok
+          ? `✅ 已复制诊断包 JSON 到剪贴板（${info.sizeKb} KB，密钥已自动脱敏）`
+          : `❌ 复制失败：${info.error}`;
+        render();
+      });
+      backdrop.querySelector('#arc-diag-clear')?.addEventListener('click', () => {
+        controller.clearDiagnosticLog();
+        diagStatusMsg = '✅ 已清空本地黑匣子日志。';
+        render();
+      });
     };
 
     render();
@@ -6105,6 +6191,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         <button type="button" class="arc-qm-btn" id="arc-qm-cycle-theme">
           <span>🎨 切换主题皮肤</span>
           <span class="arc-tag muted" id="arc-qm-theme-name" style="margin:0;">${escapeHtml(UI_THEMES.find(t => t.id === getCurrentUiThemeId())?.name || '玉狐仙笺')}</span>
+        </button>
+        <button type="button" class="arc-qm-btn" id="arc-qm-export-diag">
+          <span>🐛 导出内测诊断日志</span>
         </button>
         <div class="arc-qm-msg" id="arc-qm-msg" style="display:none;"></div>
       `;
@@ -6283,6 +6372,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const nameTag = menu.querySelector('#arc-qm-theme-name');
         if (nameTag) nameTag.textContent = next.name;
         setMsg(`🎨 已切换至「${next.name}」(${next.mode})`);
+      });
+
+      menu.querySelector('#arc-qm-export-diag')?.addEventListener('click', async () => {
+        const dl = downloadDiagnosticBundle();
+        const cp = await copyDiagnosticBundle();
+        if (dl.ok && cp.ok) {
+          setMsg(`✅ 已下载 ${dl.filename} 并同步复制到剪贴板（${dl.sizeKb} KB，密钥已脱敏）`);
+        } else if (dl.ok) {
+          setMsg(`✅ 已下载 ${dl.filename}（${dl.sizeKb} KB，密钥已脱敏）`);
+        } else if (cp.ok) {
+          setMsg(`✅ 已复制诊断包 JSON 到剪贴板（${cp.sizeKb} KB，密钥已脱敏）`);
+        } else {
+          setMsg(`❌ 导出失败：${dl.error || cp.error || '请到 Tab 6 复制'}`);
+        }
       });
 
       if (!supportsPopover) {
@@ -6554,7 +6657,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261215-5';
+  const UI_BUILD_ID = '20261215-6';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -6562,6 +6665,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     'src/compiler.js',
     'src/consistency-linter.js',
     'src/decision-router.js',
+    'src/diag-logger.js',
     'src/embedding-recall.js',
     'src/fold-engine.js',
     'src/ledger-store.js',
@@ -6634,10 +6738,91 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
+  function buildDiagnosticJsonString() {
+    const bundle = controller.exportDiagnosticBundle({ buildId: UI_BUILD_ID });
+    return JSON.stringify(bundle, null, 2);
+  }
+
+  function downloadDiagnosticBundle() {
+    try {
+      const json = buildDiagnosticJsonString();
+      const pad = n => String(n).padStart(2, '0');
+      const now = new Date();
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const filename = `foxfolio-diag-${stamp}.json`;
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 1500);
+      return { ok: true, filename, sizeKb: Math.max(1, Math.round(json.length / 1024)) };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  async function copyDiagnosticBundle() {
+    try {
+      const json = buildDiagnosticJsonString();
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(json);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = json;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      return { ok: true, sizeKb: Math.max(1, Math.round(json.length / 1024)) };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  function bindGlobalDiagnosticErrorCapture() {
+    const isFoxFolioSource = str => /st-fox-folio|st-arc-ledger|arc-ledger|foxfolio/i.test(String(str || ''));
+    window.addEventListener('error', ev => {
+      const src = `${ev?.filename || ''} ${ev?.error?.stack || ''} ${ev?.message || ''}`;
+      if (!isFoxFolioSource(src)) return;
+      controller.logDiagnostic('runtime', 'window_error', {
+        message: ev?.message || '',
+        filename: ev?.filename || '',
+        lineno: ev?.lineno || 0,
+        colno: ev?.colno || 0,
+        stack: String(ev?.error?.stack || '').slice(0, 400),
+      }, { level: 'error' });
+    });
+    window.addEventListener('unhandledrejection', ev => {
+      const reason = ev?.reason;
+      const src = `${reason?.stack || ''} ${reason?.message || String(reason || '')}`;
+      if (!isFoxFolioSource(src)) return;
+      controller.logDiagnostic('runtime', 'unhandled_rejection', {
+        message: reason?.message || String(reason || ''),
+        stack: String(reason?.stack || '').slice(0, 400),
+      }, { level: 'error' });
+    });
+  }
+
   const bootstrapBrowser = () => {
     void detectAndHealStaleBundle();
     ensureFreshStylesheet();
     applyUiTheme(getCurrentUiThemeId());
+    bindGlobalDiagnosticErrorCapture();
+    controller.logDiagnostic('sys', 'boot', {
+      buildId: UI_BUILD_ID,
+      ext: controller.detectSelfExtensionInfo(),
+      viewport: `${window.innerWidth}x${window.innerHeight}`,
+    });
     mountTopbarBadge();
     mountWandMenuEntry();
     mountExtensionSettingsDrawer();
