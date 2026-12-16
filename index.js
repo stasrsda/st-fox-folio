@@ -2221,14 +2221,50 @@ export function createArcLedgerController({
       if (thirdPartyMatch?.[1]) {
         return { extensionName: thirdPartyMatch[1], global: false };
       }
-      const globalMatch = urlPath.match(/\/scripts\/extensions\/([^/]+)\//i);
-      if (globalMatch?.[1] && globalMatch[1] !== 'third-party') {
-        return { extensionName: globalMatch[1], global: true };
+      const genericMatch = urlPath.match(/\/([^/]+)\/index\.js$/i);
+      if (genericMatch?.[1] && genericMatch[1] !== 'third-party' && genericMatch[1] !== 'extensions') {
+        const isDirectGlobal = /\/scripts\/extensions\/[^/]+\/index\.js$/i.test(urlPath);
+        return { extensionName: genericMatch[1], global: isDirectGlobal };
       }
     } catch {
       // ignore URL parsing errors in non-browser tests
     }
     return { extensionName: 'st-fox-folio', global: false };
+  }
+
+  let cachedDiscoveredExtInfo = null;
+  async function resolveSelfExtensionInfo(doFetch, headers) {
+    if (cachedDiscoveredExtInfo) return cachedDiscoveredExtInfo;
+    const guessed = detectSelfExtensionInfo();
+    try {
+      const resp = await doFetch('/api/extensions/discover', {
+        method: 'GET',
+        headers,
+      });
+      if (resp?.ok) {
+        const list = await resp.json();
+        if (Array.isArray(list)) {
+          const folder = guessed.extensionName;
+          const match = list.find(item => {
+            const n = String(item?.name || '');
+            return n === `third-party/${folder}` || n === folder || n.endsWith(`/${folder}`);
+          });
+          if (match) {
+            const shortName = String(match.name || folder).replace(/^third-party\//i, '');
+            cachedDiscoveredExtInfo = {
+              extensionName: shortName,
+              global: match.type === 'global',
+              discovered: true,
+            };
+            return cachedDiscoveredExtInfo;
+          }
+          return { ...guessed, discovered: false };
+        }
+      }
+    } catch {
+      // ignore discover failures in unit tests or older hosts
+    }
+    return { ...guessed, discovered: true };
   }
 
   async function checkForPluginUpdate({ force = false, throttleMs = 30 * 60 * 1000 } = {}) {
@@ -2251,10 +2287,13 @@ export function createArcLedgerController({
     if (typeof doFetch !== 'function') {
       return { ok: false, error: '当前环境不支持网络请求' };
     }
-    const extInfo = detectSelfExtensionInfo();
     const headers = typeof ctx?.getRequestHeaders === 'function'
       ? { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' }
       : { 'Content-Type': 'application/json' };
+    const extInfo = await resolveSelfExtensionInfo(doFetch, headers);
+    if (extInfo.discovered === false && !force) {
+      return { ok: false, skipped: true, hasUpdate: false, isUpToDate: true, extensionName: extInfo.extensionName };
+    }
 
     runtimeStatus.updateChecking = true;
     emitStatusChange();
@@ -2327,10 +2366,10 @@ export function createArcLedgerController({
     if (typeof doFetch !== 'function') {
       return { ok: false, error: '当前环境不支持网络请求' };
     }
-    const extInfo = detectSelfExtensionInfo();
     const headers = typeof ctx?.getRequestHeaders === 'function'
       ? { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' }
       : { 'Content-Type': 'application/json' };
+    const extInfo = await resolveSelfExtensionInfo(doFetch, headers);
 
     runtimeStatus.updateInstalling = true;
     emitStatusChange();
@@ -6657,7 +6696,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261215-8';
+  const UI_BUILD_ID = '20261216-1';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

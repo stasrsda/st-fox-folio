@@ -288,7 +288,19 @@ describe('One-Click Setup (New Card & Old Card Takeover)', () => {
     ctx.getRequestHeaders = () => ({ 'X-CSRF-Token': 'test-token' });
     const calls = [];
     const mockFetch = async (url, init) => {
-      calls.push({ url, body: JSON.parse(init?.body || '{}') });
+      calls.push({ url, body: init?.body ? JSON.parse(init.body) : null });
+      if (url === '/api/extensions/discover') {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return [
+              { name: 'third-party/st-arc-ledger', type: 'global' },
+              { name: 'third-party/st-fox-folio', type: 'global' },
+            ];
+          },
+        };
+      }
       if (url === '/api/extensions/version') {
         return {
           ok: true,
@@ -321,7 +333,8 @@ describe('One-Click Setup (New Card & Old Card Takeover)', () => {
     assert.equal(info.ok, true);
     assert.equal(info.justUpdated, true);
     assert.equal(info.currentCommitHash, '2222222');
-    assert.deepEqual(calls.map(c => c.url), ['/api/extensions/version', '/api/extensions/update']);
+    assert.deepEqual(calls.map(c => c.url), ['/api/extensions/discover', '/api/extensions/version', '/api/extensions/update']);
+    assert.equal(calls[1].body.global, true);
   });
 
   it('7. manifest.json build ID matches index.js UI_BUILD_ID for automatic cache self-healing', () => {
