@@ -7,7 +7,8 @@ import {
   truncateFromFloor,
 } from '../src/ledger-store.js';
 import { compileStaticPrefixSnapshot } from '../src/compiler.js';
-import { buildObserverSystemPrompt } from '../src/write-agents.js';
+import { buildObserverSystemPrompt, runKnotCleanupBatch } from '../src/write-agents.js';
+import { stripLeakedMarkupTags } from '../src/regex-cleaner.js';
 import { createArcLedgerController } from '../index.js';
 
 function createMemoryStorageAdapter() {
@@ -205,6 +206,98 @@ describe('World Evolution (History, Canonical Overrides, Progress Clocks) & Reca
       chat.push({ is_user: true, mes: '那沈青砚现在在哪里？', name: '主角' });
       await controller.onGenerateInterceptor(chat, {}, () => {}, 'normal');
       assert.equal(llmCalls, 2, 'New user message must bust recall cache and run fresh subagent');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('5. stripLeakedMarkupTags strips <img>, <ta_plan>, <ta_zh>, <ta_time> shells while keeping prose & timestamp', () => {
+    const raw = '</ta_plan> <ta_zh><ta_time>崇祯七年七月初五日 14:30</ta_time> <img>苏晚棠:日常</img> “周家妹子，进屋坐。”</ta_zh>';
+    const cleaned = stripLeakedMarkupTags(raw);
+    assert.equal(cleaned, '崇祯七年七月初五日 14:30 “周家妹子，进屋坐。”');
+  });
+
+  it('6. mergeKnotsWithInertia fuzzily deduplicates near-identical knots and auto-resolves explicit settled wording', () => {
+    const ledger = createEmptyLedger({ boundChatId: 'chat_knot_1' });
+    applyObserverDelta(ledger, 10, {
+      frame: 'present',
+      relations: [{
+        fromId: 'peer_qin',
+        toId: 'user',
+        label: '竞争对手',
+        openKnots: [
+          { desc: '陈老五改道枯柳洼，和济堂接货路径仍未查实', intensity: 'medium', status: 'open' },
+          { desc: '十里铺净片已交割，原悬心已解', intensity: 'low', status: 'open' },
+        ],
+      }],
+    });
+    applyObserverDelta(ledger, 20, {
+      frame: 'present',
+      relations: [{
+        fromId: 'peer_qin',
+        toId: 'user',
+        openKnots: [
+          { desc: '陈老五已改道枯柳洼交货，和济堂接货路径仍未查实', intensity: 'medium', status: 'open' },
+        ],
+      }],
+    });
+
+    const rel = ledger.relations[0];
+    assert.equal(rel.openKnots.length, 2, 'Near-duplicate knot must merge instead of appending');
+    const settled = rel.openKnots.find(k => k.desc.includes('原悬心已解'));
+    assert.equal(settled.status, 'resolved', 'Explicitly settled wording must auto-resolve');
+  });
+
+  it('7. runKnotCleanupBatch resolves, merges, and drops knots without deleting history', async () => {
+    const ledger = createEmptyLedger({ boundChatId: 'chat_knot_2' });
+    applyObserverDelta(ledger, 10, {
+      frame: 'present',
+      relations: [{
+        id: 'rel_1',
+        fromId: 'peer_su',
+        toId: 'user',
+        openKnots: [
+          { id: 'k_debt', desc: '周记四十三两秋契未清', status: 'open', intensity: 'high' },
+          { id: 'k_soap', desc: '艾汁皂五文一块预订十二块', status: 'open', intensity: 'low' },
+          { id: 'k_dup1', desc: '西门防务之争未了', status: 'open', intensity: 'medium' },
+          { id: 'k_dup2', desc: '西门防务之争仍未了结', status: 'open', intensity: 'medium' },
+        ],
+      }],
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      const payload = {
+        choices: [{
+          finish_reason: 'stop',
+          message: {
+            content: '<FoxFolio_JSON>\n{"actions":[{"knotId":"k_debt","action":"resolve"},{"knotId":"k_soap","action":"drop"},{"knotId":"k_dup2","action":"merge","targetId":"k_dup1","updatedDesc":"西门防务之争未了（已合并）"}]}\n</FoxFolio_JSON>',
+          },
+        }],
+      };
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        async text() { return JSON.stringify(payload); },
+        async json() { return payload; },
+      };
+    };
+    try {
+      const res = await runKnotCleanupBatch({
+        ledger,
+        apiConfig: { channel: 'direct', baseUrl: 'https://mock.local/v1', apiKey: 'sk-test', model: 'mock-model' },
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.resolved, 1);
+      assert.equal(res.dropped, 1);
+      assert.equal(res.merged, 1);
+      assert.equal(res.kept, 1);
+      const knots = ledger.relations[0].openKnots;
+      assert.equal(knots.find(k => k.id === 'k_debt').status, 'resolved');
+      assert.equal(knots.find(k => k.id === 'k_soap').status, 'dropped');
+      assert.equal(knots.find(k => k.id === 'k_dup2').status, 'dropped');
+      assert.equal(knots.find(k => k.id === 'k_dup1').desc, '西门防务之争未了（已合并）');
     } finally {
       globalThis.fetch = origFetch;
     }

@@ -861,8 +861,9 @@ export function buildReflectorSystemPrompt() {
     '1. 严格克制：仅依据当前角色可见的 observations、relations 和 threads 进行客观审视。若没有真实的新增矛盾、立场转变或未解心结，必须直接输出 { "peerId": "...", "status": "no_new_anomaly" }，严禁强行编造冲突、怀疑或心结。',
     '2. 信息隔离：你只能使用本次输入中提供的该角色已知信息，不得臆测其不知情的秘密。',
     '3. 档案白话硬规范（禁 AI 八股）：currentMindset、surfaceAttitude、innerAttitude 必须为 15 字以内的白话档案短语，只写明确动机、顾虑或行为立场；严禁一切网文/心理描写套话与抽象成语（❌「心中泛起一丝不易察觉的涟漪」「眼神微沉、五味杂陈」「暗流涌动、心绪复杂」→ ✅「因药库欠银戒备，暂观望」「表面客套，防对方赖账」「认可对方能干，愿继续合作」）。',
-    '4. 若确有状态更新，输出格式为：{ "peerId": "...", "status": "updated", "currentMindset": "≤15字白话短语", "summary": "可选精炼事实摘要", "epistemicNotes": [], "relationUpdates": [{ "fromId": "...", "toId": "...", "surfaceAttitude": "≤15字白话短语", "innerAttitude": "≤15字白话短语", "emotionalArc": "可选，严格依据既有亲疏关系与真实剧情归纳的客观演变（严禁套用‘初遇戒备’等固定模板）", "openKnots": [] }], "threadUpdates": [], "aliasProposals": [{ "fromId": "...", "toId": "...", "reason": "..." }] }。',
-    `5. ${FOXFOLIO_ENVELOPE_RULE}`,
+    '4. 若确有状态更新，输出格式为：{ "peerId": "...", "status": "updated", "currentMindset": "≤15字白话短语", "summary": "可选精炼事实摘要", "epistemicNotes": [], "relationUpdates": [{ "fromId": "...", "toId": "...", "surfaceAttitude": "≤15字白话短语", "innerAttitude": "≤15字白话短语", "emotionalArc": "可选，严格依据既有亲疏关系与真实剧情归纳的客观演变（严禁套用‘初遇戒备’等固定模板）", "openKnots": [{ "id": "已有ID或留空新建", "desc": "心结内容", "intensity": "low|medium|high", "status": "open|resolved|dropped" }] }], "threadUpdates": [], "aliasProposals": [{ "fromId": "...", "toId": "...", "reason": "..." }] }。',
+    '5. 心结（openKnots）严格约束：心结只记录两人之间真实存在的情感疙瘩、猜忌、私怨或核心立场冲突，【严禁】把日常待办、买货交货、做生意进度、普通工作安排塞进心结！若既有 relations[].openKnots 中某条心结已在剧情中和解、澄清、过时或已解决，必须带上它的原 id 输出 { "id": "knot_xxx", "status": "resolved" } 主动解开；若已有同类心结，严禁换个措辞重复新建；每条有向关系的未解心结通常应控制在 2~3 条以内。',
+    `6. ${FOXFOLIO_ENVELOPE_RULE}`,
   ].join('\n');
 }
 
@@ -1249,4 +1250,140 @@ export async function runDialecticReflector({
     aliasProposals,
     errors,
   };
+}
+
+/**
+ * One-shot AI cleanup/consolidation for accumulated openKnots on existing saves.
+ * Classifies each open knot into:
+ * - keep: still genuinely unresolved emotional/stance tension
+ * - resolve: was a real knot, now settled/superseded (marks status='resolved', NEVER deletes history)
+ * - merge: duplicate of another knot (drops duplicate, optionally updates kept knot's desc)
+ * - drop: routine chore/business task that should never have been a knot (marks status='dropped')
+ */
+export async function runKnotCleanupBatch({
+  ledger,
+  apiConfig,
+  chunkSize = 70,
+  signal,
+  onProgress,
+} = {}) {
+  const summary = { ok: true, scanned: 0, resolved: 0, merged: 0, dropped: 0, kept: 0, errors: [] };
+  if (!ledger || !Array.isArray(ledger.relations)) return summary;
+
+  const peerName = id => (id === 'user' ? 'user' : (ledger.peers?.[id]?.name || id));
+  const openItems = [];
+  for (const rel of ledger.relations) {
+    if (!rel || !Array.isArray(rel.openKnots)) continue;
+    for (const k of rel.openKnots) {
+      if (!k || typeof k !== 'object') continue;
+      if ((k.status || 'open') !== 'open') continue;
+      if (k.userLocked === true) continue;
+      openItems.push({
+        relId: rel.id,
+        knotId: k.id,
+        direction: `${peerName(rel.fromId)} -> ${peerName(rel.toId)}`,
+        intensity: k.intensity || 'medium',
+        sinceFloor: k.sinceFloor ?? 0,
+        desc: String(k.desc || '').trim(),
+      });
+    }
+  }
+
+  summary.scanned = openItems.length;
+  if (openItems.length === 0) return summary;
+
+  const canonicalOverrides = (ledger.worldState?.canonicalOverrides || [])
+    .filter(o => o && o.active !== false)
+    .map(o => `[#${o.sourceFloor ?? 0}] ${o.subject}: ${o.summary}`);
+  const recentEpochs = (ledger.epochs || [])
+    .slice(-8)
+    .map(ep => `[#${ep.startFloor ?? 0}~${ep.endFloor ?? 0}] ${ep.title || ''}: ${ep.summary || ''}`);
+  const currentFloor = ledger.lastArchivedFloor ?? 0;
+
+  const systemPrompt = [
+    '你是角色扮演记忆账本的「心结整理审查员」。请对照已发生的不可逆世界变更与纪元摘要，对给定的一批 open 状态心结（openKnots）进行精准清理，只输出合法 JSON。',
+    '核心定义：心结仅指两人之间【当前仍未解开】的情感疙瘩、猜忌、私怨或核心立场冲突。日常待办、买货交货、做生意进度、普通工作安排【不是】心结（它们已存在历史观察库中，移出心结栏不会丢失历史）。',
+    '对每条需要处理的心结，给出以下动作之一（仍有效且唯一的心结无需列出）：',
+    '- resolve：曾经是心结，但现已在剧情/不可逆变更中和解、清结、澄清、过时，或文案本身已写明“已解/暂无碍/作废”→ 改为 resolved 留档。',
+    '- merge：与同方向另一条心结重复（换了几个字或旧版本）→ 指定 targetId（保留的那条 id），可选提供 updatedDesc 合并精炼表述。',
+    '- drop：根本不是心结的日常待办/业务进度/琐碎工作 → 标记为 dropped 移出心结栏。',
+    '输出格式：{ "actions": [ { "knotId": "...", "action": "resolve|merge|drop", "targetId": "仅merge必填", "updatedDesc": "可选" } ] }',
+    FOXFOLIO_ENVELOPE_RULE,
+  ].join('\n');
+
+  const knotById = new Map();
+  for (const rel of ledger.relations) {
+    for (const k of rel?.openKnots || []) {
+      if (k?.id) knotById.set(k.id, { rel, knot: k });
+    }
+  }
+
+  const totalChunks = Math.ceil(openItems.length / chunkSize);
+  for (let i = 0; i < openItems.length; i += chunkSize) {
+    if (signal?.aborted) break;
+    const chunkIdx = Math.floor(i / chunkSize) + 1;
+    onProgress?.({ current: chunkIdx, total: totalChunks });
+    const slice = openItems.slice(i, i + chunkSize);
+    const userPrompt = JSON.stringify({
+      currentFloor,
+      canonicalOverrides,
+      recentEpochs,
+      knots: slice,
+    });
+
+    try {
+      const outcome = await invokeAuditedLLM({
+        role: 'reflector',
+        systemPrompt,
+        userPrompt,
+        apiConfig,
+        signal,
+        ledger,
+      });
+      if (outcome?.error) {
+        summary.errors.push(`批次 ${chunkIdx}: ${outcome.error}`);
+        continue;
+      }
+      if (outcome?.skippedBySafety) {
+        summary.errors.push(`批次 ${chunkIdx}: 模型返回空或被安全拦截`);
+        continue;
+      }
+      const actions = Array.isArray(outcome?.parsed?.actions) ? outcome.parsed.actions : [];
+      for (const act of actions) {
+        if (!act || typeof act !== 'object' || !act.knotId) continue;
+        const ref = knotById.get(act.knotId);
+        if (!ref || ref.knot.userLocked === true || (ref.knot.status || 'open') !== 'open') continue;
+        if (act.action === 'resolve') {
+          ref.knot.status = 'resolved';
+          ref.knot.resolvedFloor = currentFloor;
+          summary.resolved++;
+        } else if (act.action === 'drop') {
+          ref.knot.status = 'dropped';
+          ref.knot.resolvedFloor = currentFloor;
+          summary.dropped++;
+        } else if (act.action === 'merge') {
+          if (act.targetId && act.targetId !== act.knotId) {
+            const targetRef = knotById.get(act.targetId);
+            if (targetRef && !targetRef.knot.userLocked && typeof act.updatedDesc === 'string' && act.updatedDesc.trim()) {
+              targetRef.knot.desc = act.updatedDesc.trim();
+            }
+          }
+          ref.knot.status = 'dropped';
+          ref.knot.mergedInto = act.targetId || null;
+          ref.knot.resolvedFloor = currentFloor;
+          summary.merged++;
+        }
+      }
+    } catch (err) {
+      summary.errors.push(`批次 ${chunkIdx}: ${err?.message || String(err)}`);
+    }
+  }
+
+  summary.kept = Math.max(0, summary.scanned - summary.resolved - summary.merged - summary.dropped);
+  if (summary.resolved > 0 || summary.merged > 0 || summary.dropped > 0) {
+    ledger.staticPrefixSnapshot = null;
+    ledger.updatedAt = Date.now();
+  }
+  summary.ok = summary.errors.length === 0;
+  return summary;
 }

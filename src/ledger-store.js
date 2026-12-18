@@ -298,6 +298,8 @@ function normalizeThreadStatus(rawStatus) {
   return 'open';
 }
 
+const KNOT_AUTO_RESOLVE_RE = /(?:原悬心已解|心结已解|已解开|已化解|已清结|已销契|已焚毁|已作废|作废|已解决|已彻底解决|暂无碍|已无碍|已释怀|已和解|已结清|已澄清)[。！!]?$/;
+
 function normalizeKnots(rawKnots, floorNum) {
   if (!Array.isArray(rawKnots)) return [];
   const out = [];
@@ -305,24 +307,29 @@ function normalizeKnots(rawKnots, floorNum) {
     if (typeof k === 'string') {
       const desc = k.trim();
       if (!desc) continue;
+      const inferredResolved = KNOT_AUTO_RESOLVE_RE.test(desc);
       out.push({
         id: generateShortUid('knot'),
         desc,
         intensity: 'medium',
         sinceFloor: floorNum,
-        status: 'open',
+        status: inferredResolved ? 'resolved' : 'open',
+        ...(inferredResolved ? { resolvedFloor: floorNum } : {}),
         userLocked: false,
       });
       continue;
     }
     if (!k || typeof k !== 'object') continue;
+    const desc = k.desc ?? '';
+    const inferredResolved = k.status !== 'dropped' && KNOT_AUTO_RESOLVE_RE.test(String(desc).trim());
+    const st = k.status === 'resolved' || k.status === 'dropped' ? k.status : (inferredResolved ? 'resolved' : (k.status || 'open'));
     out.push({
       id: k.id || generateShortUid('knot'),
-      desc: k.desc ?? '',
+      desc,
       intensity: k.intensity || 'medium',
       sinceFloor: k.sinceFloor !== undefined ? k.sinceFloor : floorNum,
-      status: k.status || 'open',
-      ...(k.resolvedFloor !== undefined ? { resolvedFloor: k.resolvedFloor } : {}),
+      status: st,
+      ...((k.resolvedFloor !== undefined || st === 'resolved') ? { resolvedFloor: k.resolvedFloor !== undefined ? k.resolvedFloor : floorNum } : {}),
       userLocked: Boolean(k.userLocked),
     });
   }
@@ -368,6 +375,65 @@ function normalizeEpistemicNotes(rawNotes, floorNum) {
     });
 }
 
+function normalizeKnotTextForMatch(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[\s，,。\.、；;：:！!？?（()）【】《》「」『』""''—\-·]/g, '');
+}
+
+function bigramDiceSimilarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const mapA = new Map();
+  for (let i = 0; i < a.length - 1; i++) {
+    const bg = a.slice(i, i + 2);
+    mapA.set(bg, (mapA.get(bg) || 0) + 1);
+  }
+  let inter = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const bg = b.slice(i, i + 2);
+    const cnt = mapA.get(bg) || 0;
+    if (cnt > 0) {
+      inter++;
+      mapA.set(bg, cnt - 1);
+    }
+  }
+  return (2 * inter) / ((a.length - 1) + (b.length - 1));
+}
+
+function findMatchingExistingKnot(existingKnots, raw) {
+  if (raw.id) {
+    const byId = existingKnots.find(k => k && typeof k === 'object' && k.id === raw.id);
+    if (byId) return byId;
+  }
+  const rawDesc = String(raw.desc || '').trim();
+  if (!rawDesc) return null;
+  const exact = existingKnots.find(k => k && typeof k === 'object' && k.desc === rawDesc);
+  if (exact) return exact;
+  const normRaw = normalizeKnotTextForMatch(rawDesc);
+  if (normRaw.length < 6) return null;
+  let best = null;
+  let bestScore = 0;
+  for (const k of existingKnots) {
+    if (!k || typeof k !== 'object' || !k.desc) continue;
+    const normK = normalizeKnotTextForMatch(k.desc);
+    if (normK.length < 6) continue;
+    if (normK === normRaw) return k;
+    const shorter = Math.min(normK.length, normRaw.length);
+    const longer = Math.max(normK.length, normRaw.length);
+    if (shorter >= 8 && (normK.includes(normRaw) || normRaw.includes(normK)) && shorter / longer >= 0.55) {
+      return k;
+    }
+    const sim = bigramDiceSimilarity(normK, normRaw);
+    if (sim >= 0.72 && sim > bestScore) {
+      bestScore = sim;
+      best = k;
+    }
+  }
+  return best;
+}
+
 function mergeKnotsWithInertia(existingKnots, incomingKnots, floorNum) {
   if (!Array.isArray(existingKnots)) existingKnots = [];
   if (!Array.isArray(incomingKnots) || incomingKnots.length === 0) return existingKnots;
@@ -377,27 +443,31 @@ function mergeKnotsWithInertia(existingKnots, incomingKnots, floorNum) {
       ? (item.trim() ? { desc: item.trim(), status: 'open', intensity: 'medium' } : null)
       : item;
     if (!raw || typeof raw !== 'object') continue;
-    const existing = existingKnots.find(
-      k => k && typeof k === 'object' && ((raw.id && k.id === raw.id) || (!raw.id && raw.desc && k.desc === raw.desc)),
-    );
+    const existing = findMatchingExistingKnot(existingKnots, raw);
+    const descText = String(raw.desc ?? existing?.desc ?? '').trim();
+    const inferredResolved = raw.status !== 'dropped' && KNOT_AUTO_RESOLVE_RE.test(descText);
+    const targetStatus = raw.status === 'resolved' || raw.status === 'dropped'
+      ? raw.status
+      : (inferredResolved ? 'resolved' : raw.status);
     if (existing) {
       if (existing.userLocked === true) continue;
-      if (raw.desc !== undefined) existing.desc = raw.desc;
+      if (raw.desc !== undefined && String(raw.desc).trim()) existing.desc = String(raw.desc).trim();
       if (raw.intensity !== undefined) existing.intensity = raw.intensity;
-      if (raw.status === 'resolved' || raw.status === 'dropped') {
-        existing.status = raw.status;
+      if (targetStatus === 'resolved' || targetStatus === 'dropped') {
+        existing.status = targetStatus;
         existing.resolvedFloor = raw.resolvedFloor !== undefined ? raw.resolvedFloor : floorNum;
-      } else if (raw.status !== undefined && existing.status !== 'open') {
-        existing.status = raw.status;
+      } else if (targetStatus !== undefined && existing.status !== 'open') {
+        existing.status = targetStatus;
       }
     } else {
+      const initStatus = targetStatus || 'open';
       existingKnots.push({
         id: raw.id || generateShortUid('knot'),
         desc: raw.desc ?? '',
         intensity: raw.intensity || 'medium',
         sinceFloor: raw.sinceFloor !== undefined ? raw.sinceFloor : floorNum,
-        status: raw.status || 'open',
-        ...(raw.resolvedFloor !== undefined ? { resolvedFloor: raw.resolvedFloor } : {}),
+        status: initStatus,
+        ...((raw.resolvedFloor !== undefined || initStatus === 'resolved') ? { resolvedFloor: raw.resolvedFloor !== undefined ? raw.resolvedFloor : floorNum } : {}),
         userLocked: Boolean(raw.userLocked),
       });
     }

@@ -9,7 +9,28 @@ const BUILTIN_STRIP_RULES = [
   { name: 'think', regex: /<think(?:\s[^>]*)?>[\s\S]*?<\/think>/gi },
   { name: 'thinking', regex: /<thinking(?:\s[^>]*)?>[\s\S]*?<\/thinking>/gi },
   { name: 'UpdateVariable', regex: /<UpdateVariable(?:\s[^>]*)?>[\s\S]*?<\/UpdateVariable>/gi },
+  { name: 'ta_plan', regex: /<ta_plan(?:\s[^>]*)?>[\s\S]*?<\/ta_plan>/gi },
+  { name: 'ta_plan_orphan', regex: /<\/?ta_plan(?:\s[^>]*)?>/gi },
+  { name: 'img_inline', regex: /<img(?:\s[^>]*)?>[\s\S]*?<\/img>/gi },
+  { name: 'ta_wrapper', regex: /<\/?(?:ta_zh|ta_time)(?:\s[^>]*)?>/gi },
 ];
+
+/**
+ * Strips leaked card XML/portrait tag shells (e.g. `<img>...</img>`, `<ta_plan>...</ta_plan>`,
+ * `<ta_zh>`, `<ta_time>`) from stored quote/fact strings while keeping normal prose & timestamps.
+ * @param {string} input
+ * @returns {string}
+ */
+export function stripLeakedMarkupTags(input) {
+  if (typeof input !== 'string' || !input) return input || '';
+  return input
+    .replace(/<ta_plan(?:\s[^>]*)?>[\s\S]*?<\/ta_plan>/gi, '')
+    .replace(/<\/?ta_plan(?:\s[^>]*)?>/gi, '')
+    .replace(/<img(?:\s[^>]*)?>[\s\S]*?<\/img>/gi, '')
+    .replace(/<\/?(?:ta_zh|ta_time)(?:\s[^>]*)?>/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
 
 let cachedNativeRegex = null;
 let attemptedNativeLoad = false;

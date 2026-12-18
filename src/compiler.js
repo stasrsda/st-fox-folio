@@ -201,10 +201,14 @@ function formatRelationLine(ledger, rel) {
   }
 
   const openKnots = Array.isArray(rel.openKnots)
-    ? rel.openKnots.filter(k => k && k.status !== 'resolved')
+    ? rel.openKnots.filter(k => k && (k.status || 'open') === 'open' && k.desc)
     : [];
   if (openKnots.length > 0) {
-    parts.push(`未解心结:${openKnots.map(k => `${k.desc}(${k.intensity || 'medium'})`).join('；')}`);
+    const rank = k => (k.intensity === 'high' ? 3 : (k.intensity === 'medium' ? 2 : 1));
+    const sortedKnots = [...openKnots].sort((a, b) => (rank(b) - rank(a)) || ((b.sinceFloor ?? 0) - (a.sinceFloor ?? 0)));
+    const topKnots = sortedKnots.slice(0, 4);
+    const moreTag = sortedKnots.length > 4 ? `（另有${sortedKnots.length - 4}条次要心结）` : '';
+    parts.push(`未解心结:${topKnots.map(k => `${k.desc}(${k.intensity || 'medium'})`).join('；')}${moreTag}`);
   }
   if (Array.isArray(rel.secretsWithheld) && rel.secretsWithheld.length > 0) {
     parts.push(`隐瞒:${rel.secretsWithheld.join('；')}`);

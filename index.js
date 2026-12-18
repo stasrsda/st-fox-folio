@@ -6,7 +6,7 @@
  * All browser DOM code is guarded so `createArcLedgerController` imports cleanly in Node.js tests.
  */
 
-import { cleanChatRange, loadNativeRegexEngine } from './src/regex-cleaner.js';
+import { cleanChatRange, loadNativeRegexEngine, stripLeakedMarkupTags } from './src/regex-cleaner.js';
 import { createDiagnosticLogger } from './src/diag-logger.js';
 import { buildRelationGraphView } from './src/relation-graph.js';
 import { createStorageAdapter } from './src/storage-adapter.js';
@@ -41,6 +41,7 @@ import {
   runObserverBatch,
   runDialecticReflector,
   runStandaloneEpochCompaction,
+  runKnotCleanupBatch,
   buildObserverSystemPrompt,
   buildReflectorSystemPrompt,
   buildEpochCompactorSystemPrompt,
@@ -1396,6 +1397,19 @@ export function createArcLedgerController({
             userLocked: false,
           };
           changed = true;
+        }
+      }
+    }
+    // 4. Strip leaked card XML/portrait tag shells (e.g. <img>, <ta_zh>, <ta_plan>) from legacy verifiedQuotes
+    for (const obs of ledger.observations || []) {
+      if (!obs || !Array.isArray(obs.verifiedQuotes)) continue;
+      for (const q of obs.verifiedQuotes) {
+        if (q && typeof q.text === 'string' && /<\/?(?:img|ta_plan|ta_zh|ta_time)\b/i.test(q.text)) {
+          const cleaned = stripLeakedMarkupTags(q.text);
+          if (cleaned !== q.text) {
+            q.text = cleaned;
+            changed = true;
+          }
         }
       }
     }
@@ -3000,6 +3014,17 @@ export function createArcLedgerController({
     runBackfill,
     runManualReflector,
     runManualEpochCompaction,
+    runKnotCleanup: async ({ onProgress } = {}) => {
+      if (!activeLedger) return { ok: false, error: '当前无活跃账本' };
+      const apiCfg = [getEffectiveApiConfig('reflect'), getEffectiveApiConfig('write'), getEffectiveApiConfig('read')]
+        .find(cfg => isApiConfigured(cfg));
+      if (!apiCfg) return { ok: false, error: '请先配置至少一个可用的模型 API' };
+      const res = await runKnotCleanupBatch({ ledger: activeLedger, apiConfig: apiCfg, onProgress });
+      if (res.resolved > 0 || res.merged > 0 || res.dropped > 0) {
+        await persistLedger(activeLedger);
+      }
+      return res;
+    },
     pauseBackfill,
     resumeBackfill,
     triggerTruncateRefill,
@@ -3192,6 +3217,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const TAB_PERSIST_KEY = 'arc_ledger_v2_last_tab';
     let activeTab = 'overview';
     let worldSubTab = 'locations';
+    let knotCleanupStatusMsg = '';
     try {
       const savedTab = localStorage.getItem(TAB_PERSIST_KEY);
       if (['overview', 'observations', 'peers', 'threads', 'world', 'trace'].includes(savedTab)) {
@@ -4520,7 +4546,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                         <div class="arc-muted">里: ${escapeHtml(r.innerAttitude || '-')}</div>
                       </td>
                       <td>
-                        <div class="arc-muted">心结: ${(r.openKnots || []).map(k => escapeHtml(typeof k === 'string' ? k : (k?.desc || ''))).filter(Boolean).join('；') || '无'}</div>
+                        <div class="arc-muted">心结: ${(r.openKnots || []).filter(k => (typeof k === 'string' ? 'open' : (k?.status || 'open')) === 'open').map(k => escapeHtml(typeof k === 'string' ? k : (k?.desc || ''))).filter(Boolean).join('；') || '无'}</div>
                         <button class="arc-btn arc-rel-lock" data-id="${escapeHtml(r.id)}">${r.userLocked ? '🔓解锁' : '🔒锁定'}</button>
                       </td>
                     </tr>
@@ -4692,17 +4718,25 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const statuses = ['open', 'armed', 'dormant', 'resolved', 'dropped'];
         const peerNameOf = pid => (pid === 'user' ? userDisplayName : (ledger.peers?.[pid]?.name || pid));
         const activeKnots = [];
+        const closedKnots = [];
         for (const r of ledger.relations || []) {
           for (const k of r.openKnots || []) {
             const desc = typeof k === 'string' ? k.trim() : String(k?.desc || '').trim();
             const st = typeof k === 'string' ? 'open' : (k?.status || 'open');
-            if (!desc || st !== 'open') continue;
-            activeKnots.push({
+            if (!desc) continue;
+            const entry = {
+              relId: r.id,
+              knotId: typeof k === 'object' ? (k.id || '') : '',
               fromName: peerNameOf(r.fromId),
               toName: peerNameOf(r.toId),
               desc,
+              status: st,
+              sinceFloor: typeof k === 'object' ? (k.sinceFloor ?? null) : null,
+              resolvedFloor: typeof k === 'object' ? (k.resolvedFloor ?? null) : null,
               intensity: typeof k === 'object' ? (k.intensity || 'medium') : 'medium',
-            });
+            };
+            if (st === 'open') activeKnots.push(entry);
+            else closedKnots.push(entry);
           }
         }
         body.innerHTML = `
@@ -4745,21 +4779,47 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             }).join('')}
           </div>
           <div class="arc-card" style="margin-top:12px;">
-            <div class="arc-card-title"><span>🔥 角色关系未解心结汇总 (${activeKnots.length})</span></div>
+            <div class="arc-card-title arc-action-split">
+              <span>🔥 角色关系未解心结汇总 (${activeKnots.length})</span>
+              ${activeKnots.length > 0 ? '<button type="button" class="arc-btn primary" id="arc-knots-ai-cleanup" title="对照不可逆变更与纪元：已解开标为 resolved 留档、重复合并、日常待办移出">🧹 一键 AI 清理旧心结</button>' : ''}
+            </div>
+            ${knotCleanupStatusMsg ? `<div class="arc-muted" style="margin-bottom:8px;">${escapeHtml(knotCleanupStatusMsg)}</div>` : ''}
             ${activeKnots.length > 0 ? `
               <table class="arc-table">
-                <thead><tr><th>关系方向</th><th>未解心结</th><th>张力</th></tr></thead>
+                <thead><tr><th>关系方向</th><th>未解心结</th><th>张力</th><th>操作</th></tr></thead>
                 <tbody>
                   ${activeKnots.map(k => `
                     <tr>
                       <td><strong>${escapeHtml(k.fromName)} ➔ ${escapeHtml(k.toName)}</strong></td>
-                      <td>${escapeHtml(k.desc)}</td>
+                      <td>${escapeHtml(k.desc)}${k.sinceFloor != null ? ` <span class="arc-muted">(#${k.sinceFloor})</span>` : ''}</td>
                       <td><span class="arc-tag ${k.intensity === 'high' ? 'warn' : 'muted'}">${escapeHtml(INTENSITY_ZH[k.intensity] || k.intensity)}</span></td>
+                      <td style="white-space:nowrap;">
+                        <button type="button" class="arc-btn arc-knot-resolve" data-rel="${escapeHtml(k.relId)}" data-kid="${escapeHtml(k.knotId)}" data-desc="${escapeHtml(k.desc)}" style="padding:2px 6px;font-size:11px;" title="标记为已解开（保留在历史档案中）">✅解开</button>
+                        <button type="button" class="arc-btn danger arc-knot-drop" data-rel="${escapeHtml(k.relId)}" data-kid="${escapeHtml(k.knotId)}" data-desc="${escapeHtml(k.desc)}" style="padding:2px 6px;font-size:11px;" title="非心结/日常待办，移出心结栏">🗑️移出</button>
+                      </td>
                     </tr>
                   `).join('')}
                 </tbody>
               </table>
             ` : '<div class="arc-muted">当前暂无未解心结。</div>'}
+            ${closedKnots.length > 0 ? `
+              <details style="margin-top:10px;">
+                <summary class="arc-muted" style="cursor:pointer;">📦 已解开 / 已移出心结 (${closedKnots.length})</summary>
+                <table class="arc-table" style="margin-top:6px;">
+                  <thead><tr><th>关系方向</th><th>内容</th><th>状态</th><th>操作</th></tr></thead>
+                  <tbody>
+                    ${closedKnots.slice().reverse().map(k => `
+                      <tr>
+                        <td class="arc-muted">${escapeHtml(k.fromName)} ➔ ${escapeHtml(k.toName)}</td>
+                        <td class="arc-muted">${escapeHtml(k.desc)}</td>
+                        <td><span class="arc-tag muted">${k.status === 'resolved' ? '已解开' : '已移出'}</span></td>
+                        <td><button type="button" class="arc-btn arc-knot-reopen" data-rel="${escapeHtml(k.relId)}" data-kid="${escapeHtml(k.knotId)}" data-desc="${escapeHtml(k.desc)}" style="padding:2px 6px;font-size:11px;">↩️恢复</button></td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </details>
+            ` : ''}
           </div>
         `;
       } else if (activeTab === 'world') {
@@ -6251,6 +6311,56 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       });
 
       // Tab 4 handlers
+      const mutateKnotStatus = async (relId, knotId, desc, nextStatus) => {
+        const cur = controller.getActiveLedger();
+        const rel = (cur?.relations || []).find(r => r && r.id === relId);
+        if (!rel || !Array.isArray(rel.openKnots)) return;
+        const target = rel.openKnots.find(k =>
+          k && typeof k === 'object' && ((knotId && k.id === knotId) || (!knotId && k.desc === desc)),
+        );
+        if (!target) return;
+        target.status = nextStatus;
+        if (nextStatus === 'resolved' || nextStatus === 'dropped') {
+          target.resolvedFloor = cur.lastArchivedFloor ?? 0;
+        } else {
+          delete target.resolvedFloor;
+        }
+        cur.staticPrefixSnapshot = null;
+        cur.updatedAt = Date.now();
+        await controller.saveActiveLedger();
+        render();
+      };
+      backdrop.querySelectorAll('.arc-knot-resolve').forEach(btn => {
+        btn.addEventListener('click', () => mutateKnotStatus(btn.dataset.rel, btn.dataset.kid, btn.dataset.desc, 'resolved'));
+      });
+      backdrop.querySelectorAll('.arc-knot-drop').forEach(btn => {
+        btn.addEventListener('click', () => mutateKnotStatus(btn.dataset.rel, btn.dataset.kid, btn.dataset.desc, 'dropped'));
+      });
+      backdrop.querySelectorAll('.arc-knot-reopen').forEach(btn => {
+        btn.addEventListener('click', () => mutateKnotStatus(btn.dataset.rel, btn.dataset.kid, btn.dataset.desc, 'open'));
+      });
+      backdrop.querySelector('#arc-knots-ai-cleanup')?.addEventListener('click', async e => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        knotCleanupStatusMsg = '⏳ 正在对照不可逆世界变更与纪元清理旧心结...';
+        render();
+        try {
+          const res = await controller.runKnotCleanup({
+            onProgress: ({ current, total }) => {
+              knotCleanupStatusMsg = `⏳ 正在清理旧心结（第 ${current}/${total} 批）...`;
+              render();
+            },
+          });
+          if (res?.ok) {
+            knotCleanupStatusMsg = `✅ 清理完成（共扫描 ${res.scanned} 条）：已解开留档 ${res.resolved} · 合并重复 ${res.merged} · 移出日常待办 ${res.dropped} · 保留真·心结 ${res.kept}`;
+          } else {
+            knotCleanupStatusMsg = `⚠️ 清理部分失败：${res?.error || (res?.errors || []).join('；')}`;
+          }
+        } catch (err) {
+          knotCleanupStatusMsg = `❌ 清理失败：${err?.message || err}`;
+        }
+        render();
+      });
       backdrop.querySelector('#arc-add-thread')?.addEventListener('click', async () => {
         const cur = controller.getActiveLedger();
         if (!cur) return;
@@ -7380,7 +7490,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261218-1';
+  const UI_BUILD_ID = '20261218-2';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
