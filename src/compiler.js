@@ -369,7 +369,7 @@ const STATIC_SECTION_HEADERS = Object.freeze({
   overrides: '【⚠️ 已发生不可逆世界变更（优先级严格高于开局角色卡与原世界书设定）】',
   epochs: '【宏观篇章骨架】',
   observations: '【高保真核心记忆（滑窗外与置顶）】',
-  peers: '【在场与核心人物档案及关系图谱】',
+  peers: '【在场与核心人物档案及关系图谱（截至当前最新演化；若外貌/身份/关系与开局世界书冲突，以本区及 @D1 为准，原世界书仅作基础性格与口癖参考）】',
   threads: '【未完线程与悬念】',
   clocks: '【⏳ 世界暗线进度钟（可结合剧情时机通过传闻/信使自然引出）】',
   world: '【静态世界设定与自定义状态表】',
@@ -1303,7 +1303,7 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
     sections.push(`【当前场景与近期增量】\n${headerLines.join('\n')}`);
   }
   if (spotlightLines.length > 0) {
-    sections.push(`【在场与本轮焦点人物完整档案（展开）】\n${spotlightLines.join('\n')}`);
+    sections.push(`【在场与本轮焦点人物完整档案（展开）】\n（以下为截至第 #${Math.max(0, currentFloor)} 楼的最新演化状态：若外貌衣着、伤势、身份、心境或关系与开局角色卡/原世界书冲突，以本区为准；原世界书仅作基础性格、口癖与开局背景参考。）\n${spotlightLines.join('\n')}`);
   }
   if (epistemicLines.length > 0) {
     sections.push(`【防读心：当前在场人物盲区与误信（基于单一事实源实时投影）】\n${epistemicLines.join('\n')}`);
