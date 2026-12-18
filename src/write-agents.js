@@ -863,7 +863,8 @@ export function buildReflectorSystemPrompt() {
     '3. 档案白话硬规范（禁 AI 八股）：currentMindset、surfaceAttitude、innerAttitude 必须为 15 字以内的白话档案短语，只写明确动机、顾虑或行为立场；严禁一切网文/心理描写套话与抽象成语（❌「心中泛起一丝不易察觉的涟漪」「眼神微沉、五味杂陈」「暗流涌动、心绪复杂」→ ✅「因药库欠银戒备，暂观望」「表面客套，防对方赖账」「认可对方能干，愿继续合作」）。',
     '4. 若确有状态更新，输出格式为：{ "peerId": "...", "status": "updated", "currentMindset": "≤15字白话短语", "summary": "可选精炼事实摘要", "epistemicNotes": [], "relationUpdates": [{ "fromId": "...", "toId": "...", "label": "可选；涉及user且原label为空时必填简短身份关系如药铺伙计/养弟/县衙同僚", "surfaceAttitude": "≤15字白话短语", "innerAttitude": "≤15字白话短语", "emotionalArc": "可选，严格依据既有亲疏关系与真实剧情归纳的客观演变（严禁套用‘初遇戒备’等固定模板）", "openKnots": [{ "id": "已有ID或留空新建", "desc": "心结内容", "intensity": "low|medium|high", "status": "open|resolved|dropped" }] }], "threadUpdates": [], "aliasProposals": [{ "fromId": "...", "toId": "...", "reason": "..." }] }。',
     '5. 心结（openKnots）严格约束：心结只记录两人之间真实存在的情感疙瘩、猜忌、私怨或核心立场冲突，【严禁】把日常待办、买货交货、做生意进度、普通工作安排塞进心结！若既有 relations[].openKnots 中某条心结已在剧情中和解、澄清、过时或已解决，必须带上它的原 id 输出 { "id": "knot_xxx", "status": "resolved" } 主动解开；若已有同类心结，严禁换个措辞重复新建；每条有向关系的未解心结通常应控制在 2~3 条以内。',
-    `6. ${FOXFOLIO_ENVELOPE_RULE}`,
+    '6. 认知盲区（epistemicNotes）正向填写规范：该字段专门补充该角色当前存在的 3 类信息差（每角色通常 0~2 条，已知事实已由 observations.knownBy 自动管理）。正例：① 尚不知情 → "尚不知主角在西门作坊私铸暗甲"；② 被人隐瞒 → "被周氏隐瞒了和济堂曾欠安庆周记四十三两一事"；③ 误以为/听信假消息 → "误以为和济堂仍在亏本欠债"。若该角色目前没有以上 3 类信息差，直接输出 "epistemicNotes": []。',
+    `7. ${FOXFOLIO_ENVELOPE_RULE}`,
   ].join('\n');
 }
 

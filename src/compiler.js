@@ -189,24 +189,78 @@ function resolveUserRelationLabel(ledger, peerId) {
   return '';
 }
 
+const BLIND_SPOT_NOTE_RE = /不知|未知|误以为|误信|错认|瞒|隐瞒|未察觉|没察觉|尚不知|并不知|蒙在鼓里|盲区|被骗|未得知|还没听说|仍以为|只知.*不知/;
+
+function extractBlindSpotNotes(peer, { maxNotes = 2, maxChars = 60 } = {}) {
+  if (!Array.isArray(peer?.epistemicNotes) || maxNotes <= 0) return [];
+  const out = [];
+  for (let i = peer.epistemicNotes.length - 1; i >= 0; i--) {
+    const n = peer.epistemicNotes[i];
+    const t = String(typeof n === 'string' ? n : (n?.text || '')).trim();
+    if (!t || !BLIND_SPOT_NOTE_RE.test(t)) continue;
+    out.push(t.length > maxChars ? `${t.slice(0, maxChars - 1)}…` : t);
+    if (out.length >= maxNotes) break;
+  }
+  return out;
+}
+
+function formatCompactPeerIndexLine(peer, ledger = null) {
+  const aliases = Array.isArray(peer.aliases) ? peer.aliases.filter(Boolean).slice(0, 3) : [];
+  const aliasText = aliases.length > 0 ? ` (别名:${aliases.join('/')})` : '';
+  const relLabel = resolveUserRelationLabel(ledger, peer.id);
+  const roleTag = peer.role && String(peer.role).trim() ? `|身份:${String(peer.role).trim()}` : '';
+  const relTag = relLabel ? `|与主角:${relLabel}` : '';
+  const locText = peer.currentLocationId ? ` | 位置:${peer.currentLocationId}` : '';
+  const mindsetText = peer.currentMindset ? ` | 心境:${peer.currentMindset}` : '';
+  const rawSummary = String(peer.summary || '').trim();
+  const summaryText = rawSummary ? ` | 简述:${rawSummary.length > 60 ? `${rawSummary.slice(0, 59)}…` : rawSummary}` : '';
+  const blindNotes = extractBlindSpotNotes(peer, { maxNotes: 2, maxChars: 55 });
+  const noteText = blindNotes.length > 0 ? ` | 认知盲区:${blindNotes.join('；')}` : '';
+  return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${locText}${mindsetText}${summaryText}${noteText}`;
+}
+
+function formatCompactRelationIndexLine(ledger, rel) {
+  const fromLabel = resolvePeerLabel(ledger, rel.fromId);
+  const toLabel = resolvePeerLabel(ledger, rel.toId);
+  const parts = [];
+  if (rel.label) parts.push(`关系:${rel.label}`);
+  if (rel.surfaceAttitude) parts.push(`表层:${rel.surfaceAttitude}`);
+  if (rel.innerAttitude) parts.push(`内在:${rel.innerAttitude}`);
+  const openKnots = Array.isArray(rel.openKnots)
+    ? rel.openKnots.filter(k => k && (k.status || 'open') === 'open' && k.desc)
+    : [];
+  if (openKnots.length > 0) {
+    const rank = k => (k.intensity === 'high' ? 3 : (k.intensity === 'medium' ? 2 : 1));
+    const sorted = [...openKnots].sort((a, b) => (rank(b) - rank(a)) || ((b.sinceFloor ?? 0) - (a.sinceFloor ?? 0)));
+    const top = sorted.slice(0, 2);
+    const more = sorted.length > 2 ? `（+${sorted.length - 2}）` : '';
+    parts.push(`心结:${top.map(k => k.desc).join('；')}${more}`);
+  }
+  if (Array.isArray(rel.secretsWithheld) && rel.secretsWithheld.length > 0) {
+    parts.push(`隐瞒:${rel.secretsWithheld.slice(0, 2).join('；')}`);
+  }
+  return `- [关系:${fromLabel} -> ${toLabel}] ${parts.join(' | ')}`;
+}
+
 function formatActivePeerLine(peer, ledger = null) {
   const aliasText = Array.isArray(peer.aliases) && peer.aliases.length > 0
-    ? ` (别名:${peer.aliases.join('/')})`
+    ? ` (别名:${peer.aliases.slice(0, 6).join('/')})`
     : '';
   const relLabel = resolveUserRelationLabel(ledger, peer.id);
   const roleTag = peer.role && String(peer.role).trim() ? `|身份:${String(peer.role).trim()}` : '';
   const relTag = relLabel ? `|与主角:${relLabel}` : '';
   const locText = peer.currentLocationId ? ` | 位置:${peer.currentLocationId}` : '';
+  const appearanceText = peer.appearance && String(peer.appearance).trim()
+    ? ` | 外貌体态:${String(peer.appearance).trim().slice(0, 240)}`
+    : '';
   const summaryText = peer.summary ? ` | 简述:${peer.summary}` : '';
   const mindsetText = peer.currentMindset ? ` | 心境:${peer.currentMindset}` : '';
-  const notes = Array.isArray(peer.epistemicNotes)
-    ? peer.epistemicNotes.map(n => (typeof n === 'string' ? n : n?.text)).filter(Boolean)
-    : [];
-  const noteText = notes.length > 0 ? ` | 认知盲区:${notes.join('；')}` : '';
-  return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${locText}${summaryText}${mindsetText}${noteText}`;
+  const blindNotes = extractBlindSpotNotes(peer, { maxNotes: 4, maxChars: 90 });
+  const noteText = blindNotes.length > 0 ? ` | 认知盲区:${blindNotes.join('；')}` : '';
+  return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${locText}${appearanceText}${summaryText}${mindsetText}${noteText}`;
 }
 
-function formatRelationLine(ledger, rel) {
+function formatRelationLine(ledger, rel, { includeSharedHabits = true } = {}) {
   const fromLabel = resolvePeerLabel(ledger, rel.fromId);
   const toLabel = resolvePeerLabel(ledger, rel.toId);
   const parts = [];
@@ -241,7 +295,7 @@ function formatRelationLine(ledger, rel) {
   if (Array.isArray(rel.debtsAndPromises) && rel.debtsAndPromises.length > 0) {
     parts.push(`债约:${rel.debtsAndPromises.join('；')}`);
   }
-  if (Array.isArray(rel.sharedHabits) && rel.sharedHabits.length > 0) {
+  if (includeSharedHabits && Array.isArray(rel.sharedHabits) && rel.sharedHabits.length > 0) {
     const habitTexts = rel.sharedHabits.map(h => `${h.cue}->${h.behavior}`);
     parts.push(`默契习惯:${habitTexts.join('；')}`);
   }
@@ -429,7 +483,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
       subPriority: peer.tier === 'core' ? 0 : 2,
       orderIndex: orderSeq++,
       section: 'peers',
-      text: formatActivePeerLine(peer, safeLedger),
+      text: formatCompactPeerIndexLine(peer, safeLedger),
     });
   }
 
@@ -447,7 +501,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
       subPriority: involvesUser ? 1 : 3,
       orderIndex: orderSeq++,
       section: 'peers',
-      text: formatRelationLine(safeLedger, rel),
+      text: formatCompactRelationIndexLine(safeLedger, rel),
     });
   }
 
@@ -1128,9 +1182,131 @@ export function compileDynamicInjection({
     })
     : [];
 
+function collectSpotlightPeers(ledger, presentPeers = [], latestUserText = '', chat = null, maxPeers = 6) {
+  const seen = new Set();
+  const out = [];
+  const add = pid => {
+    if (!pid || pid === 'user' || seen.has(pid) || out.length >= maxPeers) return;
+    const p = ledger?.peers?.[pid];
+    if (!p || p.status === 'merged') return;
+    seen.add(pid);
+    out.push(pid);
+  };
+  for (const pid of presentPeers) add(pid);
+
+  if (out.length < maxPeers) {
+    const recentPieces = [String(latestUserText || '')];
+    if (Array.isArray(chat) && chat.length > 0) {
+      for (let i = Math.max(0, chat.length - 2); i < chat.length; i++) {
+        const mes = String(chat[i]?.mes || '');
+        if (mes) recentPieces.push(mes.slice(-600));
+      }
+    }
+    const probe = recentPieces.join('\n').toLowerCase();
+    if (probe.trim()) {
+      const candidates = Object.values(ledger?.peers || {})
+        .filter(p => p && p.status !== 'merged' && !seen.has(p.id))
+        .sort((a, b) => ((a.tier === 'core' ? 0 : 1) - (b.tier === 'core' ? 0 : 1)) || ((b.lastSeenFloor ?? 0) - (a.lastSeenFloor ?? 0)));
+      for (const p of candidates) {
+        if (out.length >= maxPeers) break;
+        const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases.slice(0, 6) : [])]
+          .map(t => String(t || '').trim())
+          .filter(t => t.length >= 2);
+        if (terms.some(t => probe.includes(t.toLowerCase()))) {
+          add(p.id);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = []) {
+  if (!Array.isArray(spotlightPeerIds) || spotlightPeerIds.length === 0) return [];
+  const spotSet = new Set(['user', ...spotlightPeerIds]);
+  const lines = [];
+  for (const pid of spotlightPeerIds) {
+    const p = ledger?.peers?.[pid];
+    if (!p) continue;
+    lines.push(formatActivePeerLine(p, ledger));
+    const rels = (Array.isArray(ledger?.relations) ? ledger.relations : [])
+      .filter(r => r && ((r.fromId === pid && spotSet.has(r.toId)) || (r.toId === pid && r.fromId === 'user')));
+    for (const rel of rels.slice(0, 4)) {
+      lines.push(`  ${formatRelationLine(ledger, rel, { includeSharedHabits: false })}`);
+    }
+  }
+  return lines;
+}
+
+function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBriefing = null, maxLines = 8) {
+  if (!Array.isArray(spotlightPeerIds) || spotlightPeerIds.length === 0) return [];
+  const briefingObsIds = new Set();
+  if (Array.isArray(subagentBriefing?.items)) {
+    for (const it of subagentBriefing.items) {
+      if (Array.isArray(it?.sourceObsIds)) {
+        for (const oid of it.sourceObsIds) briefingObsIds.add(oid);
+      }
+    }
+  }
+  const scored = [];
+  const seenKeys = new Set();
+  const obsList = Array.isArray(ledger?.observations) ? ledger.observations : [];
+
+  for (const pid of spotlightPeerIds) {
+    const pName = resolvePeerLabel(ledger, pid);
+    for (const obs of obsList) {
+      if (!obs || obs.supersededBy || !obs.fact) continue;
+      const override = obs.beliefOverrides && Object.prototype.hasOwnProperty.call(obs.beliefOverrides, pid)
+        ? obs.beliefOverrides[pid]
+        : null;
+      if (override && typeof override.content === 'string' && override.content.trim()) {
+        const key = `bo:${pid}:${obs.id}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          scored.push({
+            score: 100 + (obs.sourceFloor ?? 0) * 0.01,
+            text: `- [误信|#${obs.sourceFloor ?? 0}楼] ${pName} 误以为：${override.content.trim().slice(0, 100)}（请勿让其直接知晓真相）`,
+          });
+        }
+        continue;
+      }
+      const isPrivate = obs.visibility === 'inner_only' || obs.visibility === 'private_to_subset';
+      if (!isPrivate) continue;
+      const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
+      if (kb.length === 0 || kb.includes(pid) || !kb.includes('user')) continue;
+      const inBriefing = briefingObsIds.has(obs.id);
+      const isSecret = obs.category === 'secret';
+      const sal = Number(obs.salience) || 0;
+      if (!inBriefing && !isSecret && sal < 0.8) continue;
+      const key = `bs:${pid}:${obs.id}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const factClip = String(obs.fact).trim().slice(0, 95);
+      const score = (inBriefing ? 40 : 0) + (isSecret ? 25 : 0) + (sal * 20) + ((obs.sourceFloor ?? 0) * 0.01);
+      scored.push({
+        score,
+        text: `- [盲区|#${obs.sourceFloor ?? 0}楼] ${pName} 尚不知晓：${factClip}${obs.fact.length > 95 ? '…' : ''}（请勿让其读心或顺嘴提及）`,
+      });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, maxLines).map(s => s.text);
+}
+
+  const spotlightPeerIds = collectSpotlightPeers(safeLedger, presentPeers, latestUserText, chat, options?.maxSpotlightPeers ?? 6);
+  const spotlightLines = buildSpotlightPeerDossiers(safeLedger, spotlightPeerIds);
+  const epistemicLines = buildEpistemicProjectionLines(safeLedger, spotlightPeerIds, subagentBriefing, options?.maxEpistemicLines ?? 8);
+
   const sections = [];
   if (headerLines.length > 0) {
     sections.push(`【当前场景与近期增量】\n${headerLines.join('\n')}`);
+  }
+  if (spotlightLines.length > 0) {
+    sections.push(`【在场与本轮焦点人物完整档案（展开）】\n${spotlightLines.join('\n')}`);
+  }
+  if (epistemicLines.length > 0) {
+    sections.push(`【防读心：当前在场人物盲区与误信（基于单一事实源实时投影）】\n${epistemicLines.join('\n')}`);
   }
   if (consistencyWarnings.length > 0) {
     sections.push(`【防吃设定校验】\n${consistencyWarnings.map(w => `- ${w.message}`).join('\n')}`);

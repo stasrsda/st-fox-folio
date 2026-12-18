@@ -6,7 +6,7 @@ import {
   applyObserverDelta,
   truncateFromFloor,
 } from '../src/ledger-store.js';
-import { compileStaticPrefixSnapshot } from '../src/compiler.js';
+import { compileStaticPrefixSnapshot, compileDynamicInjection } from '../src/compiler.js';
 import { buildObserverSystemPrompt, runKnotCleanupBatch } from '../src/write-agents.js';
 import { stripLeakedMarkupTags } from '../src/regex-cleaner.js';
 import { createArcLedgerController } from '../index.js';
@@ -301,5 +301,73 @@ describe('World Evolution (History, Canonical Overrides, Progress Clocks) & Reca
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('8. Scheme B+D: static prefix stays compact (filters non-blind-spot epistemicNotes), @D1 expands spotlight peers & projects single-source-of-truth blind spots', () => {
+    const ledger = createEmptyLedger({ boundChatId: 'chat_bd_1' });
+    ledger.worldState.sceneState = { storyTime: '初三午后', location: '和济堂', presentPeers: ['peer_lin'], atmosphere: '平静' };
+    applyObserverDelta(ledger, 5, {
+      frame: 'present',
+      peerSignals: [
+        {
+          id: 'peer_lin',
+          name: '林知夏',
+          tier: 'core',
+          appearance: '身着素青棉裙，发插木簪',
+          summary: '来和济堂喝茶，对主角观感良好。',
+          epistemicNotes: ['已知今日天气晴朗', '亲眼见伙计扫地', '尚不知主角在西门私铸暗甲'],
+        },
+        {
+          id: 'peer_offstage',
+          name: '远方路人',
+          tier: 'core',
+          appearance: '穿着极长的紫金蟒袍，腰佩玉带',
+          summary: '一直在京城皇宫里，本轮根本不在场。'.repeat(10),
+          epistemicNotes: ['已知京城下雪了'],
+        },
+      ],
+      relations: [
+        { fromId: 'peer_lin', toId: 'user', label: '未婚妻', surfaceAttitude: '温和', innerAttitude: '信赖' },
+      ],
+      observations: [
+        {
+          id: 'obs_secret_1',
+          category: 'secret',
+          frame: 'present',
+          visibility: 'private_to_subset',
+          knownBy: ['user', 'peer_su'],
+          fact: '主角在西门作坊地窖藏了三十副熟铁暗甲',
+          salience: 0.9,
+          beliefOverrides: {},
+        },
+        {
+          id: 'obs_false_1',
+          category: 'state',
+          frame: 'present',
+          visibility: 'spoken',
+          knownBy: ['user'],
+          fact: '和济堂已还清周记四十三两债',
+          beliefOverrides: { peer_lin: { content: '以为和济堂仍在亏本欠债', sourceType: 'hearsay' } },
+        },
+      ],
+    });
+
+    const staticSnap = compileStaticPrefixSnapshot(ledger, { budgetTokens: 4000 });
+    assert.ok(staticSnap.text.includes('林知夏(peer_lin)|core|与主角:未婚妻'));
+    assert.ok(!staticSnap.text.includes('已知今日天气晴朗'), 'Static prefix must drop non-blind-spot epistemicNotes');
+    assert.ok(!staticSnap.text.includes('已知京城下雪了'), 'Static prefix must drop non-blind-spot epistemicNotes');
+    assert.ok(!staticSnap.text.includes('紫金蟒袍'), 'Static prefix must not dump full appearance of off-stage peer');
+
+    const dyn = compileDynamicInjection({
+      ledger,
+      latestUserText: '我今天有点累，坐下喝杯茶。',
+      mode: 'hybrid_subagent',
+    });
+    assert.ok(dyn.text.includes('【在场与本轮焦点人物完整档案（展开）】'));
+    assert.ok(dyn.text.includes('素青棉裙'), '@D1 must expand on-stage peer appearance');
+    assert.ok(!dyn.text.includes('紫金蟒袍'), '@D1 must not expand off-stage peer');
+    assert.ok(dyn.text.includes('【防读心：当前在场人物盲区与误信'), '@D1 must include epistemic projection');
+    assert.ok(dyn.text.includes('林知夏') && dyn.text.includes('熟铁暗甲'), '@D1 must project secret blind spot even when user did not mention it');
+    assert.ok(dyn.text.includes('以为和济堂仍在亏本欠债'), '@D1 must project false belief override');
   });
 });
