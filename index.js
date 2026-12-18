@@ -3032,6 +3032,19 @@ export function createArcLedgerController({
       traceLog: getTraceLog(),
       visibleErrors: getVisibleErrors(),
     }),
+    exportFullLedger: ({ buildId = '' } = {}) => {
+      if (!activeLedger) return null;
+      const clone = JSON.parse(JSON.stringify(activeLedger));
+      delete clone.embeddingIndex;
+      delete clone.undoBuffer;
+      return {
+        schema: 'foxfolio-ledger-export-v1',
+        exportedAt: new Date().toISOString(),
+        buildId,
+        note: 'Full readable ledger snapshot (embeddingIndex vectors & undoBuffer omitted for readability/size).',
+        ledger: clone,
+      };
+    },
     abortCurrentRecall,
     resolveConflict,
     purgeLegacyMetadata,
@@ -5028,6 +5041,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             <div class="arc-action-group">
               <button type="button" class="arc-btn primary" id="arc-diag-download">📥 下载诊断包 (.json)</button>
               <button type="button" class="arc-btn" id="arc-diag-copy">📋 复制诊断 JSON（手机推荐）</button>
+              <button type="button" class="arc-btn primary" id="arc-ledger-download" title="导出当前聊天的全部可读账本数据（角色/关系/心结/观察/世界状态/自定义表/纪元，已剔除向量数组）">💾 导出全量账本 (.json)</button>
+              <button type="button" class="arc-btn" id="arc-ledger-copy" title="复制全量账本 JSON 到剪贴板">📋 复制全量账本</button>
               <button type="button" class="arc-btn" id="arc-export-wb-now" title="将当前世界与角色演化档案一次性导出为标准酒馆世界书（不自动绑定当前聊天，避免重复注入）">📚 导出为世界书副本</button>
               <button type="button" class="arc-btn danger" id="arc-diag-clear">🧹 清空历史日志</button>
             </div>
@@ -6728,6 +6743,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           : `❌ 复制失败：${info.error}`;
         render();
       });
+      backdrop.querySelector('#arc-ledger-download')?.addEventListener('click', () => {
+        const info = downloadFullLedger();
+        diagStatusMsg = info.ok
+          ? `✅ 已导出全量账本 ${info.filename}（${info.sizeKb} KB，含全部角色/心结/观察/世界/表）`
+          : `❌ 导出失败：${info.error}`;
+        render();
+      });
+      backdrop.querySelector('#arc-ledger-copy')?.addEventListener('click', async () => {
+        const info = await copyFullLedger();
+        diagStatusMsg = info.ok
+          ? `✅ 已复制全量账本 JSON 到剪贴板（${info.sizeKb} KB）`
+          : `❌ 复制失败：${info.error}`;
+        render();
+      });
       backdrop.querySelector('#arc-diag-clear')?.addEventListener('click', () => {
         controller.clearDiagnosticLog();
         diagStatusMsg = '✅ 已清空本地黑匣子日志。';
@@ -7351,7 +7380,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261216-12';
+  const UI_BUILD_ID = '20261218-1';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -7463,6 +7492,58 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   function buildDiagnosticJsonString() {
     const bundle = controller.exportDiagnosticBundle({ buildId: UI_BUILD_ID });
     return JSON.stringify(bundle, null, 2);
+  }
+
+  function buildFullLedgerJsonString() {
+    const payload = controller.exportFullLedger({ buildId: UI_BUILD_ID });
+    if (!payload) throw new Error('当前无活跃聊天账本可导出');
+    return JSON.stringify(payload, null, 2);
+  }
+
+  function downloadFullLedger() {
+    try {
+      const json = buildFullLedgerJsonString();
+      const pad = n => String(n).padStart(2, '0');
+      const now = new Date();
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const filename = `foxfolio-ledger-${stamp}.json`;
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 1500);
+      return { ok: true, filename, sizeKb: Math.max(1, Math.round(json.length / 1024)) };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  async function copyFullLedger() {
+    try {
+      const json = buildFullLedgerJsonString();
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(json);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = json;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      return { ok: true, sizeKb: Math.max(1, Math.round(json.length / 1024)) };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
   }
 
   function downloadDiagnosticBundle() {
