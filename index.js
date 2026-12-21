@@ -69,6 +69,10 @@ import {
   DEFAULT_EMBEDDING_RECALL_CONFIG,
   createEmbeddingRecall,
 } from './src/embedding-recall.js';
+import {
+  DEFAULT_RERANKER_CONFIG,
+  createReranker,
+} from './src/reranker.js';
 import { generateShortUid } from './src/message-key.js';
 
 export const SETTINGS_KEY_V2 = 'arcLedgerV2';
@@ -103,6 +107,7 @@ function createDefaultSettingsV2() {
     budgetPreset: 'standard', // 'light' | 'standard' | 'deep_sandbox' | 'custom'
     customBudgetTokens: 18000,
     injectionDepth: 1,
+    dynamicInjectionRole: 'user', // 'user' (1, cache-first plugin safe) | 'system' (0)
     reflectorEnabled: true,
     epochCompactionEnabled: true,
     reflectorInterval: 0,
@@ -128,6 +133,7 @@ function createDefaultSettingsV2() {
     rawFloorRecallMaxFloors: 2,
     rawFloorRecallMaxChars: 18000,
     consistencyLinterEnabled: true,
+    voiceAnchorsEnabled: true,
     apiConfig: {
       channel: 'direct', // 'direct' | 'profile'
       baseUrl: '',
@@ -168,6 +174,9 @@ function createDefaultSettingsV2() {
     },
     embeddingRecallConfig: {
       ...DEFAULT_EMBEDDING_RECALL_CONFIG,
+    },
+    rerankerConfig: {
+      ...DEFAULT_RERANKER_CONFIG,
     },
     customPrompts: {
       observer: '',
@@ -236,6 +245,7 @@ function deepMergeSettings(base, patch) {
     'epochApiConfig',
     'decisionRouterConfig',
     'embeddingRecallConfig',
+    'rerankerConfig',
     'customPrompts',
   ];
   for (const [k, v] of Object.entries(patch)) {
@@ -578,7 +588,11 @@ export function createArcLedgerController({
       fetchImpl,
       onError: diag => recordVisibleError(diag),
     });
-    return { decisionRouter, embeddingRecall };
+    const reranker = createReranker(settings.rerankerConfig || {}, {
+      fetchImpl,
+      onError: diag => recordVisibleError(diag),
+    });
+    return { decisionRouter, embeddingRecall, reranker };
   }
 
   async function ensureNativeRegex() {
@@ -603,17 +617,24 @@ export function createArcLedgerController({
     };
   }
 
+  function resolveDynamicInjectionRoleCode() {
+    const roleSetting = getSettings()?.dynamicInjectionRole;
+    return roleSetting === 'system' || roleSetting === 0 ? 0 : 1;
+  }
+
   function clearInjectedPrompts(ctx) {
     if (typeof ctx?.setExtensionPrompt === 'function') {
+      const dynRole = resolveDynamicInjectionRoleCode();
       ctx.setExtensionPrompt(STATIC_PROMPT_KEY, '', 0, 0, false, 0);
-      ctx.setExtensionPrompt(DYNAMIC_PROMPT_KEY, '', 1, 1, false, 0);
+      ctx.setExtensionPrompt(DYNAMIC_PROMPT_KEY, '', 1, 1, false, dynRole);
     }
   }
 
   function injectPrompts(ctx, staticText, dynamicText, depth = 1) {
     if (typeof ctx?.setExtensionPrompt !== 'function') return false;
+    const dynRole = resolveDynamicInjectionRoleCode();
     ctx.setExtensionPrompt(STATIC_PROMPT_KEY, staticText || '', 0, 0, false, 0);
-    ctx.setExtensionPrompt(DYNAMIC_PROMPT_KEY, dynamicText || '', 1, depth, false, 0);
+    ctx.setExtensionPrompt(DYNAMIC_PROMPT_KEY, dynamicText || '', 1, depth, false, dynRole);
     return true;
   }
 
@@ -660,7 +681,7 @@ export function createArcLedgerController({
       return { active: false, registeredNames: [] };
     }
 
-    const { decisionRouter, embeddingRecall } = buildEnhancementSlots();
+    const { decisionRouter, embeddingRecall, reranker } = buildEnhancementSlots();
     const readTools = createReadTools({
       ledger: ledger || activeLedger || createEmptyLedger(),
       chat: Array.isArray(ctx.chat) ? ctx.chat : [],
@@ -669,6 +690,7 @@ export function createArcLedgerController({
       mvuMirror: ledger?.mvuMirror || null,
       embeddingRecall,
       decisionRouter,
+      reranker,
       onToolCall: ev => recordTrace({ kind: 'native_tool_call', ...ev }),
     });
 
@@ -1610,6 +1632,7 @@ export function createArcLedgerController({
           recentWindow: settings.recentWindow ?? 12,
           enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
           enableConsistencyLinter: settings.consistencyLinterEnabled !== false,
+          enableVoiceAnchors: settings.voiceAnchorsEnabled !== false,
           rawRecallMaxFloors: settings.rawFloorRecallMaxFloors ?? 2,
           rawRecallMaxChars: settings.rawFloorRecallMaxChars ?? 18000,
           cleanerOptions: buildCleanerOptions(),
@@ -1659,7 +1682,7 @@ export function createArcLedgerController({
     // Reuses cached briefing on 503 retry for the identical user turn.
     let subagentBriefing = null;
     let recallReusedFromCache = false;
-    const { decisionRouter, embeddingRecall } = buildEnhancementSlots();
+    const { decisionRouter, embeddingRecall, reranker } = buildEnhancementSlots();
 
     if (effectiveMode === 'hybrid_subagent') {
       if (cachedBriefing) {
@@ -1738,6 +1761,7 @@ export function createArcLedgerController({
             mvuMirror,
             embeddingRecall,
             decisionRouter,
+            reranker,
             maxTurns: Math.max(1, Math.min(3, Math.floor(Number(settings.subagentMaxTurns) || 2))),
             unarchivedMaxChars: Math.max(4000, Math.min(200000, Math.floor(Number(settings.subagentUnarchivedMaxChars) || 60000))),
             customSystemPrompt: settings.customPrompts?.subagent || '',
@@ -1819,6 +1843,7 @@ export function createArcLedgerController({
         recentWindow: settings.recentWindow ?? 12,
         enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
         enableConsistencyLinter: settings.consistencyLinterEnabled !== false,
+        enableVoiceAnchors: settings.voiceAnchorsEnabled !== false,
         rawRecallMaxFloors: settings.rawFloorRecallMaxFloors ?? 2,
         rawRecallMaxChars: settings.rawFloorRecallMaxChars ?? 18000,
         cleanerOptions: buildCleanerOptions(),
@@ -2832,6 +2857,12 @@ export function createArcLedgerController({
       const { embeddingRecall } = buildEnhancementSlots();
       return embeddingRecall.testConnection();
     }
+    if (slot === 'reranker') {
+      const { reranker } = buildEnhancementSlots();
+      const t0 = Date.now();
+      const res = await reranker.testConnection();
+      return { ...res, latencyMs: Date.now() - t0 };
+    }
     const kind = slot === 'epoch' ? 'epoch' : (slot === 'reflector' ? 'reflect' : (slot === 'observer' ? 'write' : 'read'));
     const cfg = getEffectiveApiConfig(kind);
     const t0 = Date.now();
@@ -2856,6 +2887,7 @@ export function createArcLedgerController({
     if (slot === 'epoch' && settings.epochApiConfig?.useSameAsReflector === false) cfg = settings.epochApiConfig;
     if (slot === 'decision_router') cfg = settings.decisionRouterConfig;
     if (slot === 'embedding_recall') cfg = settings.embeddingRecallConfig;
+    if (slot === 'reranker') cfg = settings.rerankerConfig;
     try {
       const models = await fetchAvailableModels({
         baseUrl: cfg?.baseUrl,
@@ -3270,6 +3302,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let fetchedEpochModels = [];
     let fetchedDrModels = [];
     let fetchedEmbModels = [];
+    let fetchedRrModels = [];
     let promptStatusMsg = '';
     const DEFAULT_PROMPT_MAP = {
       observer: buildObserverSystemPrompt(true),
@@ -3301,6 +3334,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let epochStatusMsg = '';
     let drStatusMsg = '';
     let embStatusMsg = '';
+    let rrStatusMsg = '';
     let peersViewMode = 'graph'; // 'graph' | 'list'
     let graphSelectedPeerId = 'user';
     let graphSearchQuery = '';
@@ -3588,7 +3622,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           : (settings.epochApiConfig?.useSameAsReflector !== false
             ? (settings.reflectorEnabled === false ? '同写档' : '同反思')
             : (settings.epochApiConfig?.model || '未填'));
-        const apiSummaryText = `查档: ${readModelLabel} · 写档: ${writeModelLabel} · 反思: ${reflModelLabel} · 压缩: ${epochModelLabel}${settings.decisionRouterConfig.enabled ? ' · 决策槽开' : ''}${settings.embeddingRecallConfig.enabled ? ' · 向量槽开' : ''}`;
+        const apiSummaryText = `查档: ${readModelLabel} · 写档: ${writeModelLabel} · 反思: ${reflModelLabel} · 压缩: ${epochModelLabel}${settings.decisionRouterConfig.enabled ? ' · 决策槽开' : ''}${settings.embeddingRecallConfig.enabled ? ' · 向量槽开' : ''}${settings.rerankerConfig?.enabled ? ' · 精排槽开' : ''}`;
 
         const rec = controller.getOneClickRecommendation();
         const isOneClickBusy = Boolean(status.oneClickRunning || status.backfillRunning);
@@ -3701,6 +3735,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <label class="arc-toggle-row">
                 <span class="arc-toggle-text"><strong>本地防吃设定巡检 (0ms)</strong><small>已故/异地/物品归属/逾期约定纠偏</small></span>
                 <input type="checkbox" class="arc-toggle-input" id="arc-consistency-linter-enabled" ${settings.consistencyLinterEnabled !== false ? 'checked' : ''}/>
+                <span class="arc-toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="arc-toggle-row">
+                <span class="arc-toggle-text"><strong>角色原声锚点防 OOC (0ms)</strong><small>在 @D1 聚光灯附带 1~2 句已核验代表原话稳住角色语感</small></span>
+                <input type="checkbox" class="arc-toggle-input" id="arc-voice-anchors-enabled" ${settings.voiceAnchorsEnabled !== false ? 'checked' : ''}/>
                 <span class="arc-toggle-track" aria-hidden="true"></span>
               </label>
               <label class="arc-toggle-row">
@@ -3833,7 +3872,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 </div>
               </label>
             </div>
-            <div class="arc-grid-2" style="margin-top:8px;">
+            <div class="arc-grid-3" style="margin-top:8px;">
               <label class="arc-field">
                 <span>旧楼原文回捞上限楼数（1~4 楼）</span>
                 <input class="arc-input" type="number" id="arc-cfg-raw-recall-floors" min="1" max="4" value="${escapeHtml(Math.max(1, Math.min(4, Math.floor(Number(settings.rawFloorRecallMaxFloors) || 2))))}"/>
@@ -3841,6 +3880,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               <label class="arc-field">
                 <span>单次回捞原文总字数上限（4000~40000 字）</span>
                 <input class="arc-input" type="number" id="arc-cfg-raw-recall-chars" min="4000" max="40000" step="1000" value="${escapeHtml(Math.max(4000, Math.min(40000, Math.floor(Number(settings.rawFloorRecallMaxChars) || 18000))))}"/>
+              </label>
+              <label class="arc-field">
+                <span>@D1 动态块注入角色（兼容缓存优先插件）</span>
+                <select class="arc-select" id="arc-cfg-dynamic-role">
+                  <option value="user" ${settings.dynamicInjectionRole !== 'system' ? 'selected' : ''}>user（推荐 · 防止双马尾等缓存拓扑误提至顶部）</option>
+                  <option value="system" ${settings.dynamicInjectionRole === 'system' ? 'selected' : ''}>system（经典系统角色）</option>
+                </select>
               </label>
             </div>
             <div class="arc-grid-3" style="margin-top:8px;">
@@ -3892,7 +3938,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 </button>
                 <button type="button" class="arc-api-subtab ${activeApiSubTab === 'enhance' ? 'active' : ''}" data-api-tab="enhance">
                   <span>⚡ 增强槽（决策 / 向量）</span>
-                  <span class="arc-tag ${(settings.decisionRouterConfig.enabled || settings.embeddingRecallConfig.enabled) ? 'ok' : 'muted'}" style="margin:0;">${(settings.decisionRouterConfig.enabled ? 1 : 0) + (settings.embeddingRecallConfig.enabled ? 1 : 0)}/2开</span>
+                  <span class="arc-tag ${(settings.decisionRouterConfig.enabled || settings.embeddingRecallConfig.enabled || settings.rerankerConfig?.enabled) ? 'ok' : 'muted'}" style="margin:0;">${(settings.decisionRouterConfig.enabled ? 1 : 0) + (settings.embeddingRecallConfig.enabled ? 1 : 0) + (settings.rerankerConfig?.enabled ? 1 : 0)}/3开</span>
                 </button>
               </div>
 
@@ -4168,6 +4214,38 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                       </div>
                     ` : ''}
                     ${embStatusMsg ? `<div class="arc-muted" style="margin-top:6px;">${escapeHtml(embStatusMsg)}</div>` : ''}
+                  </div>
+
+                  <div class="arc-api-pane">
+                    <div class="arc-card-title">
+                      <span>🎯 模型槽 4（可选）：Cross-Encoder Reranker 精排</span>
+                      <button type="button" class="arc-btn" id="arc-save-rr-key">💾 保存密钥</button>
+                    </div>
+                    <div class="arc-toolbar">
+                      <label><input type="checkbox" id="arc-rr-enabled" ${settings.rerankerConfig?.enabled ? 'checked' : ''}/> 启用 Cross-Encoder 精排</label>
+                      <label><input type="checkbox" id="arc-rr-strict" ${settings.rerankerConfig?.strictHaltOnError ? 'checked' : ''}/> 严格报错中断</label>
+                    </div>
+                    <div class="arc-grid-2">
+                      <input class="arc-input" id="arc-rr-url" placeholder="Base URL（如 https://api.siliconflow.cn/v1）" value="${escapeHtml(settings.rerankerConfig?.baseUrl || '')}"/>
+                      <input class="arc-input" id="arc-rr-model" list="arc-rr-model-datalist" placeholder="Rerank Model（如 BAAI/bge-reranker-v2-m3）" value="${escapeHtml(settings.rerankerConfig?.model || 'BAAI/bge-reranker-v2-m3')}"/>
+                      <datalist id="arc-rr-model-datalist">
+                        ${fetchedRrModels.map(m => `<option value="${escapeHtml(m)}"></option>`).join('')}
+                      </datalist>
+                      <input class="arc-input" type="password" id="arc-rr-key" placeholder="API Key" value="${escapeHtml(settings.rerankerConfig?.apiKey || '')}"/>
+                      <div class="arc-toolbar" style="margin:0;">
+                        <button type="button" class="arc-btn" id="arc-fetch-rr-models">📥 拉取</button>
+                        <button type="button" class="arc-btn" id="arc-test-rr">🧪 测试</button>
+                      </div>
+                    </div>
+                    ${fetchedRrModels.length > 0 ? `
+                      <div class="arc-toolbar" style="margin-top:6px;">
+                        <select class="arc-select" id="arc-fetched-rr-pick">
+                          <option value="">-- 选择 Reranker 模型 (${fetchedRrModels.length}) --</option>
+                          ${fetchedRrModels.map(m => `<option value="${escapeHtml(m)}" ${settings.rerankerConfig?.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                        </select>
+                      </div>
+                    ` : ''}
+                    ${rrStatusMsg ? `<div class="arc-muted" style="margin-top:6px;">${escapeHtml(rrStatusMsg)}</div>` : ''}
                   </div>
                 </div>
               ` : ''}
@@ -5338,6 +5416,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           useNativeRegex: Boolean(backdrop.querySelector('#arc-cfg-native-regex')?.checked),
           rawFloorRecallEnabled: backdrop.querySelector('#arc-cfg-raw-recall') ? Boolean(backdrop.querySelector('#arc-cfg-raw-recall').checked) : (prev.rawFloorRecallEnabled !== false),
           consistencyLinterEnabled: backdrop.querySelector('#arc-consistency-linter-enabled') ? Boolean(backdrop.querySelector('#arc-consistency-linter-enabled').checked) : (prev.consistencyLinterEnabled !== false),
+          voiceAnchorsEnabled: backdrop.querySelector('#arc-voice-anchors-enabled') ? Boolean(backdrop.querySelector('#arc-voice-anchors-enabled').checked) : (prev.voiceAnchorsEnabled !== false),
+          dynamicInjectionRole: backdrop.querySelector('#arc-cfg-dynamic-role')?.value === 'system' ? 'system' : (backdrop.querySelector('#arc-cfg-dynamic-role') ? 'user' : (prev.dynamicInjectionRole || 'user')),
           rawFloorRecallMaxFloors: Math.max(1, Math.min(4, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-floors')?.value) || prev.rawFloorRecallMaxFloors || 2))),
           rawFloorRecallMaxChars: Math.max(4000, Math.min(40000, Math.floor(Number(backdrop.querySelector('#arc-cfg-raw-recall-chars')?.value) || prev.rawFloorRecallMaxChars || 18000))),
           autoArchiveEnabled: Boolean(backdrop.querySelector('#arc-cfg-auto-archive')?.checked),
@@ -5441,6 +5521,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             model: backdrop.querySelector('#arc-emb-model')?.value?.trim() || '',
             apiKey: backdrop.querySelector('#arc-emb-key')?.value?.trim() || '',
             timeoutMs,
+          };
+        }
+
+        if (backdrop.querySelector('#arc-rr-url')) {
+          patch.rerankerConfig = {
+            enabled: Boolean(backdrop.querySelector('#arc-rr-enabled')?.checked),
+            strictHaltOnError: Boolean(backdrop.querySelector('#arc-rr-strict')?.checked),
+            baseUrl: backdrop.querySelector('#arc-rr-url')?.value?.trim() || '',
+            model: backdrop.querySelector('#arc-rr-model')?.value?.trim() || DEFAULT_RERANKER_CONFIG.model,
+            apiKey: backdrop.querySelector('#arc-rr-key')?.value?.trim() || '',
+            timeoutMs: Math.min(timeoutMs, 120000),
           };
         }
 
@@ -5584,7 +5675,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           render();
         });
       }
-      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-subagent-turns', '#arc-cfg-subagent-unarchived-chars', '#arc-cfg-mvu-gate', '#arc-cfg-halt-subagent-err', '#arc-cfg-auto-hide', '#arc-cfg-keep-recent-floors', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-cfg-auto-check-update', '#arc-cfg-auto-install-update', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
+      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-subagent-turns', '#arc-cfg-subagent-unarchived-chars', '#arc-cfg-mvu-gate', '#arc-cfg-halt-subagent-err', '#arc-cfg-auto-hide', '#arc-cfg-keep-recent-floors', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-voice-anchors-enabled', '#arc-cfg-dynamic-role', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-cfg-auto-check-update', '#arc-cfg-auto-install-update', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
         backdrop.querySelector(sel)?.addEventListener('change', async () => {
           saveOverviewForm();
           await controller.syncWaterlineNow();
@@ -5611,6 +5702,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       backdrop.querySelector('#arc-save-emb-key')?.addEventListener('click', () => {
         saveOverviewForm();
         embStatusMsg = '✅ 向量槽密钥与配置已保存';
+        render();
+      });
+      backdrop.querySelector('#arc-save-rr-key')?.addEventListener('click', () => {
+        saveOverviewForm();
+        rrStatusMsg = '✅ 精排槽密钥与配置已保存';
         render();
       });
       backdrop.querySelector('#arc-api-channel')?.addEventListener('change', () => {
@@ -5865,6 +5961,35 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         render();
         const res = await controller.testSlotConnection('embedding_recall');
         embStatusMsg = res.ok ? `✅ 向量槽正常 (${res.latencyMs}ms)` : `❌ 向量槽失败: ${res.error?.message || res.error || '未知错误'}`;
+        render();
+      });
+      backdrop.querySelector('#arc-fetch-rr-models')?.addEventListener('click', async () => {
+        saveOverviewForm();
+        rrStatusMsg = '⏳ 正在拉取 Reranker 模型列表...';
+        render();
+        try {
+          const models = await controller.fetchSlotModels('reranker');
+          fetchedRrModels = Array.isArray(models) ? models : [];
+          rrStatusMsg = fetchedRrModels.length > 0 ? `✅ 拉取成功 (${fetchedRrModels.length} 个模型)` : '⚠️ 返回模型列表为空';
+        } catch (err) {
+          rrStatusMsg = `❌ 拉取失败: ${err.message}`;
+        }
+        render();
+      });
+      backdrop.querySelector('#arc-fetched-rr-pick')?.addEventListener('change', e => {
+        if (!e.target.value) return;
+        const inp = backdrop.querySelector('#arc-rr-model');
+        if (inp) inp.value = e.target.value;
+        saveOverviewForm();
+        rrStatusMsg = `✅ 已选 Reranker 模型: ${e.target.value}`;
+        render();
+      });
+      backdrop.querySelector('#arc-test-rr')?.addEventListener('click', async () => {
+        saveOverviewForm();
+        rrStatusMsg = '⏳ 正在测试 Reranker 精排槽...';
+        render();
+        const res = await controller.testSlotConnection('reranker');
+        rrStatusMsg = res.ok ? `✅ ${res.message || '精排槽正常'} (${res.latencyMs}ms)` : `❌ 精排槽失败: ${res.message || res.error?.message || res.error || '未知错误'}`;
         render();
       });
       backdrop.querySelector('#arc-run-backfill')?.addEventListener('click', async () => {
@@ -7490,7 +7615,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261218-5';
+  const UI_BUILD_ID = '20261221-1';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -7511,6 +7636,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     'src/read-tools.js',
     'src/regex-cleaner.js',
     'src/relation-graph.js',
+    'src/reranker.js',
     'src/schema-bootstrap.js',
     'src/storage-adapter.js',
     'src/subagent-runner.js',

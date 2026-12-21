@@ -21,6 +21,7 @@ import {
   extractSearchGrams,
   scoreQueryOverlap,
   hybridLocalRetrieveObservations,
+  buildContextualizedQuery,
 } from './local-search.js';
 import { cleanFloorText } from './regex-cleaner.js';
 import { recordObservationRecalls } from './ledger-store.js';
@@ -894,6 +895,7 @@ export function selectRawFloorExcerpts({
     presentPeers: safePresentPeers,
     includeArchived: true,
     recentSpineCount: 0,
+    ...(String(latestUserText || '').trim().length <= 24 ? { chat, contextualize: true } : { contextualize: false }),
   });
   if (!Array.isArray(hits) || hits.length === 0) return [];
 
@@ -1064,6 +1066,101 @@ export function selectRawFloorExcerpts({
 }
 
 /**
+ * Selects up to `maxQuotes` verified distinctive spoken quotes for a peer (0ms deterministic)
+ * to anchor character voice and prevent long-chat OOC persona drift in @D1 spotlight dossiers.
+ *
+ * @param {object} ledger
+ * @param {string} peerId
+ * @param {{ maxQuotes?: number }} [options]
+ * @returns {Array<{ text: string, floor: number|null, score: number }>}
+ */
+export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
+  const maxQuotes = Number.isFinite(Number(options?.maxQuotes))
+    ? Math.max(0, Math.floor(Number(options.maxQuotes)))
+    : 2;
+  if (!ledger || typeof ledger !== 'object' || !peerId || maxQuotes <= 0) return [];
+
+  const canonicalTarget = resolveCanonicalPeerId(ledger, peerId);
+  if (!canonicalTarget || canonicalTarget === 'user') return [];
+  const peer = ledger.peers?.[canonicalTarget];
+  const matchNames = new Set([canonicalTarget.toLowerCase()]);
+  if (peer?.name) matchNames.add(String(peer.name).trim().toLowerCase());
+  for (const alias of Array.isArray(peer?.aliases) ? peer.aliases : []) {
+    if (typeof alias === 'string' && alias.trim()) matchNames.add(alias.trim().toLowerCase());
+  }
+
+  const candidates = [];
+  for (const obs of Array.isArray(ledger.observations) ? ledger.observations : []) {
+    if (!obs || typeof obs !== 'object' || obs.supersededBy || obs.frame === 'ooc') continue;
+    const quotes = Array.isArray(obs.verifiedQuotes) ? obs.verifiedQuotes : [];
+    if (quotes.length === 0) continue;
+
+    const salience = typeof obs.salience === 'number' && Number.isFinite(obs.salience) ? obs.salience : 0.45;
+    const catBonus = ['conflict', 'secret', 'promise'].includes(obs.category) ? 0.2 : 0;
+    const prioBonus = obs.pinned ? 0.35 : (obs.priority === 'high' ? 0.25 : 0);
+
+    for (const q of quotes) {
+      if (!q || typeof q !== 'object' || q.verified === false) continue;
+      const text = String(q.text || '').trim();
+      if (text.length < 4) continue;
+      const spkRaw = String(q.speaker || '').trim();
+      if (!spkRaw) continue;
+      const spkCanon = resolveCanonicalPeerId(ledger, spkRaw).toLowerCase();
+      if (!matchNames.has(spkCanon) && !matchNames.has(spkRaw.toLowerCase())) continue;
+
+      const len = text.length;
+      let lenBonus = 0;
+      if (len >= 10 && len <= 65) lenBonus = 0.35;
+      else if ((len >= 6 && len < 10) || (len > 65 && len <= 110)) lenBonus = 0.15;
+      else if (len < 6) lenBonus = -0.35;
+      const toneBonus = /[？！?!…—]/.test(text) ? 0.1 : 0;
+      const floor = Number.isFinite(Number(q.floor ?? obs.sourceFloor))
+        ? Math.floor(Number(q.floor ?? obs.sourceFloor))
+        : null;
+      const score = salience + catBonus + prioBonus + lenBonus + toneBonus;
+      const clipped = text.length > 90 ? `${text.slice(0, 88)}…` : text;
+      candidates.push({
+        text: clipped,
+        floor,
+        score,
+        grams: extractSearchGrams(clipped),
+      });
+    }
+  }
+
+  if (candidates.length === 0) return [];
+  candidates.sort((a, b) => (b.score - a.score) || ((b.floor ?? -1) - (a.floor ?? -1)));
+
+  const selected = [];
+  for (const cand of candidates) {
+    if (selected.length >= maxQuotes) break;
+    let duplicate = false;
+    for (const prev of selected) {
+      if (prev.text === cand.text) {
+        duplicate = true;
+        break;
+      }
+      if (prev.grams.size > 0 && cand.grams.size > 0) {
+        let inter = 0;
+        for (const g of cand.grams) {
+          if (prev.grams.has(g)) inter++;
+        }
+        const union = prev.grams.size + cand.grams.size - inter;
+        if (union > 0 && inter / union >= 0.65) {
+          duplicate = true;
+          break;
+        }
+      }
+    }
+    if (!duplicate) {
+      selected.push(cand);
+    }
+  }
+
+  return selected.map(({ text, floor, score }) => ({ text, floor, score }));
+}
+
+/**
  * Compiles the volatile @D1 dynamic injection (<arc_ledger_dynamic>) consisting of:
  *   1. Header: worldState.sceneState + post-checkpoint observation deltas + MVU recent deltas
  *      (never counts against the anti-recitation briefing cap).
@@ -1135,11 +1232,20 @@ export function compileDynamicInjection({
       : (safeLedger.lastArchivedFloor ?? -1) + 1);
 
   const isSubagentOrToolMode = mode === 'hybrid_subagent' || mode === 'native_main_tools';
+  const mode1QueryText = !isSubagentOrToolMode && Array.isArray(chat) && chat.length > 0
+    ? buildContextualizedQuery({
+      latestUserText,
+      chat,
+      ledger: safeLedger,
+      presentPeers,
+      includeHydeCues: true,
+    }).text
+    : latestUserText;
   const briefingLines = isSubagentOrToolMode
     ? formatSubagentBriefingItems(subagentBriefing)
     : selectMode1BriefingItems({
       ledger: safeLedger,
-      latestUserText,
+      latestUserText: mode1QueryText,
       currentFloor,
       presentPeers,
       mutateHabitCooldown: Boolean(options?.mutateHabitCooldown),
@@ -1221,7 +1327,7 @@ function collectSpotlightPeers(ledger, presentPeers = [], latestUserText = '', c
   return out;
 }
 
-function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = []) {
+function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2 } = {}) {
   if (!Array.isArray(spotlightPeerIds) || spotlightPeerIds.length === 0) return [];
   const spotSet = new Set(['user', ...spotlightPeerIds]);
   const lines = [];
@@ -1229,6 +1335,15 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = []) {
     const p = ledger?.peers?.[pid];
     if (!p) continue;
     lines.push(formatActivePeerLine(p, ledger));
+    if (enableVoiceAnchors !== false) {
+      const anchors = selectPeerVoiceAnchors(ledger, pid, { maxQuotes: maxVoiceAnchors });
+      if (anchors.length > 0) {
+        const anchorText = anchors
+          .map(a => `「${a.text}」${Number.isFinite(a.floor) ? `[#${a.floor}楼]` : ''}`)
+          .join(' / ');
+        lines.push(`  原声锚点(语感参考)：${anchorText}`);
+      }
+    }
     const rels = (Array.isArray(ledger?.relations) ? ledger.relations : [])
       .filter(r => r && ((r.fromId === pid && spotSet.has(r.toId)) || (r.toId === pid && r.fromId === 'user')));
     for (const rel of rels.slice(0, 4)) {
@@ -1295,7 +1410,10 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
 }
 
   const spotlightPeerIds = collectSpotlightPeers(safeLedger, presentPeers, latestUserText, chat, options?.maxSpotlightPeers ?? 6);
-  const spotlightLines = buildSpotlightPeerDossiers(safeLedger, spotlightPeerIds);
+  const spotlightLines = buildSpotlightPeerDossiers(safeLedger, spotlightPeerIds, {
+    enableVoiceAnchors: options?.enableVoiceAnchors !== false,
+    maxVoiceAnchors: options?.maxVoiceAnchors ?? 2,
+  });
   const epistemicLines = buildEpistemicProjectionLines(safeLedger, spotlightPeerIds, subagentBriefing, options?.maxEpistemicLines ?? 8);
 
   const sections = [];

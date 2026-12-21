@@ -12,6 +12,7 @@ import {
   extractSearchGrams,
   scoreQueryOverlap,
   hybridLocalRetrieveObservations,
+  reciprocalRankFusion,
 } from './local-search.js';
 
 const MAX_FLOORS_PER_CALL = 6;
@@ -587,7 +588,7 @@ function executeListMemoryIndex(ledger, chat) {
   };
 }
 
-async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter }) {
+async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter, reranker }) {
   const query = typeof args?.query === 'string' ? args.query.trim() : '';
   const includeArchived = args?.includeArchived === true;
   const includeSuperseded = args?.includeSuperseded === true;
@@ -614,6 +615,9 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
 
   const queryGrams = extractSearchGrams(query);
   const candidateMap = new Map();
+  const lexicalRankPairs = [];
+  const hybridRankIds = [];
+  const embeddingRankIds = [];
 
   for (const rec of eligibleRecords.values()) {
     const score = computeLexicalScore(query, queryGrams, rec.text, rec.keywords);
@@ -625,8 +629,13 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
         sources: query ? ['lexical'] : ['filter'],
         rec,
       });
+      if (query && score > 0) {
+        lexicalRankPairs.push({ id: rec.id, score, recency: rec.recency ?? 0 });
+      }
     }
   }
+  lexicalRankPairs.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.recency - a.recency));
+  const lexicalRankIds = lexicalRankPairs.map(x => x.id);
 
   if (query && enabledTypes.has('observations')) {
     const hybridHits = hybridLocalRetrieveObservations(query, ledger, {
@@ -641,17 +650,23 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
       const graphPart = Number.isFinite(hit.graphScore) ? hit.graphScore : 0;
       const blended = lexPart + graphPart;
       const hasGraph = graphPart > 0;
+      const hasCausal = Array.isArray(hit.matchedBy) && hit.matchedBy.includes('causal');
       const existing = candidateMap.get(hitId);
       if (existing) {
         existing.score += blended;
         if (hasGraph && !existing.sources.includes('hybrid_graph')) {
           existing.sources = [...existing.sources, 'hybrid_graph'];
         }
+        if (hasCausal && !existing.sources.includes('causal')) {
+          existing.sources = [...existing.sources, 'causal'];
+        }
+        hybridRankIds.push(hitId);
       } else if (blended > 0 || (Number.isFinite(hit.score) && hit.score > 0)) {
         const rec = eligibleRecords.get(hitId);
         const sources = [];
         if (lexPart > 0) sources.push('lexical');
         if (hasGraph) sources.push('hybrid_graph');
+        if (hasCausal) sources.push('causal');
         if (sources.length === 0) sources.push('lexical');
         candidateMap.set(hitId, {
           id: hitId,
@@ -660,6 +675,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
           sources,
           rec,
         });
+        hybridRankIds.push(hitId);
       }
     }
   }
@@ -674,7 +690,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
     isPopulatedVectorStore(ledger?.embeddingIndex)
   ) {
     try {
-      const rawSemantic = await embeddingRecall.searchTopK(query, ledger.embeddingIndex, { topK: limit });
+      const rawSemantic = await embeddingRecall.searchTopK(query, ledger.embeddingIndex, { topK: Math.max(limit * 2, 20) });
       const semanticHits = Array.isArray(rawSemantic)
         ? rawSemantic
         : (Array.isArray(rawSemantic?.hits) ? rawSemantic.hits : []);
@@ -687,6 +703,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
         const semScore = Number.isFinite(Number(hit.score ?? hit.similarity))
           ? Number(hit.score ?? hit.similarity)
           : 0.5;
+        embeddingRankIds.push(hitId);
         const existing = candidateMap.get(hitId);
         if (existing) {
           existing.score += semScore * 2.0;
@@ -712,10 +729,89 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
     }
   }
 
+  // Scale-invariant Reciprocal Rank Fusion (RRF) when multi-channel search lists are active
+  let usedRrfFusion = false;
+  const activeRankLists = [];
+  const activeRankWeights = [];
+  if (lexicalRankIds.length > 0) {
+    activeRankLists.push(lexicalRankIds);
+    activeRankWeights.push(1.0);
+  }
+  if (hybridRankIds.length > 0) {
+    activeRankLists.push(hybridRankIds);
+    activeRankWeights.push(1.15);
+  }
+  if (embeddingRankIds.length > 0) {
+    activeRankLists.push(embeddingRankIds);
+    activeRankWeights.push(1.25);
+  }
+  if (query && activeRankLists.length >= 2) {
+    const fused = reciprocalRankFusion(activeRankLists, { k: 40, weights: activeRankWeights });
+    const rrfById = new Map(fused.map(f => [f.id, f.rrfScore]));
+    for (const [id, entry] of candidateMap.entries()) {
+      const rrfScore = rrfById.get(id);
+      if (Number.isFinite(rrfScore) && rrfScore > 0) {
+        entry.score = Number((rrfScore * 100).toFixed(4));
+      }
+    }
+    usedRrfFusion = true;
+  }
+
   let sortedCandidates = Array.from(candidateMap.values()).sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     return (b.recency ?? 0) - (a.recency ?? 0);
   });
+
+  // Optional Cross-Encoder Reranker (Top-30 -> Top-K)
+  let usedCrossEncoderRerank = false;
+  if (
+    query &&
+    sortedCandidates.length > 1 &&
+    reranker &&
+    typeof reranker.isEnabled === 'function' &&
+    reranker.isEnabled() &&
+    typeof reranker.rerankCandidates === 'function'
+  ) {
+    try {
+      const topPool = sortedCandidates.slice(0, MAX_SEARCH_LIMIT).map(c => ({
+        id: c.id,
+        text: c.rec.text,
+      }));
+      const ceRes = await reranker.rerankCandidates({
+        query,
+        candidates: topPool,
+        topN: limit,
+      });
+      if (ceRes && ceRes.applied && Array.isArray(ceRes.rankedIds) && ceRes.rankedIds.length > 0) {
+        const byId = new Map(sortedCandidates.map(c => [c.id, c]));
+        const reordered = [];
+        const seen = new Set();
+        for (const id of ceRes.rankedIds) {
+          const item = byId.get(id);
+          if (!item || seen.has(id)) continue;
+          seen.add(id);
+          const nextScore = Number.isFinite(ceRes.scoresById?.[id]) ? ceRes.scoresById[id] : item.score;
+          reordered.push({
+            ...item,
+            score: nextScore,
+            sources: item.sources.includes('cross_encoder_rerank')
+              ? item.sources
+              : [...item.sources, 'cross_encoder_rerank'],
+          });
+        }
+        for (const item of sortedCandidates) {
+          if (!seen.has(item.id)) reordered.push(item);
+        }
+        sortedCandidates = reordered;
+        usedCrossEncoderRerank = true;
+      }
+    } catch (err) {
+      if (err?.code === 'STRICT_SLOT_HALT' || String(err?.message || '').startsWith('STRICT_SLOT_HALT')) {
+        throw err;
+      }
+      // Degrade gracefully if cross-encoder reranker throws
+    }
+  }
 
   let usedDecisionRerank = false;
   if (
@@ -755,7 +851,9 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
       types: Array.from(enabledTypes),
     },
     totalMatches: sortedCandidates.length,
+    usedRrfFusion,
     usedEmbeddingRecall,
+    usedCrossEncoderRerank,
     usedDecisionRerank,
     hits,
   };
@@ -766,7 +864,9 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
       ok: true,
       totalMatches: sortedCandidates.length,
       returnedHits: hits.length,
+      usedRrfFusion,
       usedEmbeddingRecall,
+      usedCrossEncoderRerank,
       usedDecisionRerank,
     },
   };
@@ -1027,6 +1127,7 @@ export function createReadTools({
   mvuMirror,
   embeddingRecall,
   decisionRouter,
+  reranker,
   onToolCall,
 } = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
@@ -1034,7 +1135,7 @@ export function createReadTools({
 
   const handlers = {
     list_memory_index: async () => executeListMemoryIndex(safeLedger, safeChat),
-    search_ledger: async args => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter }),
+    search_ledger: async args => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter, reranker }),
     read_raw_floors: async args => executeReadRawFloors(safeChat, args, { nativeRegex, cleanerOptions }),
     inspect_entities_and_tables: async args => executeInspectEntitiesAndTables(safeLedger, args, { mvuMirror }),
   };

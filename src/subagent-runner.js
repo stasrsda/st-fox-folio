@@ -17,6 +17,7 @@ import { createReadTools } from './read-tools.js';
 import { cleanChatRange } from './regex-cleaner.js';
 import { callSecondaryLLM, parseRobustJson, assertNotTruncated, FOXFOLIO_ENVELOPE_RULE } from './llm-agents.js';
 import { normalizeTextForCompare } from './message-key.js';
+import { buildContextualizedQuery } from './local-search.js';
 
 const DEFAULT_MAX_TURNS = 2;
 const DEFAULT_TIMEOUT_MS = 600000;
@@ -399,6 +400,7 @@ function buildToolTurnUserPrompt({
   activeTurnPeers,
   unarchivedRecentFloors = [],
   ledgerIndex = null,
+  hydeCueHints = [],
   toolHistory,
   turn,
   maxTurns,
@@ -408,6 +410,7 @@ function buildToolTurnUserPrompt({
     sceneState: ledger?.worldState?.sceneState || {},
     activeTurnPeers: activeTurnPeers.map(pid => ({ id: pid, name: getPeerDisplayName(ledger, pid) })),
     ...(turn === 0 && ledgerIndex ? { ledgerIndex } : {}),
+    ...(turn === 0 && Array.isArray(hydeCueHints) && hydeCueHints.length > 0 ? { hydeCueHints } : {}),
     unarchivedRecentFloors,
     turn: turn + 1,
     maxTurns,
@@ -431,7 +434,7 @@ function buildToolTurnUserPrompt({
   });
 }
 
-function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPeers, unarchivedRecentFloors = [] }) {
+function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPeers, unarchivedRecentFloors = [], hydeCueHints = [] }) {
   const obsCatalog = (Array.isArray(ledger?.observations) ? ledger.observations : [])
     .filter(o => o && typeof o === 'object' && !o.supersededBy)
     .slice(-80)
@@ -463,6 +466,7 @@ function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPe
     latestUserText,
     sceneState: ledger?.worldState?.sceneState || {},
     unarchivedRecentFloors,
+    ...(Array.isArray(hydeCueHints) && hydeCueHints.length > 0 ? { hydeCueHints } : {}),
     activeTurnPeers: activeTurnPeers.map(pid => ({ id: pid, name: getPeerDisplayName(ledger, pid) })),
     observations: obsCatalog,
     threads: threadCatalog,
@@ -615,6 +619,7 @@ export async function runMemorySubagent({
   mvuMirror,
   embeddingRecall,
   decisionRouter,
+  reranker,
   maxTurns = DEFAULT_MAX_TURNS,
   unarchivedMaxChars = MAX_UNARCHIVED_CONTEXT_CHARS,
   timeoutMs,
@@ -654,6 +659,14 @@ export async function runMemorySubagent({
   };
 
   const activeTurnPeers = resolveActiveTurnPeers(safeLedger, latestUserText);
+  const contextualQuery = buildContextualizedQuery({
+    latestUserText,
+    chat,
+    ledger: safeLedger,
+    presentPeers: activeTurnPeers,
+    includeHydeCues: true,
+  });
+  const hydeCueHints = contextualQuery.hydeCues || [];
   const effectiveUnarchivedMaxChars =
     Number.isFinite(Number(unarchivedMaxChars)) && Number(unarchivedMaxChars) >= 1000
       ? Math.trunc(Number(unarchivedMaxChars))
@@ -675,6 +688,7 @@ export async function runMemorySubagent({
     mvuMirror,
     embeddingRecall,
     decisionRouter,
+    reranker,
     onToolCall: entry => trace.push(entry),
   });
 
@@ -702,6 +716,7 @@ export async function runMemorySubagent({
           activeTurnPeers,
           unarchivedRecentFloors,
           ledgerIndex,
+          hydeCueHints,
           toolHistory,
           turn,
           maxTurns: effectiveMaxTurns,
@@ -791,6 +806,7 @@ export async function runMemorySubagent({
         latestUserText,
         activeTurnPeers,
         unarchivedRecentFloors,
+        hydeCueHints,
       });
 
       try {

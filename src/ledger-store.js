@@ -1112,6 +1112,26 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
   }
   ledger.observations = nextObs;
 
+  // Prune dangling causal / consolidation references pointing to removed observations
+  const survivingObsIds = new Set(nextObs.map(o => o?.id).filter(Boolean));
+  for (const obs of ledger.observations) {
+    if (Array.isArray(obs.causedBy)) {
+      const kept = obs.causedBy.filter(refId => survivingObsIds.has(refId) && refId !== obs.id);
+      if (kept.length > 0) obs.causedBy = kept;
+      else delete obs.causedBy;
+    }
+    if (Array.isArray(obs.leadsTo)) {
+      const kept = obs.leadsTo.filter(refId => survivingObsIds.has(refId) && refId !== obs.id);
+      if (kept.length > 0) obs.leadsTo = kept;
+      else delete obs.leadsTo;
+    }
+    if (Array.isArray(obs.mergedFrom)) {
+      const kept = obs.mergedFrom.filter(refId => survivingObsIds.has(refId) && refId !== obs.id);
+      if (kept.length > 0) obs.mergedFrom = kept;
+      else delete obs.mergedFrom;
+    }
+  }
+
   // 3. Epochs (unarchive surviving observations belonging to removed epochs)
   const removedEpochIds = new Set();
   const nextEpochs = [];
@@ -1685,6 +1705,24 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         .map(s => (typeof s === 'string' ? s.trim() : ''))
         .filter(s => s && s !== id),
     );
+    const rawCausedBy = raw.causedBy !== undefined ? raw.causedBy : raw.causedByObsIds;
+    const causedByList = Array.isArray(rawCausedBy)
+      ? rawCausedBy
+      : (typeof rawCausedBy === 'string' ? [rawCausedBy] : []);
+    const causedBy = dedupeStrings(
+      causedByList
+        .map(s => (typeof s === 'string' ? s.trim() : ''))
+        .filter(s => s && s !== id),
+    );
+    const rawLeadsTo = raw.leadsTo !== undefined ? raw.leadsTo : raw.leadsToObsIds;
+    const leadsToList = Array.isArray(rawLeadsTo)
+      ? rawLeadsTo
+      : (typeof rawLeadsTo === 'string' ? [rawLeadsTo] : []);
+    const leadsTo = dedupeStrings(
+      leadsToList
+        .map(s => (typeof s === 'string' ? s.trim() : ''))
+        .filter(s => s && s !== id),
+    );
     const hasSalience =
       raw.salience !== undefined &&
       raw.salience !== null &&
@@ -1716,6 +1754,8 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       ...(Object.keys(beliefOverrides).length > 0 ? { beliefOverrides } : {}),
       ...(Object.keys(conflictRumors).length > 0 ? { conflictRumors } : {}),
       ...(supersedesObsIds.length > 0 ? { supersedesObsIds } : {}),
+      ...(causedBy.length > 0 ? { causedBy } : {}),
+      ...(leadsTo.length > 0 ? { leadsTo } : {}),
       ...(hasSalience ? { salience: clampedSalience } : {}),
       ...(normalizedRecallFloors ? { recallFloors: normalizedRecallFloors } : {}),
       priority: raw.priority || 'normal',
@@ -1752,6 +1792,12 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         }
         if (!isFieldLocked(existing, 'supersedesObsIds') && supersedesObsIds.length > 0) {
           existing.supersedesObsIds = dedupeStrings([...(existing.supersedesObsIds || []), ...supersedesObsIds]).filter(s => s !== id);
+        }
+        if (!isFieldLocked(existing, 'causedBy') && causedBy.length > 0) {
+          existing.causedBy = dedupeStrings([...(existing.causedBy || []), ...causedBy]).filter(s => s !== id);
+        }
+        if (!isFieldLocked(existing, 'leadsTo') && leadsTo.length > 0) {
+          existing.leadsTo = dedupeStrings([...(existing.leadsTo || []), ...leadsTo]).filter(s => s !== id);
         }
         if (existing.sourceFloor !== null) existing.sourceFloor = floorNum;
         existing.updatedFloor = floorNum;
@@ -2590,4 +2636,143 @@ export function recordObservationRecalls(ledger, obsIds, currentFloor, maxHistor
     updatedCount++;
   }
   return updatedCount;
+}
+
+function extractBigramSetForConsolidation(text) {
+  const s = String(text ?? '')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '');
+  const set = new Set();
+  if (s.length < 2) {
+    if (s) set.add(s);
+    return set;
+  }
+  for (let i = 0; i < s.length - 1; i++) {
+    set.add(s.slice(i, i + 2));
+  }
+  return set;
+}
+
+function computeJaccardSets(a, b) {
+  if (!a || !b || a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  for (const token of small) {
+    if (large.has(token)) inter++;
+  }
+  const union = a.size + b.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+/**
+ * Deterministic sleep-time Memory Consolidation (Mem0 / Letta style):
+ * Safely folds near-duplicate, low-salience routine observations into the newer
+ * observation by marking the older redundant copy `supersededBy: newer.id` and
+ * `supersededFloor: newer.sourceFloor` (100% rollback-safe under truncateFromFloor),
+ * while carrying over causal links (`causedBy`) and ACT-R `recallFloors`.
+ * Never touches pinned, locked, non-present, high-salience, quote-bearing, or
+ * epistemic-override observations.
+ *
+ * @param {object} ledger
+ * @param {{ minSimilarity?: number, maxSalience?: number }} [options]
+ * @returns {{ mergedCount: number, pairs: Array<{ fromId: string, intoId: string, similarity: number }> }}
+ */
+export function consolidateRedundantObservations(ledger, options = {}) {
+  const result = { mergedCount: 0, pairs: [] };
+  if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.observations) || ledger.observations.length < 2) {
+    return result;
+  }
+
+  const minSimilarity = Number.isFinite(Number(options?.minSimilarity))
+    ? Math.max(0.3, Math.min(0.99, Number(options.minSimilarity)))
+    : 0.62;
+  const maxSalience = Number.isFinite(Number(options?.maxSalience))
+    ? Math.max(0, Math.min(1, Number(options.maxSalience)))
+    : 0.45;
+
+  const eligible = [];
+  for (const obs of ledger.observations) {
+    if (!obs || typeof obs !== 'object' || !obs.id) continue;
+    if (obs.archived === true || obs.supersededBy || obs.pinned === true) continue;
+    if (hasAnyLock(obs)) continue;
+    if ((obs.frame || 'present') !== 'present') continue;
+    if (obs.priority === 'high') continue;
+    if (obs.sourceFloor === null || obs.sourceFloor === undefined) continue;
+    const sal = typeof obs.salience === 'number' && Number.isFinite(obs.salience) ? obs.salience : 0.35;
+    if (sal > maxSalience) continue;
+    const hasVerifiedQuote = Array.isArray(obs.verifiedQuotes) && obs.verifiedQuotes.some(q => q && q.text && q.verified !== false);
+    if (hasVerifiedQuote) continue;
+    if (obs.beliefOverrides && Object.keys(obs.beliefOverrides).length > 0) continue;
+    if (obs.conflictRumors && Object.keys(obs.conflictRumors).length > 0) continue;
+    const fact = String(obs.fact || '').trim();
+    if (fact.length < 6) continue;
+
+    const knownKey = dedupeStrings(
+      (Array.isArray(obs.knownBy) ? obs.knownBy : []).map(pid => resolveCanonicalPeerId(ledger, pid)),
+    )
+      .sort()
+      .join(',');
+    const groupKey = `${obs.category || 'event'}::${knownKey}`;
+    eligible.push({
+      obs,
+      groupKey,
+      grams: extractBigramSetForConsolidation(fact),
+      floor: Number(obs.sourceFloor),
+    });
+  }
+
+  if (eligible.length < 2) return result;
+
+  const byGroup = new Map();
+  for (const item of eligible) {
+    let list = byGroup.get(item.groupKey);
+    if (!list) {
+      list = [];
+      byGroup.set(item.groupKey, list);
+    }
+    list.push(item);
+  }
+
+  for (const group of byGroup.values()) {
+    if (group.length < 2) continue;
+    // Sort oldest -> newest so newer duplicate absorbs older duplicate
+    group.sort((a, b) => (a.floor - b.floor) || String(a.obs.id).localeCompare(String(b.obs.id)));
+
+    for (let i = 0; i < group.length; i++) {
+      const older = group[i];
+      if (older.obs.supersededBy) continue;
+      for (let j = group.length - 1; j > i; j--) {
+        const newer = group[j];
+        if (newer.obs.supersededBy) continue;
+        if (newer.floor <= older.floor) continue;
+        const sim = computeJaccardSets(older.grams, newer.grams);
+        if (sim >= minSimilarity) {
+          older.obs.supersededBy = newer.obs.id;
+          older.obs.supersededFloor = newer.floor;
+          newer.obs.mergedFrom = dedupeStrings([...(newer.obs.mergedFrom || []), older.obs.id]).filter(id => id !== newer.obs.id);
+          if (Array.isArray(older.obs.causedBy) && older.obs.causedBy.length > 0) {
+            newer.obs.causedBy = dedupeStrings([...(newer.obs.causedBy || []), ...older.obs.causedBy]).filter(id => id !== newer.obs.id);
+          }
+          if (Array.isArray(older.obs.recallFloors) && older.obs.recallFloors.length > 0) {
+            newer.obs.recallFloors = normalizeRecallFloors([
+              ...(Array.isArray(newer.obs.recallFloors) ? newer.obs.recallFloors : []),
+              ...older.obs.recallFloors,
+            ]);
+          }
+          result.mergedCount++;
+          result.pairs.push({
+            fromId: older.obs.id,
+            intoId: newer.obs.id,
+            similarity: Number(sim.toFixed(3)),
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  if (result.mergedCount > 0) {
+    ledger.updatedAt = Date.now();
+  }
+  return result;
 }

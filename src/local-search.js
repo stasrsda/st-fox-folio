@@ -530,8 +530,289 @@ export function computeActRActivation(obs, currentFloor, options = {}) {
 }
 
 /**
+ * Reciprocal Rank Fusion (Cormack et al., 2009):
+ * Scale-invariant fusion across multiple heterogeneous ranked lists:
+ *   RRF(d) = sum_i( weight_i / (k + rank_i(d)) ), where rank_i is 1-based.
+ *
+ * @param {Array<Array<string|{ id: string }>>} rankedLists
+ * @param {{ k?: number, weights?: number[] }} [options]
+ * @returns {Array<{ id: string, rrfScore: number, ranks: number[] }>}
+ */
+export function reciprocalRankFusion(rankedLists = [], options = {}) {
+  if (!Array.isArray(rankedLists) || rankedLists.length === 0) return [];
+  const k = Math.max(1, toFiniteNumber(options?.k, 60));
+  const weights = Array.isArray(options?.weights) ? options.weights : [];
+  const scoreMap = new Map();
+
+  for (let listIdx = 0; listIdx < rankedLists.length; listIdx++) {
+    const list = rankedLists[listIdx];
+    if (!Array.isArray(list) || list.length === 0) continue;
+    const weight = Math.max(0, toFiniteNumber(weights[listIdx], 1));
+    if (weight <= 0) continue;
+
+    const seenInList = new Set();
+    let rank = 0;
+    for (const item of list) {
+      const id = typeof item === 'string' ? item.trim() : String(item?.id || '').trim();
+      if (!id || seenInList.has(id)) continue;
+      seenInList.add(id);
+      rank += 1;
+      let entry = scoreMap.get(id);
+      if (!entry) {
+        entry = { id, rrfScore: 0, ranks: new Array(rankedLists.length).fill(null) };
+        scoreMap.set(id, entry);
+      }
+      entry.rrfScore += weight / (k + rank);
+      entry.ranks[listIdx] = rank;
+    }
+  }
+
+  return Array.from(scoreMap.values()).sort((a, b) => {
+    if (b.rrfScore !== a.rrfScore) return b.rrfScore - a.rrfScore;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+const RP_PRONOUN_CUE_RE = /(?:他|她|它|对方|那人|那位|那家伙|这人|你|你们|咱们|刚才|方才|上次|之前|那件事|那个|这个)/;
+
+function stripRecentNoiseForQuery(raw) {
+  return String(raw ?? '')
+    .replace(/<(?:think|thinking|thought|UpdateVariable|JSONPatch|VariableUpdate|style|script)(?:\s[^>]*)?>[\s\S]*?<\/(?:think|thinking|thought|UpdateVariable|JSONPatch|VariableUpdate|style|script)>/gi, ' ')
+    .replace(/<[^>]{1,120}>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Zero-latency local HyDE-lite cue expansion for short, elliptic, or pronoun-heavy RP inputs.
+ * Pulls latent tension/trigger cues from active openKnots, open/armed threads, and sharedHabits
+ * associated with the active/resolved peers so downstream BM25/PPR/Embedding don't go blind.
+ */
+export function expandHydeLiteCues({
+  latestUserText = '',
+  ledger = {},
+  presentPeers = [],
+  resolvedPeerIds = [],
+  maxCues = 3,
+} = {}) {
+  const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
+  const trimmed = String(latestUserText || '').trim();
+  const isShortOrPronoun = trimmed.length <= 24 || RP_PRONOUN_CUE_RE.test(trimmed);
+  if (!isShortOrPronoun) return [];
+
+  const targetPeers = new Set();
+  for (const rawPid of [...(Array.isArray(presentPeers) ? presentPeers : []), ...(Array.isArray(resolvedPeerIds) ? resolvedPeerIds : [])]) {
+    const pid = resolveCanonicalPeer(safeLedger, rawPid);
+    if (pid && pid !== 'user') targetPeers.add(pid);
+  }
+  if (targetPeers.size === 0) return [];
+
+  const userGrams = extractSearchGrams(trimmed);
+  const scoredCues = [];
+
+  for (const th of Array.isArray(safeLedger.threads) ? safeLedger.threads : []) {
+    if (!th || (th.status !== 'armed' && th.status !== 'open')) continue;
+    const involved = Array.isArray(th.involvedPeers)
+      ? th.involvedPeers.map(p => resolveCanonicalPeer(safeLedger, p))
+      : [];
+    if (!involved.some(pid => targetPeers.has(pid))) continue;
+    const cueText = [th.title, th.detail, ...(Array.isArray(th.triggerCues) ? th.triggerCues : [])]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    if (!cueText) continue;
+    const overlap = userGrams.size > 0 ? scoreQueryOverlap(userGrams, cueText, th.triggerCues || []) : 0;
+    const score = (th.status === 'armed' ? 3.0 : 1.5) + overlap * 4.0;
+    scoredCues.push({ score, text: cueText.slice(0, 80) });
+  }
+
+  for (const rel of Array.isArray(safeLedger.relations) ? safeLedger.relations : []) {
+    if (!rel || typeof rel !== 'object') continue;
+    const fromId = resolveCanonicalPeer(safeLedger, rel.fromId);
+    const toId = resolveCanonicalPeer(safeLedger, rel.toId);
+    if (!targetPeers.has(fromId) && !targetPeers.has(toId)) continue;
+    for (const knot of Array.isArray(rel.openKnots) ? rel.openKnots : []) {
+      if (!knot || knot.status !== 'open' || !knot.desc) continue;
+      const overlap = userGrams.size > 0 ? scoreQueryOverlap(userGrams, knot.desc, []) : 0;
+      const intensityBonus = knot.intensity === 'high' ? 2.5 : (knot.intensity === 'medium' ? 1.5 : 0.8);
+      scoredCues.push({ score: intensityBonus + overlap * 3.5, text: String(knot.desc).trim().slice(0, 80) });
+    }
+    for (const hab of Array.isArray(rel.sharedHabits) ? rel.sharedHabits : []) {
+      if (!hab || typeof hab !== 'object') continue;
+      const cueStr = `${hab.cue || ''} ${hab.behavior || ''}`.trim();
+      if (!cueStr) continue;
+      const overlap = userGrams.size > 0 ? scoreQueryOverlap(userGrams, cueStr, [hab.cue || '']) : 0;
+      if (overlap > 0) {
+        scoredCues.push({ score: 2.0 + overlap * 5.0, text: cueStr.slice(0, 80) });
+      }
+    }
+  }
+
+  scoredCues.sort((a, b) => b.score - a.score);
+  const out = [];
+  const seen = new Set();
+  for (const c of scoredCues) {
+    if (out.length >= Math.max(0, maxCues)) break;
+    const key = c.text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(c.text);
+  }
+  return out;
+}
+
+/**
+ * Contextualizes short, elliptic, or pronoun-heavy RP user queries by combining:
+ * - latestUserText (primary weight 1.0)
+ * - recent 1-2 cleaned floor tails (weight 0.4)
+ * - present peers & current location + deterministic pronoun/anaphora binding (weight 0.3)
+ * - optional local HyDE-lite latent tension/habit cues
+ */
+export function buildContextualizedQuery({
+  latestUserText = '',
+  recentFloors = [],
+  chat = null,
+  ledger = {},
+  presentPeers = [],
+  maxPrevChars = 240,
+  includeHydeCues = true,
+} = {}) {
+  const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
+  const primaryText = stripRecentNoiseForQuery(latestUserText);
+  const primaryLower = primaryText.toLowerCase();
+
+  // Normalize recent floor snippets (excluding exact duplicate of latestUserText at tail)
+  const rawSnippets = [];
+  if (Array.isArray(recentFloors) && recentFloors.length > 0) {
+    for (const item of recentFloors.slice(-3)) {
+      const txt = stripRecentNoiseForQuery(typeof item === 'string' ? item : (item?.text ?? item?.mes ?? ''));
+      if (txt) rawSnippets.push(txt);
+    }
+  } else if (Array.isArray(chat) && chat.length > 0) {
+    for (const msg of chat.slice(-3)) {
+      const txt = stripRecentNoiseForQuery(msg?.mes ?? msg?.text ?? '');
+      if (txt) rawSnippets.push(txt);
+    }
+  }
+  const prevSnippets = rawSnippets
+    .filter(s => s && s !== primaryText)
+    .slice(-2)
+    .map(s => (s.length > maxPrevChars ? s.slice(-maxPrevChars) : s));
+
+  const canonicalPresent = [];
+  const seenPresent = new Set();
+  const rawPresent = Array.isArray(presentPeers) && presentPeers.length > 0
+    ? presentPeers
+    : (Array.isArray(safeLedger.worldState?.sceneState?.presentPeers) ? safeLedger.worldState.sceneState.presentPeers : []);
+  for (const rawPid of rawPresent) {
+    const pid = resolveCanonicalPeer(safeLedger, rawPid);
+    if (pid && pid !== 'user' && !seenPresent.has(pid)) {
+      seenPresent.add(pid);
+      canonicalPresent.push(pid);
+    }
+  }
+
+  // Deterministic pronoun / anaphora resolution: bind to mentioned peer in recent floors or present peer
+  const resolvedPeerIds = [];
+  const addResolved = pid => {
+    if (pid && pid !== 'user' && !resolvedPeerIds.includes(pid)) {
+      resolvedPeerIds.push(pid);
+    }
+  };
+  const recentCombinedLower = prevSnippets.join(' ').toLowerCase();
+  const allActivePeers = Object.values(safeLedger.peers || {}).filter(p => p && typeof p === 'object' && p.status !== 'merged');
+
+  for (const p of allActivePeers) {
+    const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases : [])]
+      .map(t => String(t || '').trim())
+      .filter(t => t.length >= 2);
+    if (terms.some(t => primaryLower.includes(t.toLowerCase()))) {
+      addResolved(p.id);
+    }
+  }
+
+  const needsAnaphora = primaryText.length <= 24 || RP_PRONOUN_CUE_RE.test(primaryText);
+  if (needsAnaphora) {
+    if (resolvedPeerIds.length === 0 && recentCombinedLower) {
+      for (const p of allActivePeers) {
+        const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases : [])]
+          .map(t => String(t || '').trim())
+          .filter(t => t.length >= 2);
+        if (terms.some(t => recentCombinedLower.includes(t.toLowerCase()))) {
+          addResolved(p.id);
+        }
+      }
+    }
+    for (const pid of canonicalPresent.slice(0, 3)) {
+      addResolved(pid);
+    }
+  }
+
+  const peerNameTerms = [];
+  for (const pid of resolvedPeerIds) {
+    const p = safeLedger.peers?.[pid];
+    if (!p) continue;
+    if (p.name) peerNameTerms.push(p.name);
+  }
+  const location = String(safeLedger.worldState?.sceneState?.location || '').trim();
+  const hydeCues = includeHydeCues
+    ? expandHydeLiteCues({
+      latestUserText: primaryText,
+      ledger: safeLedger,
+      presentPeers: canonicalPresent,
+      resolvedPeerIds,
+      maxCues: 3,
+    })
+    : [];
+
+  // Build weighted term map (primary 1.0, recent floor 0.4, entity/location 0.3, hyde cues 0.35)
+  const weightedTerms = new Map();
+  const entityNames = collectLedgerEntityNames(safeLedger);
+  const addWeightedText = (txt, weight) => {
+    if (!txt || weight <= 0) return;
+    const lower = txt.toLowerCase();
+    const grams = extractSearchGrams(lower);
+    for (const ent of entityNames) {
+      if (lower.includes(ent)) grams.add(ent);
+    }
+    for (const term of grams) {
+      const prev = weightedTerms.get(term) || 0;
+      if (weight > prev) weightedTerms.set(term, weight);
+    }
+  };
+
+  addWeightedText(primaryText, 1.0);
+  const shouldBlendContext = needsAnaphora || weightedTerms.size < 4;
+  if (shouldBlendContext) {
+    for (const snip of prevSnippets) addWeightedText(snip, 0.4);
+    for (const name of peerNameTerms) addWeightedText(name, 0.35);
+    if (location) addWeightedText(location, 0.3);
+    for (const cue of hydeCues) addWeightedText(cue, 0.35);
+  }
+
+  const parts = [primaryText];
+  if (shouldBlendContext) {
+    if (peerNameTerms.length > 0) parts.push(peerNameTerms.join(' '));
+    if (location) parts.push(location);
+    if (prevSnippets.length > 0) parts.push(prevSnippets[prevSnippets.length - 1]);
+    if (hydeCues.length > 0) parts.push(hydeCues.join(' '));
+  }
+  const expandedText = parts.filter(Boolean).join(' ').trim();
+
+  return {
+    text: expandedText,
+    primaryText,
+    weightedTerms,
+    resolvedPeerIds,
+    hydeCues,
+    wasExpanded: expandedText !== primaryText,
+  };
+}
+
+/**
  * Clean-room hybrid local graph retrieval engine for ledger observations:
- * Robertson BM25 + Entity Co-Occurrence Personalized PageRank + Recency Half-Life
+ * Robertson BM25 + Causal-Entity Personalized PageRank (PPR) + Recency Half-Life
+ * + ACT-R Activation & Flashbulb Salience + Reciprocal Rank Fusion (RRF)
  * + Temporal Protection + Carbonell & Goldstein MMR + Recent Spine Guarantee.
  */
 export function hybridLocalRetrieveObservations(queryText, ledger, options = {}) {
@@ -561,15 +842,42 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   const N = candidates.length;
   if (N === 0) return [];
 
-  const temporal = detectTemporalCue(queryText);
+  const hasContextSource =
+    safeOpts.contextualize === true ||
+    (safeOpts.contextualize !== false &&
+      ((Array.isArray(safeOpts.recentFloors) && safeOpts.recentFloors.length > 0) ||
+        (Array.isArray(safeOpts.chat) && safeOpts.chat.length > 0)));
+  const contextual = hasContextSource
+    ? buildContextualizedQuery({
+      latestUserText: typeof queryText === 'string' ? queryText : '',
+      recentFloors: safeOpts.recentFloors,
+      chat: safeOpts.chat,
+      ledger,
+      presentPeers: safeOpts.presentPeers,
+      includeHydeCues: safeOpts.includeHydeCues !== false,
+    })
+    : null;
+
+  const effectiveQueryText = contextual ? contextual.text : (typeof queryText === 'string' ? queryText : '');
+  const temporal = detectTemporalCue(effectiveQueryText);
   const entityNames = collectLedgerEntityNames(ledger);
-  const queryLower = typeof queryText === 'string' ? queryText.toLowerCase() : '';
-  const queryTerms = extractSearchGrams(queryLower);
-  for (const ent of entityNames) {
-    if (queryLower.includes(ent)) queryTerms.add(ent);
+  const queryLower = effectiveQueryText.toLowerCase();
+  const queryTermWeights = new Map();
+  if (contextual && contextual.weightedTerms.size > 0) {
+    for (const [term, w] of contextual.weightedTerms.entries()) {
+      queryTermWeights.set(term, w);
+    }
+  } else {
+    const queryTerms = extractSearchGrams(queryLower);
+    for (const ent of entityNames) {
+      if (queryLower.includes(ent)) queryTerms.add(ent);
+    }
+    for (const term of queryTerms) {
+      queryTermWeights.set(term, 1.0);
+    }
   }
 
-  if (queryTerms.size === 0 && !temporal.hasTemporalCue) {
+  if (queryTermWeights.size === 0 && !temporal.hasTemporalCue) {
     return [];
   }
 
@@ -648,21 +956,21 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   const rawBm25 = new Array(N).fill(0);
   let maxRawBm25 = 0;
 
-  if (queryTerms.size > 0) {
+  if (queryTermWeights.size > 0) {
     for (let i = 0; i < N; i++) {
       const dl = docLengths[i];
       if (dl <= 0) continue;
       const tfMap = docTf[i];
       const normLen = k1 * (1 - b + b * (dl / avgdl));
       let score = 0;
-      for (const term of queryTerms) {
+      for (const [term, qWeight] of queryTermWeights.entries()) {
         const tf = tfMap.get(term) || 0;
         if (tf <= 0) continue;
         const df = docFreq.get(term) || 0;
         const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
         const denom = tf + normLen;
         if (denom > 0 && Number.isFinite(idf)) {
-          score += idf * ((tf * (k1 + 1)) / denom);
+          score += qWeight * idf * ((tf * (k1 + 1)) / denom);
         }
       }
       rawBm25[i] = Number.isFinite(score) && score > 0 ? score : 0;
@@ -673,16 +981,19 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   const lexDenom = maxRawBm25 > 1 ? maxRawBm25 : 1;
   const lexicalScores = rawBm25.map(v => (v > 0 ? v / lexDenom : 0));
 
-  // 2. Entity Co-Occurrence Graph + Personalized PageRank (PPR)
+  // 2. Causal-Temporal + Entity Co-Occurrence Graph + Personalized PageRank (PPR)
   const graphScores = new Array(N).fill(0);
+  const causalLinked = new Array(N).fill(false);
   const sumLex = lexicalScores.reduce((acc, v) => acc + v, 0);
 
   if (sumLex > 0 && N > 1) {
     const rareDfCap = Math.max(3, Math.ceil(N * 0.25));
     const rarePostings = new Map();
     const peerPostings = new Map();
+    const obsIdToIdx = new Map();
 
     for (let i = 0; i < N; i++) {
+      if (candidates[i]?.id) obsIdToIdx.set(candidates[i].id, i);
       for (const term of docTf[i].keys()) {
         const df = docFreq.get(term) || 0;
         if (df >= 2 && df <= rareDfCap) {
@@ -726,6 +1037,27 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
       for (let a = 0; a < bounded.length; a++) {
         for (let c = a + 1; c < bounded.length; c++) {
           addEdge(bounded[a], bounded[c], 0.5);
+        }
+      }
+    }
+
+    // Explicit causal edges (causedBy / leadsTo) get strong bidirectional weight
+    // so hitting a consequence reliably surfaces its root cause even with 0 lexical overlap.
+    const CAUSAL_EDGE_WEIGHT = 2.6;
+    for (let i = 0; i < N; i++) {
+      const obs = candidates[i];
+      const links = [
+        ...(Array.isArray(obs.causedBy) ? obs.causedBy : []),
+        ...(Array.isArray(obs.leadsTo) ? obs.leadsTo : []),
+      ];
+      for (const refId of links) {
+        if (typeof refId !== 'string') continue;
+        const targetIdx = obsIdToIdx.get(refId.trim());
+        if (targetIdx === undefined || targetIdx === i) continue;
+        addEdge(i, targetIdx, CAUSAL_EDGE_WEIGHT);
+        if (lexicalScores[i] > 0 || lexicalScores[targetIdx] > 0) {
+          causalLinked[i] = true;
+          causalLinked[targetIdx] = true;
         }
       }
     }
@@ -781,10 +1113,31 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
     }
   }
 
-  // 3 & 4. Recency Half-Life + Combined Relevance + Temporal Protection + Filtering
+  // 3 & 4. Recency Half-Life + ACT-R + Scale-Invariant RRF Signal + Temporal Protection + Filtering
   const temporalTermsLower = temporal.terms.map(t => t.toLowerCase());
   const scored = new Array(N);
   let hasOlderObsBeyond20 = false;
+
+  // Build RRF rank fusion across lexical (BM25) and graph (Causal+Entity PPR) lists
+  const lexRankedIds = [];
+  const graphRankedIds = [];
+  for (let i = 0; i < N; i++) {
+    if (lexicalScores[i] > 0) lexRankedIds.push({ idx: i, val: lexicalScores[i] });
+    if (graphScores[i] > 0) graphRankedIds.push({ idx: i, val: graphScores[i] });
+  }
+  lexRankedIds.sort((a, b) => (b.val !== a.val ? b.val - a.val : a.idx - b.idx));
+  graphRankedIds.sort((a, b) => (b.val !== a.val ? b.val - a.val : a.idx - b.idx));
+  const rrfFused = reciprocalRankFusion(
+    [lexRankedIds.map(x => String(x.idx)), graphRankedIds.map(x => String(x.idx))],
+    { k: 30, weights: [1.0, 0.7] },
+  );
+  const rrfByIdx = new Map();
+  let maxRrf = 0;
+  for (const r of rrfFused) {
+    const idxNum = Number(r.id);
+    rrfByIdx.set(idxNum, r.rrfScore);
+    if (r.rrfScore > maxRrf) maxRrf = r.rrfScore;
+  }
 
   for (let i = 0; i < N; i++) {
     const obs = candidates[i];
@@ -797,12 +1150,16 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
     const salienceScore = inferObservationSalience(obs);
     const lexicalScore = lexicalScores[i];
     const graphScore = graphScores[i];
+    const rawRrf = rrfByIdx.get(i) || 0;
+    const normRrf = maxRrf > 0 ? rawRrf / maxRrf : 0;
     const presentPeerHit = presentPeerSet.size > 0 && docPeers[i].some(pid => presentPeerSet.has(pid));
     const isPinned = obs.pinned === true;
 
     const baseRelevance =
-      lexicalScore * 1.0 +
-      graphScore * 0.65 +
+      lexicalScore * 0.85 +
+      graphScore * 0.55 +
+      normRrf * 0.28 +
+      (causalLinked[i] && lexicalScore === 0 && graphScore > 0 ? 0.2 : 0) +
       (presentPeerHit ? 0.25 : 0) +
       (isPinned ? 0.35 : 0);
 
@@ -827,6 +1184,8 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
     const matchedBy = [];
     if (lexicalScore > 0) matchedBy.push('lexical');
     if (graphScore > 0) matchedBy.push('graph');
+    if (causalLinked[i]) matchedBy.push('causal');
+    if (contextual?.wasExpanded) matchedBy.push('contextual');
     if (presentPeerHit) matchedBy.push('present_peer');
     if (isPinned) matchedBy.push('pinned');
     if (isTemporalMatch) matchedBy.push('temporal');
@@ -843,6 +1202,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
       score: Number.isFinite(score) && score > 0 ? score : 0,
       lexicalScore,
       graphScore,
+      rrfScore: Number.isFinite(rawRrf) ? rawRrf : 0,
       recencyScore: Number.isFinite(recencyScore) ? recencyScore : 0,
       activationScore: Number.isFinite(activationScore) ? activationScore : 0,
       matchedBy,
@@ -966,6 +1326,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
     score: Number.isFinite(item.score) ? item.score : 0,
     lexicalScore: Number.isFinite(item.lexicalScore) ? item.lexicalScore : 0,
     graphScore: Number.isFinite(item.graphScore) ? item.graphScore : 0,
+    rrfScore: Number.isFinite(item.rrfScore) ? item.rrfScore : 0,
     recencyScore: Number.isFinite(item.recencyScore) ? item.recencyScore : 0,
     activationScore: Number.isFinite(item.activationScore) ? item.activationScore : 0,
     matchedBy: item.matchedBy,
