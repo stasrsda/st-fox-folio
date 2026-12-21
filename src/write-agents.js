@@ -23,6 +23,7 @@ import {
   normalizeTextForCompare,
 } from './message-key.js';
 import { estimateTokens } from './local-search.js';
+import { DEFAULT_CUSTOM_TABLE_UPDATE_RULE } from './schema-bootstrap.js';
 import {
   callSecondaryLLM,
   parseRobustJson,
@@ -359,7 +360,7 @@ export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksE
     '3. 严格标注信息边界 visibility（spoken | private_to_subset | inner_only）与 knownBy（确切知晓该事实的角色 ID 列表，含 "user"）。若未在 knownBy 中的角色对该事实持有误信/传闻/推断，请填写可选字段 beliefOverrides（{ "<peerId>": { "content": "该角色误以为/听到的版本", "sourceType": "rumor_false|hearsay|inferred|distorted" } }）；若已获真相的知情角色另听闻冲突传闻，请填写可选字段 conflictRumors（{ "<peerId>": [{ "content": "冲突传闻内容", "sourceType": "hearsay|rumor_false" }] }）。若本楼新事实明确替代/推翻某条过时状态或旧事实，可填写可选字段 supersedesObsIds（["obs_旧ID"]）；若某角色此前的误信/假传闻在本楼被澄清，可填写可选字段 resolvesBeliefs（[{ "obsId": "obs_旧ID", "peerIds": ["peer_id"] }]）。',
     '4. 档案白话硬规范（禁八股）：fact、心境、态度、心结必须用平实客观的史官/刑侦档案短语，只记录具体言行、筹码与立场，严禁网文腔、成语堆砌或心理套话（❌「心中五味杂陈」「神色莫测」「一丝不易察觉的涟漪」→ ✅「因药库欠银戒备，暂观望」「当面答应借粮，要求三日后立字据」）。',
     '5. observations[] 每项必填字段：{ "id": "obs_<楼层>_<序号>", "category": "event|promise|secret|state", "frame": "present", "visibility": "spoken|private_to_subset|inner_only", "knownBy": ["user", ...], "fact": "必填，一句完整客观事实摘要（严禁留空或改用其他字段名）", "quoteRefs": ["M0.S1"] }；可选字段："salience": 0.0~1.0（情感/剧情冲击度，日常 0.2~0.4，定情/背叛/生死/立誓等里程碑 0.85~1.0）、"causedBy": ["obs_源头ID"]（仅当本事件明确由某条已知旧观察直接引发时填写因果链 ID，日常无需硬填）。短用户消息（1~2句）最多提炼 1 条观察，严禁拆成重复条目。peerSignals[] 每项必须使用 "id"（优先复用 knownPeers 中的 id）和 "name"（角色名），不得改用 peerId 或留空；可选内置字段 "appearance"（外貌、衣着、饰物与体态详细特征：若该角色为新人物，或 knownPeers 中其 hasAppearance 为 false 且本楼出场/提及并在 matchedWorldbookEntries 或正文中有外貌设定，请尽量完整摘录填入；若 hasAppearance 已为 true，仅在发生换装/受伤/体态演变时更新完整新状态，系统会自动留存历史变化，无变化时请留空不输出）；剧情中新出现且有正式姓名/明确身份的新人物可自动收录（默认 tier: "transient"），无名龙套（如「两个婆子」「路人」「衙役甲」）严禁建档。更新 customTableOps 中的长文本描写列时，已有详尽描写仅追加/更新变化，切勿覆盖缩写成一句概括。',
-    '6. 世界演化与不可逆变更：worldUpdates 可包含 sceneState、locations、factions、items（可带 status 字段标记现状如 active/destroyed/disbanded/lost，系统自动留存变更历史）以及 canonicalOverrides[]（仅当发生推翻开局世界书设定的不可逆重大现实变化时输出，如重要人物死亡、城池陷落、势力覆灭、主角身份/官职巨变：{ "subject": "实体名", "category": "death|faction|location|status|rule", "summary": "一句客观既定事实" }，日常小事切勿填入）。新建或更新涉及 "user" 的 relations 时，必须填写简短明确的身份关系标签 "label"（如「养弟」「药铺伙计」「结拜大哥」「未婚妻」「县衙同僚」），严禁留空，以防写文 AI 混淆人物身份称呼。',
+    '6. 世界演化、内置表与自定义表填表规范：worldUpdates 可包含 sceneState、locations、factions、items（优先复用 knownLocations / knownFactions / knownItems 中的已有 id 做增量更新，避免重复建同名条目；状态变更如损毁/遗失/解散请明确填写 status 字段）以及 canonicalOverrides[]（仅当发生推翻开局世界书设定的不可逆重大现实变化时输出，如重要人物死亡、城池陷落、势力覆灭、主角身份/官职巨变：{ "subject": "实体名", "category": "death|faction|location|status|rule", "summary": "一句客观既定事实" }，日常小事切勿填入）。更新 customTableOps 时，必须严格遵守每张表在 customTableSchemas 中的 updateRule 与 columns[].key，优先复用 existingKeys 中已有的主键行，未变化的列省略不输出，长文本描写列仅追加/更新变化勿缩写成笼统概括。新建或更新涉及 "user" 的 relations 时，必须填写简短明确的身份关系标签 "label"（如「养弟」「药铺伙计」「结拜大哥」「未婚妻」「县衙同僚」），严禁留空，以防写文 AI 混淆人物身份称呼。',
   ];
   if (progressClocksEnabled) {
     lines.push('7. 离线势力进度钟（已开启）：worldUpdates.clockUpdates[] 可根据本批次的时间跨度与局势演变，推进/回退已有 activeClocks 或新建关键暗线时钟：{ "id": "已有ID或留空新建", "name": "暗线名", "owner": "关联势力", "delta": 1, "max": 6, "triggerEffect": "满格后果", "status": "active|paused|cancelled", "note": "推进/变化原因" }。仅在时间明显流逝或相关局势推进时才变动，无进展则不输出。');
@@ -452,12 +453,61 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
 
   const customTableSchemas = Object.values(ledger?.customTables || {})
     .filter(t => t?.schema)
-    .map(t => ({
-      tableId: t.schema.tableId,
-      name: t.schema.name,
-      primaryKey: t.schema.primaryKey,
-      columns: (t.schema.columns || []).map(c => c.key),
-    }));
+    .map(t => {
+      const pkKey = t.schema.primaryKey;
+      const existingKeys = (Array.isArray(t.rows) ? t.rows : [])
+        .slice(0, 40)
+        .map(row => {
+          if (!row || typeof row !== 'object') return null;
+          const pkVal = row[pkKey];
+          if (pkVal === undefined || pkVal === null || pkVal === '') return null;
+          const displayName = pkKey !== 'name' && row.name ? `${pkVal}(${row.name})` : String(pkVal);
+          return displayName;
+        })
+        .filter(Boolean);
+      return {
+        tableId: t.schema.tableId,
+        name: t.schema.name,
+        ...(t.schema.description ? { description: t.schema.description } : {}),
+        primaryKey: pkKey,
+        updateRule: String(t.schema.updateRule || '').trim() || DEFAULT_CUSTOM_TABLE_UPDATE_RULE,
+        columns: (t.schema.columns || []).map(c => ({
+          key: c.key,
+          ...(c.label && c.label !== c.key ? { label: c.label } : {}),
+          ...(c.type && c.type !== 'string' ? { type: c.type } : {}),
+        })),
+        ...(existingKeys.length > 0 ? { existingKeys } : {}),
+      };
+    });
+
+  const disabledBuiltins = new Set(
+    (Array.isArray(ledger?.disabledBuiltins) ? ledger.disabledBuiltins : [])
+      .map(s => String(s || '').trim().toLowerCase()),
+  );
+  const ws = ledger?.worldState || {};
+  const knownLocations = !disabledBuiltins.has('locations') && Array.isArray(ws.locations)
+    ? ws.locations.slice(0, 30).filter(e => e && (e.id || e.name)).map(e => ({
+        id: e.id || e.name,
+        name: e.name || e.id,
+        ...(e.status ? { status: e.status } : {}),
+      }))
+    : [];
+  const knownFactions = !disabledBuiltins.has('factions') && Array.isArray(ws.factions)
+    ? ws.factions.slice(0, 30).filter(e => e && (e.id || e.name)).map(e => ({
+        id: e.id || e.name,
+        name: e.name || e.id,
+        ...(e.stance ? { stance: e.stance } : {}),
+        ...(e.status ? { status: e.status } : {}),
+      }))
+    : [];
+  const knownItems = !disabledBuiltins.has('items') && Array.isArray(ws.items)
+    ? ws.items.slice(0, 30).filter(e => e && (e.id || e.name)).map(e => ({
+        id: e.id || e.name,
+        name: e.name || e.id,
+        ...(e.owner ? { owner: e.owner } : {}),
+        ...(e.status ? { status: e.status } : {}),
+      }))
+    : [];
 
   const mvuContext = {};
   if (mvuDeltasByFloor) {
@@ -485,6 +535,9 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
     annotatedText,
     knownPeers,
     presentPeers: ledger?.worldState?.sceneState?.presentPeers || [],
+    ...(knownLocations.length > 0 ? { knownLocations } : {}),
+    ...(knownFactions.length > 0 ? { knownFactions } : {}),
+    ...(knownItems.length > 0 ? { knownItems } : {}),
     customTableSchemas,
     ...(existingCanonicalOverrides.length > 0 ? { existingCanonicalOverrides } : {}),
     ...(activeClocks.length > 0 ? { activeClocks } : {}),

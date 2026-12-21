@@ -312,6 +312,13 @@ function formatThreadLine(ledger, th) {
   return `- [${th.status}|${th.type || 'plot'}|${th.id}] ${th.title || ''}：${th.detail || ''}${peersText ? ` (涉及:${peersText})` : ''}${knownText ? ` [知情:${knownText}]` : ''}${cuesText}`;
 }
 
+const INACTIVE_WORLD_STATUS_RE = /destroyed|lost|broken|disbanded|collapsed|ruined|consumed|已毁|遗失|损毁|烧毁|解散|覆灭|已消耗/i;
+
+function isInactiveWorldEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  return INACTIVE_WORLD_STATUS_RE.test(String(entry.status || '').trim());
+}
+
 function formatWorldEntryLine(kind, entry) {
   if (!entry || typeof entry !== 'object') return '';
   if (kind === 'locations') {
@@ -320,12 +327,19 @@ function formatWorldEntryLine(kind, entry) {
     return `- [地点:${entry.name || entry.id}]${extras ? ` ${extras}` : ''}`;
   }
   if (kind === 'factions') {
-    const extras = [entry.stance, entry.currentActivity, entry.relationsSummary, entry.description]
+    const statusTag = entry.status && String(entry.status).trim().toLowerCase() !== 'active'
+      ? `状态:${entry.status}`
+      : '';
+    const extras = [statusTag, entry.stance, entry.currentActivity, entry.relationsSummary, entry.description]
       .filter(Boolean).join(' | ');
     return `- [势力:${entry.name || entry.id}]${extras ? ` ${extras}` : ''}`;
   }
   if (kind === 'items') {
+    const statusTag = entry.status && String(entry.status).trim().toLowerCase() !== 'active'
+      ? `状态:${entry.status}`
+      : '';
     const extras = [
+      statusTag,
       entry.owner ? `持有:${entry.owner}` : '',
       entry.origin,
       entry.secrets,
@@ -335,6 +349,56 @@ function formatWorldEntryLine(kind, entry) {
     return `- [物品:${entry.name || entry.id}]${extras ? ` ${extras}` : ''}`;
   }
   return '';
+}
+
+function collectPeerCustomTableLines(ledger, peerId, mvuSets) {
+  const customTables = ledger?.customTables;
+  if (!customTables || typeof customTables !== 'object' || !peerId) return [];
+  const peer = ledger?.peers?.[peerId];
+  const matchSet = new Set([String(peerId).trim().toLowerCase()]);
+  if (peer?.name) matchSet.add(String(peer.name).trim().toLowerCase());
+  for (const alias of Array.isArray(peer?.aliases) ? peer.aliases : []) {
+    if (typeof alias === 'string' && alias.trim()) matchSet.add(alias.trim().toLowerCase());
+  }
+
+  const lines = [];
+  for (const table of Object.values(customTables)) {
+    const schema = table?.schema;
+    if (!schema || !Array.isArray(table.rows) || table.rows.length === 0) continue;
+    const pkKey = String(schema.primaryKey || '').trim();
+    const isPeerKeyed = /^(?:peer_?id|character|char_?id|role|name)$/i.test(pkKey)
+      || (Array.isArray(schema.columns) && schema.columns.some(c => /^peer_?id$/i.test(String(c?.key || ''))));
+    if (!isPeerKeyed) continue;
+
+    const visibleCols = (Array.isArray(schema.columns) ? schema.columns : [])
+      .filter(col => !isColumnMvuTracked(col, pkKey, mvuSets) && !/^peer_?id$/i.test(String(col?.key || '')) && String(col?.key || '') !== 'name');
+    if (visibleCols.length === 0) continue;
+
+    for (const row of table.rows) {
+      if (!row || typeof row !== 'object') continue;
+      const pkVal = String(row[pkKey] ?? '').trim().toLowerCase();
+      const peerColVal = String(row.peer_id ?? row.peerId ?? '').trim().toLowerCase();
+      const nameVal = String(row.name ?? '').trim().toLowerCase();
+      const matched = (pkVal && matchSet.has(pkVal))
+        || (peerColVal && matchSet.has(peerColVal))
+        || (nameVal && matchSet.has(nameVal));
+      if (!matched) continue;
+
+      const pairs = [];
+      for (const col of visibleCols) {
+        const val = row[col.key];
+        if (val === undefined || val === null || val === '') continue;
+        const formatted = Array.isArray(val) ? val.join('、') : String(val);
+        const clipped = formatted.length > 140 ? `${formatted.slice(0, 138)}…` : formatted;
+        pairs.push(`${col.label || col.key}:${clipped}`);
+      }
+      if (pairs.length > 0) {
+        lines.push(`  [表·${schema.name || schema.tableId}] ${pairs.join(' | ')}`);
+      }
+      break; // At most 1 primary row per table per peer in spotlight
+    }
+  }
+  return lines;
 }
 
 function formatCustomTableRows(table, mvuSets) {
@@ -565,7 +629,8 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     for (const entry of Array.isArray(worldState[kind]) ? worldState[kind] : []) {
       const line = formatWorldEntryLine(kind, entry);
       if (line) {
-        candidates.push({ priority: 5, subPriority: 0, orderIndex: orderSeq++, section: 'world', text: line });
+        const subPriority = isInactiveWorldEntry(entry) ? 2 : 0;
+        candidates.push({ priority: 5, subPriority, orderIndex: orderSeq++, section: 'world', text: line });
       }
     }
   }
@@ -1405,7 +1470,7 @@ function collectSpotlightPeers(ledger, presentPeers = [], latestUserText = '', c
   return out;
 }
 
-function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2 } = {}) {
+function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2, mvuSets = null } = {}) {
   if (!Array.isArray(spotlightPeerIds) || spotlightPeerIds.length === 0) return [];
   const spotSet = new Set(['user', ...spotlightPeerIds]);
   const lines = [];
@@ -1421,6 +1486,10 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoice
           .join(' / ');
         lines.push(`  原声锚点(语感参考)：${anchorText}`);
       }
+    }
+    const peerTableLines = collectPeerCustomTableLines(ledger, pid, mvuSets || { exactSet: new Set(), leafSet: new Set() });
+    for (const tl of peerTableLines.slice(0, 4)) {
+      lines.push(tl);
     }
     const rels = (Array.isArray(ledger?.relations) ? ledger.relations : [])
       .filter(r => r && ((r.fromId === pid && spotSet.has(r.toId)) || (r.toId === pid && r.fromId === 'user')));
@@ -1487,10 +1556,12 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
   return scored.slice(0, maxLines).map(s => s.text);
 }
 
+  const spotlightMvuSets = buildMvuTrackedSets(safeLedger, { mvuMirror: effectiveMvu, mvuDedup: options?.mvuDedup });
   const spotlightPeerIds = collectSpotlightPeers(safeLedger, presentPeers, latestUserText, chat, options?.maxSpotlightPeers ?? 6);
   const spotlightLines = buildSpotlightPeerDossiers(safeLedger, spotlightPeerIds, {
     enableVoiceAnchors: options?.enableVoiceAnchors !== false,
     maxVoiceAnchors: options?.maxVoiceAnchors ?? 2,
+    mvuSets: spotlightMvuSets,
   });
   const epistemicLines = buildEpistemicProjectionLines(safeLedger, spotlightPeerIds, subagentBriefing, options?.maxEpistemicLines ?? 8);
 

@@ -28,6 +28,9 @@ const VALID_COLUMN_TYPES = new Set(['string', 'number', 'boolean', 'enum', 'arra
 const VALID_PEER_TIERS = new Set(['transient', 'recurring', 'core']);
 const VALID_PEER_STATUSES = new Set(['active', 'dormant', 'deceased', 'merged']);
 
+export const DEFAULT_CUSTOM_TABLE_UPDATE_RULE =
+  '仅当正文明确发生状态变化时新增或更新；未变字段省略勿覆写；长文本描写列只追加/修正变化勿缩写；严禁臆测数值或写网文八股。';
+
 function dedupeStrings(arr) {
   if (!Array.isArray(arr)) return [];
   const seen = new Set();
@@ -108,12 +111,14 @@ function buildWorldbookDigest(worldInfoEntries, maxChars = MAX_WORLDBOOK_DIGEST_
     }
 
     if (!formatted) continue;
+    const isConstant = Boolean(typeof entry === 'object' && entry.constant === true);
     const isPriority = terms.length > 0 && terms.some(t => titleAndKeysLower.includes(t));
-    scored.push({ formatted, isPriority, idx });
+    const rank = (isPriority ? 2 : 0) + (isConstant ? 1 : 0);
+    scored.push({ formatted, rank, idx });
   }
 
-  if (terms.length > 0) {
-    scored.sort((a, b) => (b.isPriority ? 1 : 0) - (a.isPriority ? 1 : 0) || a.idx - b.idx);
+  if (terms.length > 0 || scored.some(s => s.rank > 0)) {
+    scored.sort((a, b) => (b.rank - a.rank) || (a.idx - b.idx));
   }
 
   const parts = [];
@@ -214,7 +219,7 @@ function normalizeCustomTableSchema(raw, usedIds, index, defaultCreatedBy = 'ai_
     description: String(raw.description || '').trim(),
     primaryKey,
     columns,
-    updateRule: String(raw.updateRule || '').trim(),
+    updateRule: String(raw.updateRule || '').trim() || DEFAULT_CUSTOM_TABLE_UPDATE_RULE,
     injectInPrefix: raw.injectInPrefix !== false,
     maxRowsInPrefix: Number.isFinite(maxRowsNum) && maxRowsNum > 0 ? Math.floor(maxRowsNum) : 60,
     createdBy: String(raw.createdBy || defaultCreatedBy).trim() || defaultCreatedBy,
@@ -262,13 +267,19 @@ export const DEFAULT_SCHEMA_BOOTSTRAP_PROMPT = `你是 ArcLedger v2 角色扮演
 请仅输出合法 JSON 对象，禁止输出额外解释或文学描写。
 任务：
 1. 根据角色卡设定、世界书摘要与用户补充需求，设计最适合本卡长期游玩追踪的自定义状态表（tables[]）。
-2. 严禁重复追踪已在 skippedMvuFields 中列出的 MVU 变量字段！若某数值已由 MVU 管理，不要再为它建表或建列。
-3. 每张表必须拥有唯一 ASCII 标识 tableId（严格匹配 /^tbl_[a-zA-Z0-9_-]+$/）、非空 columns[]，以及存在于 columns[].key 中的 primaryKey。
-4. 凡是以角色为主体的自定义表，第一列主键必须统一使用 key="peer_id"（label="人物标识"，严格映射到 knownPeers 中的 id，主角用 "user"），第二列使用 key="name"（label="姓名"），以便与人物关系网及 Observer 填表精确联动。
-5. 若用户要求为新建自定义表补齐初始数据行，请务必在对应表对象的 initialRows[]（或 initialSeeds.tableRows[tableId]）中按 columns[].key 填入从角色卡/世界书提炼的初始行；外貌、体态、衣着、配饰、经历等描写类字段应完整保留原文具体特征与细节，不要过度压缩成笼统短句。
-6. 可按需在 disableBuiltins 中列出本卡不需要的内置模块（如 "items" / "factions" / "locations"）。
-7. 可按需在 initialSeeds 中完整提供角色卡与世界书明确已存在的初始 peers、locations、factions 以及已知人物之间的有向关系边 relations（含 user↔NPC 与 NPC↔NPC），确保 JSON 完整闭合。
-8. ${FOXFOLIO_ENVELOPE_RULE}`;
+2. 【内置模块避重铁律】系统已原生内置以下 5 大模块，严禁为它们重复建表或建冗余列：
+   - 人物基本档案与内置外貌/衣着/体态演变（peer.summary / peer.appearance）
+   - 人物有向关系、表面/内心态度、未解心结、隐瞒秘密、人情债约与默契习惯（relations）
+   - 未完伏笔、约定与打断事件状态机（threads）
+   - 世界地点、势力阵营、关键物品归属与状态（worldState.locations/factions/items）与不可逆现实变更（canonicalOverrides）
+   自定义表【只应】追踪本卡独有的核心玩法维度（例如：修仙境界功法与暗伤、朝堂官职派系与把柄、商号资产账目、校园课程社团、特殊契约/诅咒/体质数值等）。
+3. 【MVU 避重铁律】严禁重复追踪已在 skippedMvuFields 中列出的 MVU 变量字段！若某数值已由 MVU 管理，不要再为它建表或建列。
+4. 【精简高价值规范】除非用户明确指定多表，每张卡推荐只建 1~3 张高价值专属表、每表控制在 3~6 列，严禁堆砌 10+ 列的臃肿废表。每张表必须拥有唯一 ASCII 标识 tableId（严格匹配 /^tbl_[a-zA-Z0-9_-]+$/）、非空 columns[]、存在于 columns[].key 中的 primaryKey，以及清晰的 updateRule（必须写明：何时新增/更新、未变字段不覆写、严禁臆测或写网文八股）。
+5. 凡是以角色为主体的自定义表，第一列主键必须统一使用 key="peer_id"（label="人物标识"，严格映射到 knownPeers 中的 id，主角用 "user"），第二列使用 key="name"（label="姓名"），以便与人物关系网、@D1 聚光灯展开及 Observer 填表精确联动。
+6. 若用户要求为新建自定义表补齐初始数据行，请务必在对应表对象的 initialRows[]（或 initialSeeds.tableRows[tableId]）中按 columns[].key 填入从角色卡/世界书提炼的初始行；描写类字段应完整保留原文具体特征与细节，不要过度压缩成笼统短句。
+7. 可按需在 disableBuiltins 中列出本卡不需要的内置模块（如 "items" / "factions" / "locations"）。
+8. 可按需在 initialSeeds 中完整提供角色卡与世界书明确已存在的初始 peers、locations、factions 以及已知人物之间的有向关系边 relations（含 user↔NPC 与 NPC↔NPC），确保 JSON 完整闭合。
+9. ${FOXFOLIO_ENVELOPE_RULE}`;
 
 export const DEFAULT_RELATION_INFER_PROMPT = `你是 ArcLedger v2 的「人物谱系关系推演器」。
 请根据已有角色列表（peers）、角色卡/世界书设定、MVU 人际网络（如有）与近期观察，补全这些角色之间的有向关系边（包含 user↔角色 与 角色↔角色）。
