@@ -12,10 +12,11 @@ import {
   applyObserverDelta,
   truncateFromFloor,
   consolidateRedundantObservations,
+  deleteObservationQuote,
 } from '../src/ledger-store.js';
 import { createReranker } from '../src/reranker.js';
 import { createReadTools } from '../src/read-tools.js';
-import { selectPeerVoiceAnchors, compileDynamicInjection } from '../src/compiler.js';
+import { selectPeerVoiceAnchors, listPeerVoiceCorpus, compileDynamicInjection } from '../src/compiler.js';
 import { runMemorySubagent } from '../src/subagent-runner.js';
 import { createArcLedgerController, DYNAMIC_PROMPT_KEY, STATIC_PROMPT_KEY } from '../index.js';
 
@@ -548,4 +549,89 @@ test('8. Cache-first topology compat: index.js injects @D1 dynamic prompt as rol
   controller.updateSettings({ dynamicInjectionRole: 'system' });
   await controller.onGenerateInterceptor(ctx.chat, 4096, () => {}, 'normal');
   assert.equal(prompts.get(DYNAMIC_PROMPT_KEY)?.role, 0);
+});
+
+test('9. Character voice corpus supports listing active anchors and deleting cliché quotes with P0 lock protection', () => {
+  const ledger = createEmptyLedger({ ledgerId: 'voice_del_test' });
+  ledger.peers.peer_su = { id: 'peer_su', name: '苏清寒', tier: 'core', status: 'active' };
+  ledger.staticPrefixSnapshot = { text: 'cached', checkpointFloor: 30, tokenEstimate: 10 };
+  ledger.observations.push(
+    {
+      id: 'obs_cliche',
+      sourceFloor: 10,
+      frame: 'present',
+      category: 'conflict',
+      visibility: 'spoken',
+      knownBy: ['user', 'peer_su'],
+      fact: '苏清寒说了一句八股台词。',
+      salience: 0.95,
+      verifiedQuotes: [
+        { speaker: 'peer_su', text: '女人，你成功引起了我的注意。', floor: 10, verified: true },
+      ],
+    },
+    {
+      id: 'obs_good1',
+      sourceFloor: 20,
+      frame: 'present',
+      category: 'conflict',
+      visibility: 'spoken',
+      knownBy: ['user', 'peer_su'],
+      fact: '她皱眉收走酒壶。',
+      salience: 0.85,
+      verifiedQuotes: [
+        { speaker: 'peer_su', text: '你每次说不碍事，回头都要发三天烧。', floor: 20, verified: true },
+      ],
+    },
+    {
+      id: 'obs_good2',
+      sourceFloor: 25,
+      frame: 'present',
+      category: 'promise',
+      visibility: 'spoken',
+      knownBy: ['user', 'peer_su'],
+      fact: '她留下剑。',
+      salience: 0.75,
+      verifiedQuotes: [
+        { speaker: 'peer_su', text: '剑借你，命可别轻易抵给旁人。', floor: 25, verified: true },
+      ],
+    },
+  );
+
+  const before = listPeerVoiceCorpus(ledger, 'peer_su', { activeCount: 2 });
+  assert.equal(before.length, 3);
+  const clicheItem = before.find(x => x.obsId === 'obs_cliche');
+  assert.equal(clicheItem.isActiveAnchor, true);
+
+  // Delete the cliché quote
+  const delRes = deleteObservationQuote(ledger, clicheItem.obsId, {
+    quoteIndex: clicheItem.quoteIndex,
+    quoteText: clicheItem.fullText,
+  });
+  assert.equal(delRes.deleted, true);
+  assert.equal(ledger.staticPrefixSnapshot, null);
+
+  // Active anchors immediately exclude the deleted cliché and promote obs_good2
+  const after = listPeerVoiceCorpus(ledger, 'peer_su', { activeCount: 2 });
+  assert.equal(after.length, 2);
+  assert.ok(after.every(x => !x.fullText.includes('成功引起了我的注意')));
+  assert.ok(after.every(x => x.isActiveAnchor === true));
+
+  // Re-applying an Observer delta to obs_cliche MUST NOT resurrect the deleted quote (verifiedQuotes is locked!)
+  applyObserverDelta(ledger, 10, {
+    frame: 'present',
+    observations: [
+      {
+        id: 'obs_cliche',
+        category: 'conflict',
+        visibility: 'spoken',
+        knownBy: ['user', 'peer_su'],
+        fact: '苏清寒说了一句八股台词。',
+        verifiedQuotes: [
+          { speaker: 'peer_su', text: '女人，你成功引起了我的注意。', floor: 10, verified: true },
+        ],
+      },
+    ],
+  });
+  const afterReapply = selectPeerVoiceAnchors(ledger, 'peer_su', { maxQuotes: 5 });
+  assert.ok(afterReapply.every(x => !x.text.includes('成功引起了我的注意')));
 });

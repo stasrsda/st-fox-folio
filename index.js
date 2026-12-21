@@ -22,6 +22,7 @@ import {
   deleteCustomTableSchema,
   upsertCustomTableRow,
   applyPeerLifecycleTransitions,
+  deleteObservationQuote,
 } from './src/ledger-store.js';
 import { detectMVUEnvironment, computeMvuDeltas } from './src/mvu-bridge.js';
 import { callSecondaryLLM, fetchAvailableModels, setLlmDebugHook } from './src/llm-agents.js';
@@ -50,6 +51,7 @@ import {
   BUDGET_PRESETS,
   getOrRefreshStaticPrefix,
   compileDynamicInjection,
+  listPeerVoiceCorpus,
 } from './src/compiler.js';
 import { createReadTools } from './src/read-tools.js';
 import { shouldRunSubagent, runMemorySubagent, buildSubagentSystemPrompt } from './src/subagent-runner.js';
@@ -4321,10 +4323,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                   <td data-label="分类 / 框架">${escapeHtml(OBS_CAT_ZH[o.category] || o.category || '事件')}<br/><span class="arc-tag muted">${escapeHtml(FRAME_ZH[o.frame || 'present'] || o.frame || '主线现实')}</span></td>
                   <td data-label="事实摘要">
                     <textarea class="arc-input arc-obs-edit" data-id="${escapeHtml(o.id)}" rows="${Math.min(5, Math.max(2, Math.ceil((o.fact || '').length / 38)))}" style="width:100%;min-height:42px;line-height:1.45;resize:vertical;white-space:pre-wrap;">${escapeHtml(o.fact || '')}</textarea>
-                    ${(o.verifiedQuotes || []).map(q => `
-                      <div class="arc-quote">
-                        ${q.verified !== false ? '<span class="arc-tag ok">✓ 原文核验</span>' : '<span class="arc-tag warn">? 未匹配原文</span>'}
-                        「${escapeHtml(q.text)}」
+                    ${(o.verifiedQuotes || []).map((q, qIdx) => `
+                      <div class="arc-quote" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                        <span>${q.verified !== false ? '<span class="arc-tag ok">✓ 原文核验</span>' : '<span class="arc-tag warn">? 未匹配原文</span>'} 「${escapeHtml(q.text)}」</span>
+                        <button type="button" class="arc-btn danger arc-del-quote" data-obs-id="${escapeHtml(o.id)}" data-qidx="${qIdx}" data-qtext="${escapeHtml(q.text || '')}" style="padding:1px 6px;font-size:11px;flex-shrink:0;" title="从语料库删除该句原话">🗑️</button>
                       </div>
                     `).join('')}
                   </td>
@@ -4689,6 +4691,36 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
                   <div class="arc-card">
                     <div class="arc-card-title">
+                      <span>🎙️ 角色原声语料库（Voice Anchors · 防 OOC 语感参考）</span>
+                      ${(() => {
+                        const corpus = dossierPeerId !== 'user' ? listPeerVoiceCorpus(ledger, dossierPeerId, { activeCount: 2 }) : [];
+                        return `<span class="arc-muted">共 ${corpus.length} 条原话 · 前 2 条⭐自动作为 @D1 原声锚点</span>`;
+                      })()}
+                    </div>
+                    ${(() => {
+                      if (dossierPeerId === 'user') {
+                        return '<div class="arc-muted">主角不注入角色原声锚点。</div>';
+                      }
+                      const corpus = listPeerVoiceCorpus(ledger, dossierPeerId, { activeCount: 2 });
+                      if (corpus.length === 0) {
+                        return '<div class="arc-muted">暂无该角色的已核验原话语料（归档带有原文核验台词的楼层后自动收录）。</div>';
+                      }
+                      return corpus.map(item => `
+                        <div class="arc-quote" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+                          <span>
+                            ${item.isActiveAnchor ? '<span class="arc-tag ok">⭐ 当前锚点</span>' : '<span class="arc-tag muted">候选</span>'}
+                            ${Number.isFinite(item.floor) ? `<span class="arc-tag">#${item.floor}楼</span>` : ''}
+                            ${item.archived ? '<span class="arc-tag muted">已归档</span>' : ''}
+                            「${escapeHtml(item.fullText)}」
+                          </span>
+                          <button type="button" class="arc-btn danger arc-del-quote" data-obs-id="${escapeHtml(item.obsId)}" data-qidx="${item.quoteIndex}" data-qtext="${escapeHtml(item.fullText)}" style="padding:2px 8px;font-size:11px;flex-shrink:0;" title="删除该句语料（防八股）">🗑️ 删除</button>
+                        </div>
+                      `).join('');
+                    })()}
+                  </div>
+
+                  <div class="arc-card">
+                    <div class="arc-card-title">
                       <span>📋 关联自定义表汇总（含字段历史变更轨迹）</span>
                       <span class="arc-muted">${d.tableBlocks.length} 项关联记录</span>
                     </div>
@@ -4724,10 +4756,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                               <span class="arc-muted">知情：${escapeHtml((o.knownBy || []).map(displayPeerName).join('、'))}</span>
                             </div>
                             <div style="font-size:13px;line-height:1.55;white-space:pre-wrap;">${escapeHtml(o.fact || '')}</div>
-                            ${(o.verifiedQuotes || []).map(q => `
-                              <div class="arc-quote">
-                                ${q.verified !== false ? '<span class="arc-tag ok">✓ 原文核验</span>' : '<span class="arc-tag warn">? 未匹配原文</span>'}
-                                「${escapeHtml(q.text)}」
+                            ${(o.verifiedQuotes || []).map((q, qIdx) => `
+                              <div class="arc-quote" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                                <span>${q.verified !== false ? '<span class="arc-tag ok">✓ 原文核验</span>' : '<span class="arc-tag warn">? 未匹配原文</span>'} 「${escapeHtml(q.text)}」</span>
+                                <button type="button" class="arc-btn danger arc-del-quote" data-obs-id="${escapeHtml(o.id)}" data-qidx="${qIdx}" data-qtext="${escapeHtml(q.text || '')}" style="padding:1px 6px;font-size:11px;flex-shrink:0;" title="从语料库删除该句原话">🗑️</button>
                               </div>
                             `).join('')}
                           </div>
@@ -6141,6 +6173,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           }
         });
       }
+      backdrop.querySelectorAll('.arc-del-quote').forEach(btn => {
+        btn.addEventListener('click', async e => {
+          const el = e.currentTarget;
+          const obsId = el?.dataset?.obsId;
+          const qidx = el?.dataset?.qidx;
+          const qtext = el?.dataset?.qtext || '';
+          const cur = controller.getActiveLedger();
+          if (!cur || !obsId) return;
+          const res = deleteObservationQuote(cur, obsId, {
+            quoteIndex: qidx !== undefined && qidx !== '' ? Number(qidx) : undefined,
+            quoteText: qtext,
+          });
+          if (res.deleted) {
+            await controller.saveActiveLedger({ immediate: true });
+            render();
+          }
+        });
+      });
       backdrop.querySelector('#arc-dossier-appearance')?.addEventListener('change', async e => {
         const pid = e.currentTarget?.dataset?.peerId;
         const cur = controller.getActiveLedger();
@@ -7615,7 +7665,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261221-1';
+  const UI_BUILD_ID = '20261221-2';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

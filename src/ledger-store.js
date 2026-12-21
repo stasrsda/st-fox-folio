@@ -2776,3 +2776,52 @@ export function consolidateRedundantObservations(ledger, options = {}) {
   }
   return result;
 }
+
+/**
+ * Deletes a single quote entry from an observation's `verifiedQuotes` array (e.g. removing
+ * a cliché/八股 line from a character's voice corpus), locks `verifiedQuotes` on that
+ * observation so subsequent non-user updates won't resurrect it, and invalidates staticPrefixSnapshot.
+ *
+ * @param {object} ledger
+ * @param {string} obsId
+ * @param {{ quoteIndex?: number, quoteText?: string }} [target]
+ * @returns {{ deleted: boolean, removedQuote: object|null }}
+ */
+export function deleteObservationQuote(ledger, obsId, target = {}) {
+  if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.observations) || !obsId) {
+    return { deleted: false, removedQuote: null };
+  }
+  const obs = ledger.observations.find(o => o && o.id === obsId);
+  if (!obs || !Array.isArray(obs.verifiedQuotes) || obs.verifiedQuotes.length === 0) {
+    return { deleted: false, removedQuote: null };
+  }
+
+  let idx = -1;
+  const rawIndex = target?.quoteIndex;
+  if (rawIndex !== undefined && rawIndex !== null && rawIndex !== '' && typeof rawIndex !== 'boolean') {
+    const parsedIdx = Number(rawIndex);
+    if (Number.isInteger(parsedIdx) && parsedIdx >= 0 && parsedIdx < obs.verifiedQuotes.length) {
+      idx = parsedIdx;
+    }
+  }
+  if (idx < 0 && typeof target?.quoteText === 'string' && target.quoteText.trim()) {
+    const want = target.quoteText.trim();
+    idx = obs.verifiedQuotes.findIndex(q => q && String(q.text || '').trim() === want);
+  }
+  if (idx < 0) {
+    return { deleted: false, removedQuote: null };
+  }
+
+  const [removedQuote] = obs.verifiedQuotes.splice(idx, 1);
+  if (!Array.isArray(obs.lockedFields)) obs.lockedFields = [];
+  if (!obs.lockedFields.includes('verifiedQuotes')) {
+    obs.lockedFields.push('verifiedQuotes');
+  }
+  if (!obs.fieldLockFloors || typeof obs.fieldLockFloors !== 'object') {
+    obs.fieldLockFloors = {};
+  }
+  obs.fieldLockFloors.verifiedQuotes = null;
+  ledger.staticPrefixSnapshot = null;
+  ledger.updatedAt = Date.now();
+  return { deleted: true, removedQuote: removedQuote || null };
+}

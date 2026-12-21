@@ -1099,7 +1099,8 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
     const catBonus = ['conflict', 'secret', 'promise'].includes(obs.category) ? 0.2 : 0;
     const prioBonus = obs.pinned ? 0.35 : (obs.priority === 'high' ? 0.25 : 0);
 
-    for (const q of quotes) {
+    for (let qIdx = 0; qIdx < quotes.length; qIdx++) {
+      const q = quotes[qIdx];
       if (!q || typeof q !== 'object' || q.verified === false) continue;
       const text = String(q.text || '').trim();
       if (text.length < 4) continue;
@@ -1120,9 +1121,13 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
       const score = salience + catBonus + prioBonus + lenBonus + toneBonus;
       const clipped = text.length > 90 ? `${text.slice(0, 88)}…` : text;
       candidates.push({
+        obsId: obs.id || '',
+        quoteIndex: qIdx,
+        fullText: text,
         text: clipped,
         floor,
         score,
+        archived: Boolean(obs.archived),
         grams: extractSearchGrams(clipped),
       });
     }
@@ -1157,7 +1162,80 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
     }
   }
 
-  return selected.map(({ text, floor, score }) => ({ text, floor, score }));
+  return selected.map(({ obsId, quoteIndex, text, fullText, floor, score, archived }) => ({
+    obsId,
+    quoteIndex,
+    text,
+    fullText,
+    floor,
+    score,
+    archived,
+  }));
+}
+
+/**
+ * Lists all verified spoken quotes in a character's voice corpus (for Tab 3 Dossier UI
+ * inspection & one-click deletion of cliché/八股 lines), marking which quotes are
+ * currently active as @D1 Voice Anchors.
+ *
+ * @param {object} ledger
+ * @param {string} peerId
+ * @param {{ activeCount?: number }} [options]
+ * @returns {Array<{ obsId: string, quoteIndex: number, text: string, fullText: string, floor: number|null, score: number, archived: boolean, isActiveAnchor: boolean }>}
+ */
+export function listPeerVoiceCorpus(ledger, peerId, options = {}) {
+  if (!ledger || typeof ledger !== 'object' || !peerId) return [];
+  const activeCount = Number.isFinite(Number(options?.activeCount))
+    ? Math.max(0, Math.floor(Number(options.activeCount)))
+    : 2;
+
+  const activeAnchors = selectPeerVoiceAnchors(ledger, peerId, { maxQuotes: activeCount });
+  const activeKeys = new Set(activeAnchors.map(a => `${a.obsId}::${a.quoteIndex}`));
+
+  const canonicalTarget = resolveCanonicalPeerId(ledger, peerId);
+  if (!canonicalTarget || canonicalTarget === 'user') return [];
+  const peer = ledger.peers?.[canonicalTarget];
+  const matchNames = new Set([canonicalTarget.toLowerCase()]);
+  if (peer?.name) matchNames.add(String(peer.name).trim().toLowerCase());
+  for (const alias of Array.isArray(peer?.aliases) ? peer.aliases : []) {
+    if (typeof alias === 'string' && alias.trim()) matchNames.add(alias.trim().toLowerCase());
+  }
+
+  const allItems = [];
+  for (const obs of Array.isArray(ledger.observations) ? ledger.observations : []) {
+    if (!obs || typeof obs !== 'object' || obs.supersededBy || obs.frame === 'ooc') continue;
+    const quotes = Array.isArray(obs.verifiedQuotes) ? obs.verifiedQuotes : [];
+    for (let qIdx = 0; qIdx < quotes.length; qIdx++) {
+      const q = quotes[qIdx];
+      if (!q || typeof q !== 'object' || q.verified === false) continue;
+      const text = String(q.text || '').trim();
+      if (!text) continue;
+      const spkRaw = String(q.speaker || '').trim();
+      if (!spkRaw) continue;
+      const spkCanon = resolveCanonicalPeerId(ledger, spkRaw).toLowerCase();
+      if (!matchNames.has(spkCanon) && !matchNames.has(spkRaw.toLowerCase())) continue;
+
+      const floor = Number.isFinite(Number(q.floor ?? obs.sourceFloor))
+        ? Math.floor(Number(q.floor ?? obs.sourceFloor))
+        : null;
+      const key = `${obs.id || ''}::${qIdx}`;
+      allItems.push({
+        obsId: obs.id || '',
+        quoteIndex: qIdx,
+        text: text.length > 90 ? `${text.slice(0, 88)}…` : text,
+        fullText: text,
+        floor,
+        archived: Boolean(obs.archived),
+        isActiveAnchor: activeKeys.has(key),
+      });
+    }
+  }
+
+  allItems.sort((a, b) => {
+    if (a.isActiveAnchor !== b.isActiveAnchor) return a.isActiveAnchor ? -1 : 1;
+    return (b.floor ?? -1) - (a.floor ?? -1);
+  });
+  return allItems;
 }
 
 /**
