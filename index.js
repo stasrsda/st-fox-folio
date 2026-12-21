@@ -111,6 +111,8 @@ function createDefaultSettingsV2() {
     injectionDepth: 1,
     dynamicInjectionRole: 'user', // 'user' (1, cache-first plugin safe) | 'system' (0)
     reflectorEnabled: true,
+    reflectorBillingMode: 'token', // 'token' (按量 · Token优先) | 'request' (按次 · 次数优先)
+    reflectorTriggerMode: 'interval', // 'interval' | 'salience'
     epochCompactionEnabled: true,
     reflectorInterval: 0,
     recentWindow: 12,
@@ -1198,14 +1200,20 @@ export function createArcLedgerController({
     const reflectApiCfg = getEffectiveApiConfig('reflect');
     const reflectorEnabled = settings.reflectorEnabled !== false;
     const epochCompactionEnabled = settings.epochCompactionEnabled !== false;
+    const billingMode = settings.reflectorBillingMode === 'request' ? 'request' : 'token';
+    const triggerMode = settings.reflectorTriggerMode === 'salience' ? 'salience' : 'interval';
+    const useSalienceGate = triggerMode === 'salience' || billingMode === 'request';
+    const shouldTriggerReflector =
+      triggerMode === 'salience'
+        ? true
+        : (interval > 0 && ledger.lastArchivedFloor - lastRefl >= interval);
     let reflectorAttempted = false;
     let reflectorRan = false;
 
     if (
       reflectorEnabled &&
-      interval > 0 &&
       isApiConfigured(reflectApiCfg) &&
-      ledger.lastArchivedFloor - lastRefl >= interval
+      shouldTriggerReflector
     ) {
       reflectorAttempted = true;
       const reflRes = await runDialecticReflector({
@@ -1218,6 +1226,8 @@ export function createArcLedgerController({
         staticBudgetTokens: getStaticCompileOptions(ledger).budgetTokens,
         expectedSessionToken,
         onlyTouchedPeers: true,
+        billingMode,
+        useSalienceGate,
         customSystemPrompt: settings.customPrompts?.reflector || '',
         customEpochPrompt: settings.customPrompts?.epochCompactor || '',
         signal,
@@ -2767,6 +2777,8 @@ export function createArcLedgerController({
         staticBudgetTokens: getStaticCompileOptions(ledgerRef).budgetTokens,
         expectedSessionToken,
         onlyTouchedPeers,
+        billingMode: getSettings().reflectorBillingMode === 'request' ? 'request' : 'token',
+        useSalienceGate: false,
         customSystemPrompt: getSettings().customPrompts?.reflector || '',
         customEpochPrompt: getSettings().customPrompts?.epochCompactor || '',
         signal: ctrl.signal,
@@ -3863,7 +3875,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 <input class="arc-input" type="number" id="arc-cfg-archive-every" min="1" max="50" value="${escapeHtml(Math.max(1, Number(settings.archiveEveryNFloors) || 1))}"/>
               </label>
               <label class="arc-field">
-                <span>周期反思间隔（0 = 关闭，确保 1 次请求/填表）</span>
+                <span>周期反思间隔（仅间隔模式生效；0 = 关闭）</span>
                 <input class="arc-input" type="number" id="arc-cfg-reflector-interval" min="0" max="100" value="${escapeHtml(Number.isFinite(Number(settings.reflectorInterval)) ? Math.max(0, Number(settings.reflectorInterval)) : 0)}"/>
               </label>
               <label class="arc-field">
@@ -3872,6 +3884,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                   <input class="arc-input" type="number" id="arc-cfg-timeout-sec" min="10" max="3600" style="flex:1;" value="${escapeHtml(Math.max(10, Math.round((Number(settings.requestTimeoutSec) || Math.round((Number(settings.observerApiConfig?.timeoutMs) || 600000) / 1000)))))}"/>
                   <input class="arc-input" type="number" id="arc-cfg-custom-budget" style="flex:1;${settings.budgetPreset === 'custom' ? '' : 'display:none;'}" title="自定义预算词元数" value="${escapeHtml(settings.customBudgetTokens)}"/>
                 </div>
+              </label>
+            </div>
+            <div class="arc-grid-2" style="margin-top:8px;">
+              <label class="arc-field">
+                <span>反思计费优化模式（100% 物理反全知 · 无人数上限）</span>
+                <select class="arc-select" id="arc-cfg-reflector-billing">
+                  <option value="token" ${settings.reflectorBillingMode !== 'request' ? 'selected' : ''}>按量模式（Token 优先 · 极限瘦身增量输入 · 灵敏阈值 1.2）</option>
+                  <option value="request" ${settings.reflectorBillingMode === 'request' ? 'selected' : ''}>按次模式（次数优先 · 高门槛攒批深吃 · 阈值 2.4，建议配几楼一填=2~4）</option>
+                </select>
+              </label>
+              <label class="arc-field">
+                <span>反思自动触发方式</span>
+                <select class="arc-select" id="arc-cfg-reflector-trigger">
+                  <option value="interval" ${settings.reflectorTriggerMode !== 'salience' ? 'selected' : ''}>按固定楼层间隔（0 = 仅手动反思）</option>
+                  <option value="salience" ${settings.reflectorTriggerMode === 'salience' ? 'selected' : ''}>显著度事件驱动（平淡期 0 次，大事自动触发）</option>
+                </select>
               </label>
             </div>
             <div class="arc-grid-3" style="margin-top:8px;">
@@ -5463,6 +5491,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           showFloatingOrb: backdrop.querySelector('#arc-cfg-show-orb') ? Boolean(backdrop.querySelector('#arc-cfg-show-orb').checked) : (prev.showFloatingOrb !== false),
           showWandMenuEntry: backdrop.querySelector('#arc-cfg-show-wand') ? Boolean(backdrop.querySelector('#arc-cfg-show-wand').checked) : (prev.showWandMenuEntry !== false),
           reflectorEnabled: backdrop.querySelector('#arc-reflector-enabled') ? Boolean(backdrop.querySelector('#arc-reflector-enabled').checked) : (prev.reflectorEnabled !== false),
+          reflectorBillingMode: backdrop.querySelector('#arc-cfg-reflector-billing')?.value === 'request' ? 'request' : (backdrop.querySelector('#arc-cfg-reflector-billing') ? 'token' : (prev.reflectorBillingMode || 'token')),
+          reflectorTriggerMode: backdrop.querySelector('#arc-cfg-reflector-trigger')?.value === 'salience' ? 'salience' : (backdrop.querySelector('#arc-cfg-reflector-trigger') ? 'interval' : (prev.reflectorTriggerMode || 'interval')),
           epochCompactionEnabled: backdrop.querySelector('#arc-epoch-enabled') ? Boolean(backdrop.querySelector('#arc-epoch-enabled').checked) : (prev.epochCompactionEnabled !== false),
           reflectorInterval: Math.max(0, Math.min(100, Math.floor(Number(backdrop.querySelector('#arc-cfg-reflector-interval')?.value) || 0))),
           requestTimeoutSec: timeoutSec,
@@ -5707,7 +5737,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           render();
         });
       }
-      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-subagent-turns', '#arc-cfg-subagent-unarchived-chars', '#arc-cfg-mvu-gate', '#arc-cfg-halt-subagent-err', '#arc-cfg-auto-hide', '#arc-cfg-keep-recent-floors', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-voice-anchors-enabled', '#arc-cfg-dynamic-role', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-cfg-auto-check-update', '#arc-cfg-auto-install-update', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
+      for (const sel of ['#arc-cfg-enabled', '#arc-cfg-readmode', '#arc-cfg-budget', '#arc-cfg-gate', '#arc-cfg-subagent-turns', '#arc-cfg-subagent-unarchived-chars', '#arc-cfg-mvu-gate', '#arc-cfg-halt-subagent-err', '#arc-cfg-auto-hide', '#arc-cfg-keep-recent-floors', '#arc-cfg-native-regex', '#arc-cfg-raw-recall', '#arc-consistency-linter-enabled', '#arc-voice-anchors-enabled', '#arc-cfg-dynamic-role', '#arc-cfg-raw-recall-floors', '#arc-cfg-raw-recall-chars', '#arc-cfg-auto-archive', '#arc-reflector-enabled', '#arc-cfg-reflector-billing', '#arc-cfg-reflector-trigger', '#arc-epoch-enabled', '#arc-cfg-archive-every', '#arc-cfg-skip-latest', '#arc-cfg-auto-refresh-static', '#arc-cfg-observer-wb-init', '#arc-cfg-auto-sync-wb', '#arc-cfg-auto-check-update', '#arc-cfg-auto-install-update', '#arc-obs-stream', '#arc-cfg-reflector-interval', '#arc-cfg-timeout-sec']) {
         backdrop.querySelector(sel)?.addEventListener('change', async () => {
           saveOverviewForm();
           await controller.syncWaterlineNow();
@@ -7665,7 +7695,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  const UI_BUILD_ID = '20261221-2';
+  const UI_BUILD_ID = '20261221-3';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

@@ -538,8 +538,14 @@ function upsertRelationInternal(ledger, rawRel, floorNum) {
       emotionalArc: rawRel.emotionalArc || '',
       attitudeHistory: Array.isArray(rawRel.attitudeHistory) ? deepClone(rawRel.attitudeHistory) : [],
       openKnots: normalizeKnots(rawRel.openKnots, floorNum),
-      secretsWithheld: dedupeStrings(rawRel.secretsWithheld),
-      debtsAndPromises: dedupeStrings(rawRel.debtsAndPromises),
+      secretsWithheld: dedupeStrings([
+        ...(Array.isArray(rawRel.secretsWithheld) ? rawRel.secretsWithheld : []),
+        ...(Array.isArray(rawRel.secretsWithheldAdd) ? rawRel.secretsWithheldAdd : []),
+      ]),
+      debtsAndPromises: dedupeStrings([
+        ...(Array.isArray(rawRel.debtsAndPromises) ? rawRel.debtsAndPromises : []),
+        ...(Array.isArray(rawRel.debtsAndPromisesAdd) ? rawRel.debtsAndPromisesAdd : []),
+      ]),
       sharedHabits: normalizeHabits(rawRel.sharedHabits, floorNum),
       sourceFloor: rawRel.sourceFloor !== undefined ? rawRel.sourceFloor : floorNum,
       updatedFloor: floorNum,
@@ -575,11 +581,53 @@ function upsertRelationInternal(ledger, rawRel, floorNum) {
       }
     }
   }
-  if (!isFieldLocked(existing, 'secretsWithheld') && Array.isArray(rawRel.secretsWithheld)) {
-    existing.secretsWithheld = dedupeStrings([...(existing.secretsWithheld || []), ...rawRel.secretsWithheld]);
+  if (!isFieldLocked(existing, 'secretsWithheld')) {
+    let nextSecrets = Array.isArray(existing.secretsWithheld) ? [...existing.secretsWithheld] : [];
+    let secretsChanged = false;
+    if (Array.isArray(rawRel.secretsWithheld) && rawRel.secretsWithheld.length > 0) {
+      nextSecrets = dedupeStrings([...nextSecrets, ...rawRel.secretsWithheld]);
+      secretsChanged = true;
+    }
+    if (Array.isArray(rawRel.secretsWithheldAdd) && rawRel.secretsWithheldAdd.length > 0) {
+      nextSecrets = dedupeStrings([...nextSecrets, ...rawRel.secretsWithheldAdd]);
+      secretsChanged = true;
+    }
+    if (Array.isArray(rawRel.secretsWithheldRemove) && rawRel.secretsWithheldRemove.length > 0) {
+      const remSet = new Set(rawRel.secretsWithheldRemove.map(s => String(s || '').trim().toLowerCase()).filter(Boolean));
+      nextSecrets = nextSecrets.filter(s => {
+        const lower = String(s || '').trim().toLowerCase();
+        for (const r of remSet) {
+          if (lower === r || (r.length >= 4 && lower.includes(r))) return false;
+        }
+        return true;
+      });
+      secretsChanged = true;
+    }
+    if (secretsChanged) existing.secretsWithheld = nextSecrets;
   }
-  if (!isFieldLocked(existing, 'debtsAndPromises') && Array.isArray(rawRel.debtsAndPromises)) {
-    existing.debtsAndPromises = dedupeStrings([...(existing.debtsAndPromises || []), ...rawRel.debtsAndPromises]);
+  if (!isFieldLocked(existing, 'debtsAndPromises')) {
+    let nextDebts = Array.isArray(existing.debtsAndPromises) ? [...existing.debtsAndPromises] : [];
+    let debtsChanged = false;
+    if (Array.isArray(rawRel.debtsAndPromises) && rawRel.debtsAndPromises.length > 0) {
+      nextDebts = dedupeStrings([...nextDebts, ...rawRel.debtsAndPromises]);
+      debtsChanged = true;
+    }
+    if (Array.isArray(rawRel.debtsAndPromisesAdd) && rawRel.debtsAndPromisesAdd.length > 0) {
+      nextDebts = dedupeStrings([...nextDebts, ...rawRel.debtsAndPromisesAdd]);
+      debtsChanged = true;
+    }
+    if (Array.isArray(rawRel.debtsAndPromisesRemove) && rawRel.debtsAndPromisesRemove.length > 0) {
+      const remSet = new Set(rawRel.debtsAndPromisesRemove.map(s => String(s || '').trim().toLowerCase()).filter(Boolean));
+      nextDebts = nextDebts.filter(s => {
+        const lower = String(s || '').trim().toLowerCase();
+        for (const r of remSet) {
+          if (lower === r || (r.length >= 4 && lower.includes(r))) return false;
+        }
+        return true;
+      });
+      debtsChanged = true;
+    }
+    if (debtsChanged) existing.debtsAndPromises = nextDebts;
   }
   if (!isFieldLocked(existing, 'openKnots') && Array.isArray(rawRel.openKnots)) {
     existing.openKnots = mergeKnotsWithInertia(existing.openKnots, rawRel.openKnots, floorNum);
@@ -1231,6 +1279,9 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
     }
     if (peer.lastSeenFloor != null && peer.lastSeenFloor >= cutoff) {
       peer.lastSeenFloor = Math.max(-1, cutoff - 1);
+    }
+    if (peer.lastReflectedFloor != null && peer.lastReflectedFloor >= cutoff) {
+      peer.lastReflectedFloor = Math.max(-1, cutoff - 1);
     }
   }
 
@@ -2115,6 +2166,19 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
     applyUnlockedFields(peer, patch, ['currentMindset', 'summary', 'tier', 'status']);
     if (!isFieldLocked(peer, 'epistemicNotes') && Array.isArray(ref.epistemicNotes)) {
       peer.epistemicNotes = mergeEpistemicNotes(peer.epistemicNotes, ref.epistemicNotes, floorNum);
+    }
+    if (Number.isFinite(floorNum)) {
+      peer.lastReflectedFloor = Math.max(Number.isFinite(peer.lastReflectedFloor) ? peer.lastReflectedFloor : -1, floorNum);
+    }
+  }
+
+  // Record per-peer reflection waterline even for peers that returned no_new_anomaly
+  if (Array.isArray(safeUpdate.reflectedPeerIds) && Number.isFinite(floorNum)) {
+    for (const rawPid of safeUpdate.reflectedPeerIds) {
+      const pid = resolveCanonicalPeerId(ledger, rawPid);
+      const peer = ledger.peers?.[pid];
+      if (!peer) continue;
+      peer.lastReflectedFloor = Math.max(Number.isFinite(peer.lastReflectedFloor) ? peer.lastReflectedFloor : -1, floorNum);
     }
   }
 

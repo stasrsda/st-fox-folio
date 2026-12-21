@@ -547,30 +547,195 @@ function resolveBatchFloorDeltas(parsed, batchFloors) {
   return byFloor;
 }
 
+export const REFLECTOR_BILLING_MODES = Object.freeze({
+  token: Object.freeze({
+    id: 'token',
+    label: '按量模式（Token 优先）',
+    salienceThreshold: 1.2,
+    singleSpikeThreshold: 0.75,
+    maxBackgroundObs: 4,
+    maxEpochsContext: 4,
+    skipTransient: true,
+    transientSpikeBypass: 0.85,
+  }),
+  request: Object.freeze({
+    id: 'request',
+    label: '按次模式（次数优先）',
+    salienceThreshold: 2.4,
+    singleSpikeThreshold: 0.85,
+    maxBackgroundObs: 10,
+    maxEpochsContext: 6,
+    skipTransient: true,
+    transientSpikeBypass: 0.95,
+  }),
+});
+
+export function resolveReflectorBillingProfile(billingMode = 'token') {
+  return billingMode === 'request' ? REFLECTOR_BILLING_MODES.request : REFLECTOR_BILLING_MODES.token;
+}
+
+const REFLECTOR_CLICHE_PATTERNS = [
+  /心中泛起一丝(?:不易察觉的)?涟漪/g,
+  /眼中闪过一丝(?:不易察觉的)?(?:幽光|复杂|暗芒|波动)/g,
+  /神色莫测/g,
+  /五味杂陈/g,
+  /暗流涌动/g,
+  /心绪(?:复杂|翻涌|难平)/g,
+  /说不清道不明的(?:情绪|感觉|情愫)/g,
+  /嘴角勾起一抹(?:玩味|意味深长)的弧度/g,
+];
+
+function sanitizeArchivePhrase(raw, maxLen = 28) {
+  if (typeof raw !== 'string') return undefined;
+  let cleaned = raw.trim();
+  if (!cleaned) return undefined;
+  for (const re of REFLECTOR_CLICHE_PATTERNS) {
+    cleaned = cleaned.replace(re, '');
+  }
+  cleaned = cleaned.replace(/^[，。、；：\s]+|[，。、；：\s]+$/g, '').replace(/\s+/g, ' ').trim();
+  if (cleaned.length < 2) return undefined;
+  if (cleaned.length > maxLen) {
+    cleaned = `${cleaned.slice(0, maxLen - 1)}…`;
+  }
+  return cleaned;
+}
+
+function estimateObsSalienceForReflection(obs) {
+  if (!obs || typeof obs !== 'object') return 0;
+  let base;
+  if (typeof obs.salience === 'number' && Number.isFinite(obs.salience)) {
+    base = Math.min(1, Math.max(0, obs.salience));
+  } else {
+    const cat = String(obs.category || 'event').toLowerCase();
+    if (cat === 'conflict' || cat === 'secret' || cat === 'promise') base = 0.65;
+    else if (cat === 'state') base = 0.45;
+    else base = 0.3;
+    if (obs.priority === 'high' || obs.pinned === true) base = Math.max(base, 0.8);
+  }
+  if (obs.isDistortedBelief === true || (Array.isArray(obs.peerConflictRumors) && obs.peerConflictRumors.length > 0)) {
+    base = Math.min(1, base + 0.35);
+  }
+  return base;
+}
+
+function compactObsForReflectorPrompt(obs) {
+  if (!obs || typeof obs !== 'object') return null;
+  const out = {
+    id: obs.id,
+    floor: obs.sourceFloor ?? 0,
+    ...(obs.storyTime ? { storyTime: obs.storyTime } : {}),
+    ...(obs.frame && obs.frame !== 'present' ? { frame: obs.frame } : {}),
+    category: obs.category || 'event',
+    fact: obs.fact || '',
+  };
+  if (Array.isArray(obs.claims) && obs.claims.length > 0) {
+    out.claims = obs.claims;
+  }
+  if (Array.isArray(obs.verifiedQuotes) && obs.verifiedQuotes.length > 0) {
+    const verified = obs.verifiedQuotes.filter(q => q && q.verified !== false && q.text).slice(0, 2);
+    if (verified.length > 0) out.quotes = verified.map(q => ({ speaker: q.speaker, text: q.text }));
+  }
+  if (obs.isDistortedBelief) {
+    out.isDistortedBelief = true;
+    out.beliefSourceType = obs.beliefSourceType || 'distorted';
+  }
+  if (Array.isArray(obs.peerConflictRumors) && obs.peerConflictRumors.length > 0) {
+    out.peerConflictRumors = obs.peerConflictRumors;
+  }
+  if (Array.isArray(obs.causedBy) && obs.causedBy.length > 0) {
+    out.causedBy = obs.causedBy;
+  }
+  return out;
+}
+
+function compactPeerForReflectorPrompt(peer) {
+  if (!peer || typeof peer !== 'object') return null;
+  return {
+    id: peer.id,
+    name: peer.name || peer.id,
+    tier: peer.tier || 'transient',
+    ...(peer.summary ? { summary: peer.summary } : {}),
+    ...(peer.currentMindset ? { currentMindset: peer.currentMindset } : {}),
+    ...(Array.isArray(peer.epistemicNotes) && peer.epistemicNotes.length > 0
+      ? { epistemicNotes: peer.epistemicNotes.map(n => (typeof n === 'string' ? n : n?.text)).filter(Boolean) }
+      : {}),
+  };
+}
+
+function compactRelationForReflectorPrompt(rel) {
+  if (!rel || typeof rel !== 'object') return null;
+  return {
+    fromId: rel.fromId,
+    toId: rel.toId,
+    ...(rel.label ? { label: rel.label } : {}),
+    ...(rel.surfaceAttitude ? { surfaceAttitude: rel.surfaceAttitude } : {}),
+    ...(rel.innerAttitude ? { innerAttitude: rel.innerAttitude } : {}),
+    ...(rel.emotionalArc ? { emotionalArc: rel.emotionalArc } : {}),
+    openKnots: (Array.isArray(rel.openKnots) ? rel.openKnots : [])
+      .filter(k => k && (k.status || 'open') === 'open')
+      .map(k => ({ id: k.id, desc: k.desc, intensity: k.intensity || 'medium', sinceFloor: k.sinceFloor })),
+    ...(Array.isArray(rel.secretsWithheld) && rel.secretsWithheld.length > 0 ? { secretsWithheld: rel.secretsWithheld } : {}),
+    ...(Array.isArray(rel.debtsAndPromises) && rel.debtsAndPromises.length > 0 ? { debtsAndPromises: rel.debtsAndPromises } : {}),
+    ...(Array.isArray(rel.sharedHabits) && rel.sharedHabits.length > 0
+      ? { sharedHabits: rel.sharedHabits.map(h => ({ id: h.id, cue: h.cue, behavior: h.behavior, evidenceFloors: h.evidenceFloors || [] })) }
+      : {}),
+  };
+}
+
 /**
  * Strictly isolates ledger state visible to a single peer.
- * Never exposes `inner_only` observations, other peers' secrets/relations,
- * or threads where `peerId` is absent from `knownBy`.
+ * Never exposes other peers' secrets/relations, threads where `peerId` is absent from `knownBy`,
+ * or `inner_only` observations belonging to `user` / other peers / multi-peer polluted entries.
+ * Allows strictly self-owned `inner_only` observations (`knownBy.length === 1 && knownBy[0] === canonicalId`).
  *
  * @param {object} ledger
  * @param {string} peerId
- * @returns {{ peer: object|null, visibleObservations: Array<object>, relations: Array<object>, visibleThreads: Array<object> }}
+ * @param {{ billingMode?: 'token'|'request', maxBackgroundObs?: number }} [options]
  */
-export function buildPerPeerVisibleInput(ledger, peerId) {
+export function buildPerPeerVisibleInput(ledger, peerId, options = {}) {
   if (!ledger || !peerId) {
-    return { peer: null, visibleObservations: [], relations: [], visibleThreads: [] };
+    return {
+      peer: null,
+      visibleObservations: [],
+      newObservations: [],
+      backgroundObservations: [],
+      worldCanonicalFacts: [],
+      relations: [],
+      visibleThreads: [],
+      lastReflectedFloor: -1,
+    };
   }
 
   const canonicalId = resolveCanonicalPeerId(ledger, peerId);
   const rawPeer = ledger.peers?.[canonicalId] || null;
   if (!rawPeer) {
-    return { peer: null, visibleObservations: [], relations: [], visibleThreads: [] };
+    return {
+      peer: null,
+      visibleObservations: [],
+      newObservations: [],
+      backgroundObservations: [],
+      worldCanonicalFacts: [],
+      relations: [],
+      visibleThreads: [],
+      lastReflectedFloor: -1,
+    };
   }
+
+  const profile = resolveReflectorBillingProfile(options?.billingMode);
+  const maxBackgroundObs = Number.isFinite(Number(options?.maxBackgroundObs))
+    ? Math.max(0, Math.floor(Number(options.maxBackgroundObs)))
+    : profile.maxBackgroundObs;
+  const peerLastRefl = Number.isInteger(rawPeer.lastReflectedFloor)
+    ? rawPeer.lastReflectedFloor
+    : (Number.isInteger(ledger.lastReflectorFloor) ? ledger.lastReflectorFloor : -1);
 
   const visibleObservations = [];
   for (const obs of ledger.observations || []) {
-    if (!obs || obs.archived === true || obs.visibility === 'inner_only' || Boolean(obs.supersededBy)) continue;
+    if (!obs || obs.archived === true || Boolean(obs.supersededBy)) continue;
     const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
+    const isOwnExclusiveInner = obs.visibility === 'inner_only' && kb.length === 1 && kb[0] === canonicalId;
+    if (obs.visibility === 'inner_only' && !isOwnExclusiveInner) continue;
+
     const knowsTruth = kb.includes(canonicalId);
     const override = obs.beliefOverrides && Object.prototype.hasOwnProperty.call(obs.beliefOverrides, canonicalId)
       ? obs.beliefOverrides[canonicalId]
@@ -603,6 +768,23 @@ export function buildPerPeerVisibleInput(ledger, peerId) {
     }
   }
 
+  visibleObservations.sort((a, b) => (a.sourceFloor ?? 0) - (b.sourceFloor ?? 0));
+  const newObservations = visibleObservations.filter(o => (o.sourceFloor ?? 0) > peerLastRefl);
+  const olderObservations = visibleObservations.filter(o => (o.sourceFloor ?? 0) <= peerLastRefl);
+  const backgroundObservations = maxBackgroundObs > 0 ? olderObservations.slice(-maxBackgroundObs) : [];
+
+  // Public macro world facts (canonical irreversible overrides + recent Epochs) prevent 200+ floor amnesia
+  const worldCanonicalFacts = [];
+  for (const co of Array.isArray(ledger.worldState?.canonicalOverrides) ? ledger.worldState.canonicalOverrides : []) {
+    if (!co || co.active === false || !co.summary) continue;
+    worldCanonicalFacts.push(`[既定现实|#${co.sourceFloor ?? 0}楼] ${co.subject ? `${co.subject}：` : ''}${co.summary}`);
+  }
+  const recentEpochs = Array.isArray(ledger.epochs) ? ledger.epochs.slice(-profile.maxEpochsContext) : [];
+  for (const ep of recentEpochs) {
+    if (!ep || !ep.summary) continue;
+    worldCanonicalFacts.push(`[纪元|#${ep.startFloor ?? 0}~${ep.endFloor ?? 0}楼] ${ep.title || '篇章'}：${String(ep.summary).slice(0, 120)}`);
+  }
+
   const relations = (ledger.relations || [])
     .filter(rel => rel && rel.fromId === canonicalId)
     .map(rel => deepClone(rel));
@@ -614,8 +796,93 @@ export function buildPerPeerVisibleInput(ledger, peerId) {
   return {
     peer: deepClone(rawPeer),
     visibleObservations,
+    newObservations,
+    backgroundObservations,
+    worldCanonicalFacts,
     relations,
     visibleThreads,
+    lastReflectedFloor: peerLastRefl,
+  };
+}
+
+/**
+ * Evaluates whether a single peer has accumulated enough new salient events since its own
+ * `lastReflectedFloor` to warrant a physically isolated Reflector LLM call under the given billingMode.
+ */
+export function evaluatePeerReflectionNeed(ledger, peerId, options = {}) {
+  const profile = resolveReflectorBillingProfile(options?.billingMode);
+  const salienceThreshold = Number.isFinite(Number(options?.salienceThreshold))
+    ? Number(options.salienceThreshold)
+    : profile.salienceThreshold;
+  const singleSpikeThreshold = Number.isFinite(Number(options?.singleSpikeThreshold))
+    ? Number(options.singleSpikeThreshold)
+    : profile.singleSpikeThreshold;
+  const skipTransient = options?.skipTransient !== undefined ? Boolean(options.skipTransient) : profile.skipTransient;
+
+  const visible = buildPerPeerVisibleInput(ledger, peerId, { billingMode: profile.id });
+  if (!visible.peer) {
+    return { shouldReflect: false, reason: 'peer_missing', accumulatedSalience: 0, maxSingleSalience: 0, newCount: 0 };
+  }
+  const newObs = visible.newObservations;
+  if (newObs.length === 0) {
+    return { shouldReflect: false, reason: 'no_new_observations', accumulatedSalience: 0, maxSingleSalience: 0, newCount: 0 };
+  }
+
+  let accumulatedSalience = 0;
+  let maxSingleSalience = 0;
+  let hasEpistemicShift = false;
+  for (const obs of newObs) {
+    const sal = estimateObsSalienceForReflection(obs);
+    accumulatedSalience += sal;
+    if (sal > maxSingleSalience) maxSingleSalience = sal;
+    if (obs.isDistortedBelief || (Array.isArray(obs.peerConflictRumors) && obs.peerConflictRumors.length > 0)) {
+      hasEpistemicShift = true;
+    }
+  }
+
+  if (skipTransient && visible.peer.tier === 'transient' && maxSingleSalience < profile.transientSpikeBypass) {
+    return {
+      shouldReflect: false,
+      reason: 'transient_skipped',
+      accumulatedSalience: Number(accumulatedSalience.toFixed(3)),
+      maxSingleSalience: Number(maxSingleSalience.toFixed(3)),
+      newCount: newObs.length,
+    };
+  }
+
+  if (hasEpistemicShift) {
+    return {
+      shouldReflect: true,
+      reason: 'epistemic_shift',
+      accumulatedSalience: Number(accumulatedSalience.toFixed(3)),
+      maxSingleSalience: Number(maxSingleSalience.toFixed(3)),
+      newCount: newObs.length,
+    };
+  }
+  if (maxSingleSalience >= singleSpikeThreshold) {
+    return {
+      shouldReflect: true,
+      reason: 'high_salience_spike',
+      accumulatedSalience: Number(accumulatedSalience.toFixed(3)),
+      maxSingleSalience: Number(maxSingleSalience.toFixed(3)),
+      newCount: newObs.length,
+    };
+  }
+  if (accumulatedSalience >= salienceThreshold) {
+    return {
+      shouldReflect: true,
+      reason: 'salience_threshold_met',
+      accumulatedSalience: Number(accumulatedSalience.toFixed(3)),
+      maxSingleSalience: Number(maxSingleSalience.toFixed(3)),
+      newCount: newObs.length,
+    };
+  }
+  return {
+    shouldReflect: false,
+    reason: 'below_salience_threshold',
+    accumulatedSalience: Number(accumulatedSalience.toFixed(3)),
+    maxSingleSalience: Number(maxSingleSalience.toFixed(3)),
+    newCount: newObs.length,
   };
 }
 
@@ -859,14 +1126,137 @@ export function buildReflectorSystemPrompt() {
   return [
     '你是角色扮演记忆系统的「克制型辩证反思器 (Restrained Dialectic Reflector)」。请仅输出合法 JSON，严禁使用华丽辞藻、文学腔、煽情修辞或过度戏剧化推断（no purple prose or melodramatic narration）。',
     '核心原则：',
-    '1. 严格克制：仅依据当前角色可见的 observations、relations 和 threads 进行客观审视。若没有真实的新增矛盾、立场转变或未解心结，必须直接输出 { "peerId": "...", "status": "no_new_anomaly" }，严禁强行编造冲突、怀疑或心结。',
-    '2. 信息隔离：你只能使用本次输入中提供的该角色已知信息，不得臆测其不知情的秘密。',
-    '3. 档案白话硬规范（禁 AI 八股）：currentMindset、surfaceAttitude、innerAttitude 必须为 15 字以内的白话档案短语，只写明确动机、顾虑或行为立场；严禁一切网文/心理描写套话与抽象成语（❌「心中泛起一丝不易察觉的涟漪」「眼神微沉、五味杂陈」「暗流涌动、心绪复杂」→ ✅「因药库欠银戒备，暂观望」「表面客套，防对方赖账」「认可对方能干，愿继续合作」）。',
-    '4. 若确有状态更新，输出格式为：{ "peerId": "...", "status": "updated", "currentMindset": "≤15字白话短语", "summary": "可选精炼事实摘要", "epistemicNotes": [], "relationUpdates": [{ "fromId": "...", "toId": "...", "label": "可选；涉及user且原label为空时必填简短身份关系如药铺伙计/养弟/县衙同僚", "surfaceAttitude": "≤15字白话短语", "innerAttitude": "≤15字白话短语", "emotionalArc": "可选，严格依据既有亲疏关系与真实剧情归纳的客观演变（严禁套用‘初遇戒备’等固定模板）", "openKnots": [{ "id": "已有ID或留空新建", "desc": "心结内容", "intensity": "low|medium|high", "status": "open|resolved|dropped" }] }], "threadUpdates": [], "aliasProposals": [{ "fromId": "...", "toId": "...", "reason": "..." }] }。',
-    '5. 心结（openKnots）严格约束：心结只记录两人之间真实存在的情感疙瘩、猜忌、私怨或核心立场冲突，【严禁】把日常待办、买货交货、做生意进度、普通工作安排塞进心结！若既有 relations[].openKnots 中某条心结已在剧情中和解、澄清、过时或已解决，必须带上它的原 id 输出 { "id": "knot_xxx", "status": "resolved" } 主动解开；若已有同类心结，严禁换个措辞重复新建；每条有向关系的未解心结通常应控制在 2~3 条以内。',
-    '6. 认知盲区（epistemicNotes）正向填写规范：该字段专门补充该角色当前存在的 3 类信息差（每角色通常 0~2 条，已知事实已由 observations.knownBy 自动管理）。正例：① 尚不知情 → "尚不知主角在西门作坊私铸暗甲"；② 被人隐瞒 → "被周氏隐瞒了和济堂曾欠安庆周记四十三两一事"；③ 误以为/听信假消息 → "误以为和济堂仍在亏本欠债"。若该角色目前没有以上 3 类信息差，直接输出 "epistemicNotes": []。',
-    `7. ${FOXFOLIO_ENVELOPE_RULE}`,
+    '1. 增量反思与严格克制：重点审视 newEventsSinceLastReflect（本次新增可见事件），recentHistoryContext 与 worldCanonicalFacts 仅作背景参照，严禁反复对旧事重复建心结。若无真实新增矛盾、立场转变或关系推进，必须直接输出 { "peerId": "...", "status": "no_new_anomaly" }。',
+    '2. 绝对信息隔离：你只能使用本次输入中提供的该角色已知信息，严禁臆测其不知情的秘密。',
+    '3. 三步微辩证自检（dialecticCheck）：若 status 为 "updated"，请先在 dialecticCheck 中填写 { "evidenceObsIds": ["必须是输入中真实存在的obs ID"], "counterCheck": "一句话反证自检：这是否只是表面客套/暂未构成实质立场改变", "verdict": "no_new_anomaly|shift|resolve" }。',
+    '4. 档案白话硬规范（禁 AI 八股）：currentMindset、surfaceAttitude、innerAttitude 必须为 15 字以内的白话档案短语，只写明确动机、顾虑或行为立场；严禁一切网文/心理描写套话与抽象成语（❌「心中泛起一丝不易察觉的涟漪」「眼神微沉、五味杂陈」「暗流涌动、心绪复杂」→ ✅「因药库欠银戒备，暂观望」「表面客套，防对方赖账」「认可对方能干，愿继续合作」）。',
+    '5. 若确有状态更新，输出格式为：{ "peerId": "...", "status": "updated", "dialecticCheck": { "evidenceObsIds": [], "counterCheck": "...", "verdict": "shift" }, "currentMindset": "≤15字白话短语", "summary": "可选精炼事实摘要", "epistemicNotes": [], "relationUpdates": [{ "fromId": "...", "toId": "...", "label": "可选；涉及user且原label为空时必填简短身份关系如药铺伙计/养弟/县衙同僚", "surfaceAttitude": "≤15字白话短语", "innerAttitude": "≤15字白话短语", "emotionalArc": "可选，严格依据既有亲疏关系与真实剧情归纳的客观演变（严禁套用‘初遇戒备’等固定模板）", "openKnots": [{ "id": "已有ID或留空新建", "desc": "心结内容", "intensity": "low|medium|high", "status": "open|resolved|dropped", "resolvedReason": "解开高强度心结时必填具体和解事件" }], "secretsWithheldAdd": ["可选：该角色向对方隐瞒的新秘密"], "secretsWithheldRemove": ["可选：已揭晓/不再隐瞒的旧秘密关键词"], "debtsAndPromisesAdd": ["可选：新增人情债或约定"], "debtsAndPromisesRemove": ["可选：已清偿/履行的旧债约"], "sharedHabits": [{ "cue": "触发动作或情境", "behavior": "固定反应", "evidenceFloors": [18, 42] }] }], "threadUpdates": [], "aliasProposals": [{ "fromId": "...", "toId": "...", "reason": "..." }] }。',
+    '6. 心结与习惯硬约束：openKnots 只记录真实情感疙瘩/猜忌/核心立场冲突，【严禁】塞入日常待办或工作进度；解除 high 强度心结必须有明确和解事实并填写 resolvedReason（禁止因一句客套话瞬间原谅）；sharedHabits 必须提供至少 2 个不同楼层的 evidenceFloors 才允许沉淀。',
+    '7. 认知盲区（epistemicNotes）正向填写规范：专门补充该角色当前存在的 3 类信息差（0~2 条）：① 尚不知情；② 被人隐瞒；③ 误以为/听信假消息。无信息差则输出 []。',
+    `8. ${FOXFOLIO_ENVELOPE_RULE}`,
   ].join('\n');
+}
+
+/**
+ * Local deterministic guardrails on a single peer's Reflector output:
+ * - Validates dialecticCheck.evidenceObsIds against the peer's visible observations (blocks hallucinated/cross-peer IDs)
+ * - Strips/blocks AI purple-prose cliché phrases in currentMindset / surfaceAttitude / innerAttitude
+ * - Blocks premature RLHF instant-forgiveness on `intensity === 'high'` open knots lacking evidence/reason
+ * - Enforces `evidenceFloors.length >= 2` for newly proposed sharedHabits
+ */
+export function validateAndSanitizePeerReflection(parsed, { visibleInput, existingRelations = [] } = {}) {
+  if (!parsed || typeof parsed !== 'object') {
+    return { status: 'no_new_anomaly', blockedReasons: ['invalid_object'] };
+  }
+  if (parsed.status === 'no_new_anomaly' || parsed.dialecticCheck?.verdict === 'no_new_anomaly') {
+    return { status: 'no_new_anomaly', blockedReasons: [] };
+  }
+
+  const blockedReasons = [];
+  const visibleIds = new Set(
+    (Array.isArray(visibleInput?.visibleObservations) ? visibleInput.visibleObservations : [])
+      .map(o => o?.id)
+      .filter(Boolean),
+  );
+
+  // 1. Evidence anchor validation when dialecticCheck.evidenceObsIds is supplied
+  let validEvidenceIds = [];
+  if (Array.isArray(parsed.dialecticCheck?.evidenceObsIds)) {
+    const rawIds = parsed.dialecticCheck.evidenceObsIds.map(id => String(id || '').trim()).filter(Boolean);
+    validEvidenceIds = rawIds.filter(id => visibleIds.has(id));
+    if (rawIds.length > 0 && validEvidenceIds.length === 0) {
+      return { status: 'no_new_anomaly', blockedReasons: ['ungrounded_evidence_ids'] };
+    }
+  }
+
+  const out = deepClone(parsed);
+  if (out.currentMindset !== undefined) {
+    const clean = sanitizeArchivePhrase(out.currentMindset, 28);
+    if (clean) out.currentMindset = clean;
+    else {
+      delete out.currentMindset;
+      blockedReasons.push('cliche_mindset_dropped');
+    }
+  }
+
+  const existingRelByTarget = new Map();
+  for (const rel of existingRelations) {
+    if (rel?.toId) existingRelByTarget.set(rel.toId, rel);
+  }
+
+  if (Array.isArray(out.relationUpdates)) {
+    const sanitizedRels = [];
+    for (const rel of out.relationUpdates) {
+      if (!rel || typeof rel !== 'object') continue;
+      const nextRel = { ...rel };
+      if (nextRel.surfaceAttitude !== undefined) {
+        const clean = sanitizeArchivePhrase(nextRel.surfaceAttitude, 28);
+        if (clean) nextRel.surfaceAttitude = clean;
+        else {
+          delete nextRel.surfaceAttitude;
+          blockedReasons.push('cliche_surface_dropped');
+        }
+      }
+      if (nextRel.innerAttitude !== undefined) {
+        const clean = sanitizeArchivePhrase(nextRel.innerAttitude, 28);
+        if (clean) nextRel.innerAttitude = clean;
+        else {
+          delete nextRel.innerAttitude;
+          blockedReasons.push('cliche_inner_dropped');
+        }
+      }
+
+      const prevRel = existingRelByTarget.get(nextRel.toId);
+      // High-intensity knot anti-instant-forgiveness guard
+      if (Array.isArray(nextRel.openKnots) && prevRel && Array.isArray(prevRel.openKnots)) {
+        const prevKnotById = new Map(prevRel.openKnots.filter(k => k?.id).map(k => [k.id, k]));
+        const hasRealEvidence = validEvidenceIds.length > 0;
+        const hasCounterCheck = typeof parsed.dialecticCheck?.counterCheck === 'string' && parsed.dialecticCheck.counterCheck.trim().length >= 4;
+        nextRel.openKnots = nextRel.openKnots.filter(k => {
+          if (!k || typeof k !== 'object') return false;
+          if (k.status === 'resolved' && k.id && prevKnotById.has(k.id)) {
+            const existingKnot = prevKnotById.get(k.id);
+            if (existingKnot?.intensity === 'high' && (existingKnot.status || 'open') === 'open') {
+              const hasReason = typeof k.resolvedReason === 'string' && k.resolvedReason.trim().length >= 4;
+              if (!hasReason && !(hasRealEvidence && hasCounterCheck)) {
+                blockedReasons.push(`high_knot_resolve_blocked:${k.id}`);
+                return false;
+              }
+            }
+          }
+          return true;
+        });
+      }
+
+      // Shared habits >= 2 distinct evidenceFloors guard
+      if (Array.isArray(nextRel.sharedHabits)) {
+        const existingHabitCues = new Set(
+          (Array.isArray(prevRel?.sharedHabits) ? prevRel.sharedHabits : [])
+            .map(h => String(h?.cue || '').trim().toLowerCase())
+            .filter(Boolean),
+        );
+        nextRel.sharedHabits = nextRel.sharedHabits.filter(h => {
+          if (!h || typeof h !== 'object' || !String(h.cue || '').trim()) return false;
+          const cueLower = String(h.cue).trim().toLowerCase();
+          if (existingHabitCues.has(cueLower)) return true;
+          const floors = Array.isArray(h.evidenceFloors)
+            ? [...new Set(h.evidenceFloors.map(Number).filter(f => Number.isFinite(f) && f >= 0).map(Math.floor))]
+            : [];
+          if (floors.length < 2) {
+            blockedReasons.push('habit_insufficient_evidence');
+            return false;
+          }
+          h.evidenceFloors = floors;
+          return true;
+        });
+      }
+
+      sanitizedRels.push(nextRel);
+    }
+    out.relationUpdates = sanitizedRels;
+  }
+
+  return { status: 'updated', parsed: out, blockedReasons };
 }
 
 export function buildEpochCompactorSystemPrompt() {
@@ -1049,6 +1439,10 @@ export async function runDialecticReflector({
   staticBudgetTokens = DEFAULT_STATIC_BUDGET_TOKENS,
   expectedSessionToken,
   onlyTouchedPeers = false,
+  billingMode = 'token',
+  useSalienceGate = false,
+  salienceThreshold,
+  skipTransient,
   customSystemPrompt = '',
   customEpochPrompt = '',
   signal,
@@ -1056,48 +1450,86 @@ export async function runDialecticReflector({
   const emptyResult = {
     ran: false,
     noNewAnomalyPeers: [],
+    skippedPeers: [],
+    reflectedPeerIds: [],
     updatedRelations: 0,
     aliasProposals: [],
+    blockedReasons: [],
+    billingMode: resolveReflectorBillingProfile(billingMode).id,
     errors: [],
   };
 
   if (!ledger || !apiConfig) return emptyResult;
   if (isSessionTokenStale(ledger, expectedSessionToken)) return emptyResult;
 
+  const billingProfile = resolveReflectorBillingProfile(billingMode);
   const activePeers = Object.values(ledger.peers || {}).filter(
     p => p && p.id !== 'user' && p.status === 'active',
   );
 
   const systemPrompt = String(customSystemPrompt || '').trim() || buildReflectorSystemPrompt();
   const noNewAnomalyPeers = [];
+  const skippedPeers = [];
+  const reflectedPeerIds = [];
   const peerReflections = [];
   const relationUpdates = [];
   const threadUpdates = [];
   const aliasProposals = [];
+  const blockedReasons = [];
   const errors = [];
   let hadLlmWork = false;
 
-  const lastReflFloor = Number.isInteger(ledger.lastReflectorFloor) ? ledger.lastReflectorFloor : -1;
   for (const peer of activePeers) {
     if (isSessionTokenStale(ledger, expectedSessionToken)) {
       return emptyResult;
     }
 
-    const visibleInput = buildPerPeerVisibleInput(ledger, peer.id);
+    const visibleInput = buildPerPeerVisibleInput(ledger, peer.id, {
+      billingMode: billingProfile.id,
+    });
     if (!visibleInput.peer) continue;
-    if (onlyTouchedPeers) {
-      const hasRelevantObs = visibleInput.visibleObservations.some(
-        obs => (obs.sourceFloor ?? 0) > lastReflFloor,
-      );
-      if (!hasRelevantObs) continue;
+
+    if (useSalienceGate) {
+      const gate = evaluatePeerReflectionNeed(ledger, peer.id, {
+        billingMode: billingProfile.id,
+        salienceThreshold,
+        skipTransient,
+      });
+      if (!gate.shouldReflect) {
+        skippedPeers.push({ peerId: peer.id, reason: gate.reason, accumulatedSalience: gate.accumulatedSalience });
+        continue;
+      }
+    } else if (onlyTouchedPeers) {
+      if (visibleInput.newObservations.length === 0) {
+        skippedPeers.push({ peerId: peer.id, reason: 'no_new_observations' });
+        continue;
+      }
+      if (skipTransient === true && peer.tier === 'transient') {
+        const maxSal = visibleInput.newObservations.reduce((m, o) => Math.max(m, estimateObsSalienceForReflection(o)), 0);
+        if (maxSal < billingProfile.transientSpikeBypass) {
+          skippedPeers.push({ peerId: peer.id, reason: 'transient_skipped' });
+          continue;
+        }
+      }
     }
 
     const userPrompt = JSON.stringify({
       currentFloor,
-      peer: visibleInput.peer,
-      visibleObservations: visibleInput.visibleObservations,
-      relations: visibleInput.relations,
-      visibleThreads: visibleInput.visibleThreads,
+      billingMode: billingProfile.id,
+      peer: compactPeerForReflectorPrompt(visibleInput.peer),
+      ...(visibleInput.worldCanonicalFacts.length > 0 ? { worldCanonicalFacts: visibleInput.worldCanonicalFacts } : {}),
+      newEventsSinceLastReflect: visibleInput.newObservations.map(compactObsForReflectorPrompt).filter(Boolean),
+      ...(visibleInput.backgroundObservations.length > 0
+        ? { recentHistoryContext: visibleInput.backgroundObservations.map(compactObsForReflectorPrompt).filter(Boolean) }
+        : {}),
+      relations: visibleInput.relations.map(compactRelationForReflectorPrompt).filter(Boolean),
+      visibleThreads: visibleInput.visibleThreads.map(t => ({
+        id: t.id,
+        type: t.type,
+        status: t.status,
+        title: t.title,
+        detail: t.detail,
+      })),
     });
 
     let llmOutcome;
@@ -1134,14 +1566,24 @@ export async function runDialecticReflector({
     }
     hadLlmWork = true;
 
-    const parsed = llmOutcome.parsed;
-    const resolvedPeerId = resolveCanonicalPeerId(ledger, parsed.peerId || peer.id);
+    const rawParsed = llmOutcome.parsed;
+    const resolvedPeerId = resolveCanonicalPeerId(ledger, rawParsed.peerId || peer.id);
+    reflectedPeerIds.push(resolvedPeerId);
 
-    if (parsed.status === 'no_new_anomaly') {
+    const validated = validateAndSanitizePeerReflection(rawParsed, {
+      visibleInput,
+      existingRelations: visibleInput.relations,
+    });
+    if (Array.isArray(validated.blockedReasons) && validated.blockedReasons.length > 0) {
+      blockedReasons.push(...validated.blockedReasons.map(r => `${resolvedPeerId}:${r}`));
+    }
+
+    if (validated.status === 'no_new_anomaly') {
       noNewAnomalyPeers.push(resolvedPeerId);
       continue;
     }
 
+    const parsed = validated.parsed;
     peerReflections.push({
       ...parsed,
       peerId: resolvedPeerId,
@@ -1199,11 +1641,12 @@ export async function runDialecticReflector({
   }
 
   if (!hadLlmWork && !compactionOutcome.epoch) {
-    return { ...emptyResult, errors };
+    return { ...emptyResult, skippedPeers, blockedReasons, errors };
   }
 
   let updatePayload = {
     peerReflections,
+    reflectedPeerIds,
     relationUpdates,
     threadUpdates,
     ...(compactionOutcome.epoch ? { epoch: compactionOutcome.epoch } : {}),
@@ -1251,9 +1694,13 @@ export async function runDialecticReflector({
   return {
     ran: true,
     noNewAnomalyPeers,
+    skippedPeers,
+    reflectedPeerIds,
     updatedRelations: relationUpdates.length,
     ...(commitRes.createdEpochId ? { createdEpochId: commitRes.createdEpochId } : {}),
     consolidatedCount: consolidation.mergedCount,
+    billingMode: billingProfile.id,
+    blockedReasons,
     aliasProposals,
     errors,
   };
