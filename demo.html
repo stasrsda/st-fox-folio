@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>弧光账本 · ArcLedger v2.0 独立可视化沙盒</title>
+  <title>狐影笺 · FoxFolio 独立可视化预览沙盒</title>
   <link rel="stylesheet" href="./style.css" />
   <style>
     body {
@@ -58,11 +58,12 @@
 <body>
   <div id="top-settings-holder" class="sandbox-header">
     <div>
-      <strong style="font-size:18px;">📖 弧光账本 (ArcLedger v2.0) — 6页签工作台 & 三模式独立交互沙盒</strong>
+      <strong style="font-size:18px;">🦊 狐影笺 · FoxFolio — 4 页签移动优先工作台 & 三模式独立沙盒</strong>
       <div style="font-size:12px;color:#94a3b8;margin-top:3px;">
-        点击右上角「弧光账本 v2」徽章打开完整 6 页签工作台；可在下方一键切换 Mode 1 / 2 / 3、触发模拟发送、切 Swipe、删楼或测试群聊休眠。
+        点击悬浮玉狐球或下方「打开工作台」体验全新 4 页签界面、独立 Bottom Sheet 弹窗与 Banana 轻插画主题开关。
       </div>
     </div>
+    <button type="button" class="arc-btn primary" id="btn-open-workbench" style="background:#2c6756;color:#fff;border:none;padding:8px 14px;border-radius:10px;cursor:pointer;font-weight:700;">📖 打开狐影笺工作台</button>
   </div>
 
   <div class="sandbox-wrap">
@@ -349,6 +350,9 @@
     await window.arcLedgerGenerateInterceptor(mockCtx.chat, 32000, () => {}, 'normal');
     renderSandbox();
 
+    document.getElementById('btn-open-workbench')?.addEventListener('click', () => {
+      window.__openArcLedgerWorkbench?.();
+    });
     document.getElementById('btn-run-turn').onclick = async () => {
       await window.arcLedgerGenerateInterceptor(mockCtx.chat, 32000, () => {}, 'normal');
       renderSandbox();

@@ -71,7 +71,11 @@ function makeMockCtx(overrides = {}) {
 
 describe('Final Fix Wave — Whole-Branch Review Remediation (#1-#16)', () => {
   it('#1, #4, #6, #9, #14, #16: index.js UI bindings and demo.html use v2 fields, locked:true, dormant/deceased sections, dream/ooc frames, provider selects, and column controls', () => {
-    const indexSrc = fs.readFileSync(path.join(repoRoot, 'index.js'), 'utf8');
+    const uiDir = path.join(repoRoot, 'src', 'ui');
+    const indexSrc = [
+      fs.readFileSync(path.join(repoRoot, 'index.js'), 'utf8'),
+      ...fs.readdirSync(uiDir).filter(f => f.endsWith('.js')).map(f => fs.readFileSync(path.join(uiDir, f), 'utf8')),
+    ].join('\n');
     const demoSrc = fs.readFileSync(path.join(repoRoot, 'demo.html'), 'utf8');
 
     // #1: No dead M0 surfaceMask / coreDesire in index.js or demo.html

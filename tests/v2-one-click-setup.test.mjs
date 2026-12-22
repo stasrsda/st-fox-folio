@@ -252,15 +252,19 @@ describe('One-Click Setup (New Card & Old Card Takeover)', () => {
     }
   });
 
-  it('4. UI exposes one-click buttons, takeover switch, and segmented API console', () => {
-    const indexSrc = fs.readFileSync(path.join(repoRoot, 'index.js'), 'utf8');
-    assert.ok(indexSrc.includes('id="arc-oneclick-new"'));
-    assert.ok(indexSrc.includes('id="arc-oneclick-takeover"'));
-    assert.ok(indexSrc.includes('id="arc-qm-oneclick"'));
-    assert.ok(indexSrc.includes('id="arc-qm-toggle-enabled"'));
-    assert.ok(indexSrc.includes('id="arc-ext-enabled"'));
-    assert.ok(indexSrc.includes('arc-api-subtab'));
-    assert.ok(indexSrc.includes('arc-mode-seg-btn'));
+  it('4. UI exposes one-click buttons, takeover switch, and modal API console', () => {
+    const uiDir = path.join(repoRoot, 'src', 'ui');
+    const uiSrc = [
+      fs.readFileSync(path.join(repoRoot, 'index.js'), 'utf8'),
+      ...fs.readdirSync(uiDir).filter(f => f.endsWith('.js')).map(f => fs.readFileSync(path.join(uiDir, f), 'utf8')),
+    ].join('\n');
+    assert.ok(uiSrc.includes('id="arc-oneclick-new"'));
+    assert.ok(uiSrc.includes('id="arc-oneclick-takeover"'));
+    assert.ok(uiSrc.includes('id="arc-qm-oneclick"'));
+    assert.ok(uiSrc.includes('arc-qm-toggle-enabled'));
+    assert.ok(uiSrc.includes('id="arc-ext-enabled"'));
+    assert.ok(uiSrc.includes('data-open-slot'));
+    assert.ok(uiSrc.includes('arc-mode-seg-btn'));
   });
 
   it('5. Takeover switch clears injected prompts when disabled and restores on re-enable', async () => {

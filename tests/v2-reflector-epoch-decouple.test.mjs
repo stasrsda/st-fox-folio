@@ -569,13 +569,17 @@ describe('Task 4: Decouple Optional Reflector from Independent Epoch Compaction 
   });
 
   it('5. Tab 1 UI and orb quick-menu include independent Reflector & Epoch controls', () => {
-    const indexSrc = fs.readFileSync(path.join(repoRoot, 'index.js'), 'utf8');
-    assert.ok(indexSrc.includes('arc-reflector-enabled'), 'Tab 1 must include #arc-reflector-enabled checkbox');
-    assert.ok(indexSrc.includes('arc-epoch-enabled'), 'Tab 1 must include #arc-epoch-enabled checkbox');
-    assert.ok(indexSrc.includes('arc-manual-epoch-compact'), 'Tab 1 must include #arc-manual-epoch-compact button');
-    assert.ok(indexSrc.includes('启用周期反思 (Reflector)（可关闭，不影响宏观篇章压缩）'));
-    assert.ok(indexSrc.includes('启用宏观篇章自动压缩 (Epoch Compactor)'));
-    assert.ok(indexSrc.includes('📦 手动压缩篇章'));
-    assert.ok(indexSrc.includes('arc-qm-epoch-compact'), 'Orb quick-menu must include #arc-qm-epoch-compact button');
+    const uiDir = path.join(repoRoot, 'src', 'ui');
+    const uiSrc = [
+      fs.readFileSync(path.join(repoRoot, 'index.js'), 'utf8'),
+      ...fs.readdirSync(uiDir).filter(f => f.endsWith('.js')).map(f => fs.readFileSync(path.join(uiDir, f), 'utf8')),
+    ].join('\n');
+    assert.ok(uiSrc.includes('arc-reflector-enabled'), 'Hub must include #arc-reflector-enabled switch');
+    assert.ok(uiSrc.includes('arc-epoch-enabled'), 'Hub must include #arc-epoch-enabled switch');
+    assert.ok(uiSrc.includes('arc-manual-epoch-compact'), 'Maintenance modal must include #arc-manual-epoch-compact button');
+    assert.ok(uiSrc.includes('周期反思 (Reflector)'));
+    assert.ok(uiSrc.includes('宏观篇章压缩 (Epoch)'));
+    assert.ok(uiSrc.includes('📦 手动压缩篇章'));
+    assert.ok(uiSrc.includes('arc-qm-epoch-compact'), 'Orb quick-menu must include #arc-qm-epoch-compact button');
   });
 });

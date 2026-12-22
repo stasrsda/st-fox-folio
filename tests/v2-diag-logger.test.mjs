@@ -82,10 +82,14 @@ describe('Diagnostic Flight Recorder (Mobile Alpha Testing)', () => {
     assert.ok(!JSON.stringify(bundle).includes('super-secret-key-999'));
     assert.ok(bundle.flightEventsCount >= 1);
 
-    const indexSrc = fs.readFileSync(path.join(repoRoot, 'index.js'), 'utf8');
-    assert.ok(indexSrc.includes('id="arc-diag-download"'));
-    assert.ok(indexSrc.includes('id="arc-diag-copy"'));
-    assert.ok(indexSrc.includes('id="arc-qm-export-diag"'));
+    const uiDir = path.join(repoRoot, 'src', 'ui');
+    const uiSrc = [
+      fs.readFileSync(path.join(repoRoot, 'index.js'), 'utf8'),
+      ...fs.readdirSync(uiDir).filter(f => f.endsWith('.js')).map(f => fs.readFileSync(path.join(uiDir, f), 'utf8')),
+    ].join('\n');
+    assert.ok(uiSrc.includes('id="arc-diag-download"'));
+    assert.ok(uiSrc.includes('id="arc-diag-copy"'));
+    assert.ok(uiSrc.includes('id="arc-qm-export-diag"'));
   });
 
   it('4. Does NOT redact numeric token counters (staticTokens/dynamicTokens/customBudgetTokens)', () => {
