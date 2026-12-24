@@ -91,9 +91,9 @@ function applyUnlockedFields(target, patch, allowedFields) {
   return changed;
 }
 
-function resolveCanonicalPeerId(ledger, peerId) {
+function resolveCanonicalPeerId(ledger, peerId, deltaPeerIdMap = null) {
   if (!peerId || typeof peerId !== 'string') return peerId;
-  let cur = peerId;
+  let cur = (deltaPeerIdMap && deltaPeerIdMap.has(peerId)) ? deltaPeerIdMap.get(peerId) : peerId;
   const visited = new Set();
   while (ledger?.peers?.[cur]?.status === 'merged' && ledger.peers[cur].mergedInto) {
     if (visited.has(cur)) break;
@@ -103,17 +103,17 @@ function resolveCanonicalPeerId(ledger, peerId) {
   return cur;
 }
 
-function redirectPeerIdList(ledger, list) {
+function redirectPeerIdList(ledger, list, deltaPeerIdMap = null) {
   if (!Array.isArray(list)) return [];
-  return dedupeStrings(list.map(id => resolveCanonicalPeerId(ledger, id)));
+  return dedupeStrings(list.map(id => resolveCanonicalPeerId(ledger, id, deltaPeerIdMap)));
 }
 
-function resolveBeliefPeerKey(ledger, rawKey) {
+function resolveBeliefPeerKey(ledger, rawKey, deltaPeerIdMap = null) {
   if (typeof rawKey !== 'string') return null;
   const trimmed = rawKey.trim();
   if (!trimmed || UNSAFE_KEYS.has(trimmed)) return null;
   if (trimmed === 'user') return 'user';
-  const canonical = resolveCanonicalPeerId(ledger, trimmed);
+  const canonical = resolveCanonicalPeerId(ledger, trimmed, deltaPeerIdMap);
   if (
     canonical &&
     !UNSAFE_KEYS.has(canonical) &&
@@ -141,12 +141,12 @@ function resolveBeliefPeerKey(ledger, rawKey) {
   return canonical && !UNSAFE_KEYS.has(canonical) ? canonical : null;
 }
 
-function normalizeBeliefOverrides(ledger, raw, floorNum) {
+function normalizeBeliefOverrides(ledger, raw, floorNum, deltaPeerIdMap = null) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out = {};
   for (const [rawKey, entry] of Object.entries(raw)) {
     if (UNSAFE_KEYS.has(rawKey)) continue;
-    const peerId = resolveBeliefPeerKey(ledger, rawKey);
+    const peerId = resolveBeliefPeerKey(ledger, rawKey, deltaPeerIdMap);
     if (!peerId || UNSAFE_KEYS.has(peerId)) continue;
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     if (typeof entry.content !== 'string') continue;
@@ -155,7 +155,7 @@ function normalizeBeliefOverrides(ledger, raw, floorNum) {
     const rawSourceType = typeof entry.sourceType === 'string' ? entry.sourceType.trim() : '';
     const sourceType = VALID_BELIEF_SOURCE_TYPES.has(rawSourceType) ? rawSourceType : 'distorted';
     const sourcePeerId = typeof entry.sourcePeerId === 'string'
-      ? resolveBeliefPeerKey(ledger, entry.sourcePeerId)
+      ? resolveBeliefPeerKey(ledger, entry.sourcePeerId, deltaPeerIdMap)
       : null;
     const resolvedFloor = entry.floor !== undefined && Number.isFinite(Number(entry.floor))
       ? Math.floor(Number(entry.floor))
@@ -517,19 +517,21 @@ function mergeEpistemicNotes(existingNotes, incomingNotes, floorNum) {
   return existingNotes;
 }
 
-function upsertRelationInternal(ledger, rawRel, floorNum) {
+function upsertRelationInternal(ledger, rawRel, floorNum, deltaPeerIdMap = null) {
   if (!rawRel || typeof rawRel !== 'object') return;
-  const fromId = resolveCanonicalPeerId(ledger, rawRel.fromId);
-  const toId = resolveCanonicalPeerId(ledger, rawRel.toId);
+  const fromId = resolveCanonicalPeerId(ledger, rawRel.fromId, deltaPeerIdMap);
+  const toId = resolveCanonicalPeerId(ledger, rawRel.toId, deltaPeerIdMap);
   if (!fromId || !toId || fromId === toId) return;
 
-  let existing = ledger.relations.find(
-    r => (rawRel.id && r.id === rawRel.id) || (r.fromId === fromId && r.toId === toId),
-  );
+  // Match strictly by directed pair (fromId, toId) so a colliding LLM-invented rel.id never overwrites another pair
+  let existing = ledger.relations.find(r => r.fromId === fromId && r.toId === toId);
 
   if (!existing) {
+    const rawId = typeof rawRel.id === 'string' ? rawRel.id.trim() : '';
+    const idTakenByOther = Boolean(rawId && ledger.relations.some(r => r && r.id === rawId));
+    const safeRelId = (!rawId || idTakenByOther) ? `rel_${fromId}_to_${toId}` : rawId;
     const rel = {
-      id: rawRel.id || `rel_${fromId}_to_${toId}`,
+      id: safeRelId,
       fromId,
       toId,
       label: rawRel.label || '',
@@ -640,7 +642,7 @@ function upsertRelationInternal(ledger, rawRel, floorNum) {
   }
 }
 
-function upsertThreadInternal(ledger, rawThread, floorNum) {
+function upsertThreadInternal(ledger, rawThread, floorNum, deltaPeerIdMap = null) {
   if (!rawThread || typeof rawThread !== 'object') return;
   const id = rawThread.id || generateShortUid('th');
   const existing = ledger.threads.find(t => t.id === id);
@@ -651,8 +653,8 @@ function upsertThreadInternal(ledger, rawThread, floorNum) {
       type: rawThread.type || 'plot_mystery',
       title: rawThread.title || '',
       detail: rawThread.detail || '',
-      involvedPeers: redirectPeerIdList(ledger, rawThread.involvedPeers),
-      knownBy: redirectPeerIdList(ledger, rawThread.knownBy || ['user']),
+      involvedPeers: redirectPeerIdList(ledger, rawThread.involvedPeers, deltaPeerIdMap),
+      knownBy: redirectPeerIdList(ledger, rawThread.knownBy || ['user'], deltaPeerIdMap),
       triggerCues: dedupeStrings(rawThread.triggerCues),
       status: normalizeThreadStatus(rawThread.status),
       createdFloor: rawThread.createdFloor !== undefined ? rawThread.createdFloor : floorNum,
@@ -1670,7 +1672,8 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     rawObs.length > 0 && rawObs.every(o => o && typeof o.frame === 'string' && NON_PRESENT_FRAMES.has(o.frame));
   const allowWorldAndTables = !deltaFrameNonPresent && !allObsNonPresent;
 
-  // 1. Peer signals
+  // 1. Peer signals (with delta-scoped phantom ID -> canonical ID map)
+  const deltaPeerIdMap = new Map();
   const rawPeerSignals = Array.isArray(safeDelta.peerSignals)
     ? safeDelta.peerSignals
     : (Array.isArray(safeDelta.peer_signals) ? safeDelta.peer_signals : []);
@@ -1684,7 +1687,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
 
     let rawId = explicitId;
     if (cleanName) {
-      const candidateCanonical = rawId ? resolveCanonicalPeerId(ledger, rawId) : '';
+      const candidateCanonical = rawId ? resolveCanonicalPeerId(ledger, rawId, deltaPeerIdMap) : '';
       if (!candidateCanonical || !ledger.peers?.[candidateCanonical]) {
         const matched = Object.values(ledger.peers || {}).find(
           p => p && p.status !== 'merged' && (p.name === cleanName || (Array.isArray(p.aliases) && p.aliases.includes(cleanName))),
@@ -1696,8 +1699,11 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         }
       }
     }
-    const peerId = resolveCanonicalPeerId(ledger, rawId);
+    const peerId = resolveCanonicalPeerId(ledger, rawId, deltaPeerIdMap);
     if (!peerId || peerId === 'user') continue;
+    if (explicitId && explicitId !== peerId) {
+      deltaPeerIdMap.set(explicitId, peerId);
+    }
     const existing = ledger.peers[peerId];
 
     if (!existing) {
@@ -1709,6 +1715,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         tier: sig.tier || 'transient',
         status: VALID_PEER_STATUSES.has(sig.status) ? sig.status : 'active',
         mergedInto: null,
+        ...(typeof sig.role === 'string' && sig.role.trim() ? { role: sig.role.trim() } : {}),
         factionIds: dedupeStrings(sig.factionIds),
         currentLocationId: sig.currentLocationId ?? null,
         sourceFloor: floorNum,
@@ -1740,6 +1747,10 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     }
 
     const patch = { ...sig };
+    if (typeof patch.role === 'string') {
+      patch.role = patch.role.trim();
+      if (!patch.role) delete patch.role;
+    }
     if (patch.status && !VALID_PEER_STATUSES.has(patch.status)) delete patch.status;
     if (patch.tier !== undefined) {
       const nextRank = TIER_RANK[patch.tier];
@@ -1748,7 +1759,11 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         delete patch.tier;
       }
     }
-    applyUnlockedFields(existing, patch, ['name', 'tier', 'status', 'currentLocationId', 'summary', 'currentMindset']);
+    const prevName = typeof existing.name === 'string' ? existing.name.trim() : '';
+    applyUnlockedFields(existing, patch, ['name', 'role', 'tier', 'status', 'currentLocationId', 'summary', 'currentMindset']);
+    if (prevName && existing.name && existing.name !== prevName && !isFieldLocked(existing, 'aliases')) {
+      existing.aliases = dedupeStrings([...(existing.aliases || []), prevName]).filter(a => a !== existing.name);
+    }
 
     if (
       allowWorldAndTables &&
@@ -1787,8 +1802,8 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     if (!raw || typeof raw !== 'object') continue;
     const id = raw.id || generateShortUid('obs');
     if (!firstObsId) firstObsId = id;
-    const knownBy = redirectPeerIdList(ledger, raw.knownBy || ['user']);
-    const beliefOverrides = normalizeBeliefOverrides(ledger, raw.beliefOverrides, floorNum);
+    const knownBy = redirectPeerIdList(ledger, raw.knownBy || ['user'], deltaPeerIdMap);
+    const beliefOverrides = normalizeBeliefOverrides(ledger, raw.beliefOverrides, floorNum, deltaPeerIdMap);
     const conflictRumors = normalizeConflictRumors(ledger, raw.conflictRumors, floorNum);
     const rawSupersedes = raw.supersedesObsIds !== undefined ? raw.supersedesObsIds : raw.supersedes;
     const supersedesList = Array.isArray(rawSupersedes)
@@ -1839,11 +1854,11 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       knownBy,
       ...(entityIds.length > 0 ? { entityIds } : {}),
       fact: raw.fact ?? '',
-      claims: Array.isArray(raw.claims) ? raw.claims.map(c => ({ ...c, speaker: resolveCanonicalPeerId(ledger, c.speaker) })) : [],
+      claims: Array.isArray(raw.claims) ? raw.claims.map(c => ({ ...c, speaker: resolveCanonicalPeerId(ledger, c.speaker, deltaPeerIdMap) })) : [],
       verifiedQuotes: Array.isArray(raw.verifiedQuotes)
         ? raw.verifiedQuotes.map(q => ({
           ...q,
-          speaker: resolveCanonicalPeerId(ledger, q.speaker),
+          speaker: resolveCanonicalPeerId(ledger, q.speaker, deltaPeerIdMap),
           floor: q.floor !== undefined ? q.floor : floorNum,
         }))
         : [],
@@ -1993,13 +2008,13 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       ? safeDelta.threadsUpsert
       : (Array.isArray(safeDelta.threads_upsert) ? safeDelta.threads_upsert : []));
   for (const t of rawThreads) {
-    upsertThreadInternal(ledger, t, floorNum);
+    upsertThreadInternal(ledger, t, floorNum, deltaPeerIdMap);
   }
 
   // 4. Directed Relations
   const rawRelations = Array.isArray(safeDelta.relations) ? safeDelta.relations : [];
   for (const rel of rawRelations) {
-    upsertRelationInternal(ledger, rel, floorNum);
+    upsertRelationInternal(ledger, rel, floorNum, deltaPeerIdMap);
   }
 
   // 5. World State & Custom Tables (STRICT frame === 'present' guard)
@@ -2012,7 +2027,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         if (ss && ss.userLocked !== true) {
           const normalizedPatch = { ...ssPatch };
           if (Array.isArray(ssPatch.presentPeers)) {
-            normalizedPatch.presentPeers = redirectPeerIdList(ledger, ssPatch.presentPeers);
+            normalizedPatch.presentPeers = redirectPeerIdList(ledger, ssPatch.presentPeers, deltaPeerIdMap);
             for (const pid of normalizedPatch.presentPeers) {
               if (pid !== 'user') wakePeerIfDormant(ledger, pid, floorNum);
             }
@@ -2036,7 +2051,11 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       if (Array.isArray(wu.items)) {
         for (const itm of wu.items) {
           const normalizedItem = itm && typeof itm === 'object'
-            ? { ...itm, ...(itm.owner ? { owner: resolveCanonicalPeerId(ledger, itm.owner) } : {}) }
+            ? {
+              ...itm,
+              ...(itm.owner ? { owner: resolveCanonicalPeerId(ledger, itm.owner, deltaPeerIdMap) } : {}),
+              ...(itm.holder ? { holder: resolveCanonicalPeerId(ledger, itm.holder, deltaPeerIdMap) } : {}),
+            }
             : itm;
           upsertWorldCollectionEntry(ledger.worldState.items, normalizedItem, ['name', 'status', 'owner', 'origin', 'secrets', 'triggerMeaning', 'description'], floorNum);
         }
