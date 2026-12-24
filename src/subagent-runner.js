@@ -411,7 +411,11 @@ function buildToolTurnUserPrompt({
     activeTurnPeers: activeTurnPeers.map(pid => ({ id: pid, name: getPeerDisplayName(ledger, pid) })),
     ...(turn === 0 && ledgerIndex ? { ledgerIndex } : {}),
     ...(turn === 0 && Array.isArray(hydeCueHints) && hydeCueHints.length > 0 ? { hydeCueHints } : {}),
-    unarchivedRecentFloors,
+    ...(turn === 0
+      ? { unarchivedRecentFloors }
+      : (Array.isArray(unarchivedRecentFloors) && unarchivedRecentFloors.length > 0
+        ? { unarchivedRecentFloorsOmitted: true }
+        : {})),
     turn: turn + 1,
     maxTurns,
     remainingTurns: Math.max(0, maxTurns - turn - 1),
@@ -692,15 +696,22 @@ export async function runMemorySubagent({
     onToolCall: entry => trace.push(entry),
   });
 
-  const makeAbortOrTimeoutReturn = (degradedToSingleShot = false) => ({
-    items: [],
-    trace,
-    degradedToSingleShot,
-    aborted: Boolean(signal?.aborted),
-  });
+  const makeAbortOrTimeoutReturn = (degradedToSingleShot = false) => {
+    const isAborted = Boolean(signal?.aborted);
+    const isTimedOut = Boolean(timedOut) && !isAborted;
+    return {
+      items: [],
+      trace,
+      degradedToSingleShot,
+      aborted: isAborted,
+      timedOut: isTimedOut,
+      status: isAborted ? 'aborted' : (isTimedOut ? 'timeout' : 'aborted'),
+    };
+  };
 
   try {
     let rawItems = null;
+    let finalStatus = 'ok';
     let shouldFallbackToSingleShot = apiConfig?.supportsTools === false || effectiveMaxTurns <= 1;
     const toolHistory = [];
 
@@ -723,6 +734,7 @@ export async function runMemorySubagent({
         });
 
         let choice;
+        const isFinalTurn = turn >= effectiveMaxTurns - 1;
         try {
           choice = await callSecondaryLLM({
             role: 'retriever',
@@ -730,7 +742,7 @@ export async function runMemorySubagent({
             userPrompt,
             apiConfig: effectiveApiConfig,
             signal: runCtrl.signal,
-            tools: readTools.definitions,
+            ...(isFinalTurn ? {} : { tools: readTools.definitions }),
             returnRawChoice: true,
           });
         } catch (err) {
@@ -786,8 +798,13 @@ export async function runMemorySubagent({
             }
             if (turn >= effectiveMaxTurns - 1) {
               rawItems = [];
+              finalStatus = 'parse_error';
               break;
             }
+            toolHistory.push({
+              turn: turn + 1,
+              parseError: '上轮输出不是合法JSON，请严格按 outputSchema 输出纯JSON对象（不要包含额外说明文字）。',
+            });
           }
         } else {
           rawItems = [];
@@ -834,15 +851,22 @@ export async function runMemorySubagent({
         trace,
         degradedToSingleShot: true,
         aborted: false,
+        timedOut: false,
+        status: 'ok',
       };
     }
 
+    if (rawItems === null && finalStatus === 'ok') {
+      finalStatus = 'max_turns_exhausted';
+    }
     const verifiedItems = verifySubagentItems(rawItems || [], safeLedger, activeTurnPeers);
     return {
       items: verifiedItems,
       trace,
       degradedToSingleShot: false,
       aborted: false,
+      timedOut: false,
+      status: finalStatus,
     };
   } catch (err) {
     if (isFatalSubagentError(err) && err?.message !== 'ABORTED_BY_USER') {
