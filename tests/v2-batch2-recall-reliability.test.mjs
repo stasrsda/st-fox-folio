@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { createEmptyLedger, applyObserverDelta } from '../src/ledger-store.js';
 import { runMemorySubagent } from '../src/subagent-runner.js';
+import { compileDynamicInjection } from '../src/compiler.js';
 
 function makeLedgerWithObs() {
   const ledger = createEmptyLedger({ ledgerId: 'lg_b2', boundChatId: 'chat_b2' });
@@ -159,5 +160,52 @@ describe('Batch 2 Task 1: Subagent Turn-0 Unarchived Context, Final-Turn Tool Om
     assert.ok(seenToolHistories[1].some(e => typeof e?.parseError === 'string' && e.parseError.length > 0), 'Turn 2 must see parseError feedback from Turn 1');
     assert.equal(res.status, 'ok');
     assert.equal(res.items.length, 1);
+  });
+});
+
+describe('Batch 2 Task 2: Mode 2 Graceful Local Fallback in compiler.js', () => {
+  it('falls back to local Mode 1 briefing when mode is hybrid_subagent and subagentBriefing is null (Review Focus #4)', () => {
+    const ledger = makeLedgerWithObs();
+    const dyn = compileDynamicInjection({
+      ledger,
+      latestUserText: '我问苏婉这枚北境军徽玉佩到底从何而来？',
+      mode: 'hybrid_subagent',
+      subagentBriefing: null,
+      options: { enableRawFloorRecall: false, enableConsistencyLinter: false },
+    });
+    assert.ok(dyn.text.includes('北境军徽玉佩来历'), 'Mode 2 with null briefing must fall back to local Mode 1 briefing');
+  });
+
+  it('falls back to local Mode 1 briefing when subagentBriefing has status timeout or parse_error', () => {
+    const ledger = makeLedgerWithObs();
+    const dynTimeout = compileDynamicInjection({
+      ledger,
+      latestUserText: '北境军徽玉佩怎么回事？',
+      mode: 'hybrid_subagent',
+      subagentBriefing: { status: 'timeout', timedOut: true, aborted: false, items: [] },
+      options: { enableRawFloorRecall: false, enableConsistencyLinter: false },
+    });
+    assert.ok(dynTimeout.text.includes('北境军徽玉佩来历'), 'Mode 2 timeout briefing must fall back to local Mode 1 briefing');
+
+    const dynParse = compileDynamicInjection({
+      ledger,
+      latestUserText: '北境军徽玉佩怎么回事？',
+      mode: 'hybrid_subagent',
+      subagentBriefing: { status: 'parse_error', timedOut: false, aborted: false, items: [] },
+      options: { enableRawFloorRecall: false, enableConsistencyLinter: false },
+    });
+    assert.ok(dynParse.text.includes('北境军徽玉佩来历'), 'Mode 2 parse_error briefing must fall back to local Mode 1 briefing');
+  });
+
+  it('keeps briefing empty when subagentBriefing explicitly succeeded with status: ok and items: []', () => {
+    const ledger = makeLedgerWithObs();
+    const dynOkEmpty = compileDynamicInjection({
+      ledger,
+      latestUserText: '北境军徽玉佩怎么回事？',
+      mode: 'hybrid_subagent',
+      subagentBriefing: { status: 'ok', timedOut: false, aborted: false, items: [] },
+      options: { enableRawFloorRecall: false, enableConsistencyLinter: false },
+    });
+    assert.ok(!dynOkEmpty.text.includes('【相关记忆与线索简报】'), 'explicit status: ok empty briefing must not be overridden');
   });
 });

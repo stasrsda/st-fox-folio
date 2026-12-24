@@ -1395,8 +1395,16 @@ export function compileDynamicInjection({
       ? Math.floor(currentChatLength) - 1
       : (safeLedger.lastArchivedFloor ?? -1) + 1);
 
-  const isSubagentOrToolMode = mode === 'hybrid_subagent' || mode === 'native_main_tools';
-  const mode1QueryText = !isSubagentOrToolMode && Array.isArray(chat) && chat.length > 0
+  const isDegradedSubagent = Boolean(
+    subagentBriefing &&
+    (subagentBriefing.status === 'timeout' ||
+      subagentBriefing.status === 'parse_error' ||
+      subagentBriefing.status === 'max_turns_exhausted'),
+  );
+  const useLocalBriefing =
+    mode === 'pure_wide_prefix' ||
+    (mode === 'hybrid_subagent' && (!subagentBriefing || isDegradedSubagent));
+  const mode1QueryText = useLocalBriefing && Array.isArray(chat) && chat.length > 0
     ? buildContextualizedQuery({
       latestUserText,
       chat,
@@ -1405,15 +1413,15 @@ export function compileDynamicInjection({
       includeHydeCues: true,
     }).text
     : latestUserText;
-  const briefingLines = isSubagentOrToolMode
-    ? formatSubagentBriefingItems(subagentBriefing)
-    : selectMode1BriefingItems({
+  const briefingLines = useLocalBriefing
+    ? selectMode1BriefingItems({
       ledger: safeLedger,
       latestUserText: mode1QueryText,
       currentFloor,
       presentPeers,
       mutateHabitCooldown: Boolean(options?.mutateHabitCooldown),
-    });
+    })
+    : formatSubagentBriefingItems(subagentBriefing);
 
   // Section 3: Optional selective knownBy-gated raw-floor story recall
   let rawExcerpts = [];
