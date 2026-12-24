@@ -146,6 +146,15 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
       setBool('#arc-cfg-auto-refresh-static', 'autoRefreshStaticPrefix');
       setBool('#arc-cfg-wb-init', 'observerWorldbookInit');
       setBool('#arc-cfg-native-regex', 'useNativeRegex');
+      setBool('#arc-cfg-borrow-host-regex', 'autoBorrowHostStripRegex');
+      setBool('#arc-cfg-fallback-strip', 'enableFallbackStrip');
+      const customTa = body.querySelector('#arc-cfg-custom-regex');
+      if (customTa) {
+        draft.customRegexPatterns = String(customTa.value || '')
+          .split(/\r?\n/)
+          .map(s => s.trim())
+          .filter(Boolean);
+      }
       setBool('#arc-cfg-progress-clocks', 'progressClocksEnabled');
       setBool('#arc-cfg-auto-hide', 'autoHideArchivedFloors');
     } else {
@@ -259,9 +268,30 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
           ${renderSwitch({ id: 'arc-cfg-wb-init', checked: draft.observerWorldbookInit !== false, ariaLabel: '参考世界书' })}
         </div>
         <div class="arc-sheet-row">
-          <div class="arc-sheet-row-info"><strong>启用酒馆原生正则清洗</strong><small>提取正文前过滤状态栏/思考链标签</small></div>
+          <div class="arc-sheet-row-info"><strong>启用酒馆原生正则清洗</strong><small>先执行预设/卡中对 AI 生效的正则</small></div>
           ${renderSwitch({ id: 'arc-cfg-native-regex', checked: draft.useNativeRegex !== false, ariaLabel: '原生正则清洗' })}
         </div>
+        <div class="arc-sheet-row">
+          <div class="arc-sheet-row-info"><strong>自动借用预设/卡纯剥离正则</strong><small>已识别 ${controller.getBorrowedHostStripRulesCount?.() ?? 0} 条纯删除/去壳规则（自动跳过 HTML 面板）</small></div>
+          ${renderSwitch({ id: 'arc-cfg-borrow-host-regex', checked: draft.autoBorrowHostStripRegex !== false, ariaLabel: '借用预设纯剥离正则' })}
+        </div>
+        <div class="arc-sheet-row">
+          <div class="arc-sheet-row-info"><strong>启用内置预设剥壳（TRANS-AM / 思考 / MVU / 立绘）</strong><small>内置剥离常见标签壳，若误伤可手动关闭</small></div>
+          ${renderSwitch({ id: 'arc-cfg-fallback-strip', checked: draft.enableFallbackStrip !== false, ariaLabel: '内置预设剥壳' })}
+        </div>
+      </div>
+
+      <div class="arc-card" style="margin-top:10px;padding:10px 12px;">
+        <label class="arc-field" style="margin-bottom:6px;">
+          <span>🧹 手动自定义剥离规则（每行一条，优先兜底防漏/纠错）</span>
+          <textarea class="arc-textarea" id="arc-cfg-custom-regex" rows="3" placeholder="例：\n<my_status>         （删整块标签与内容）\nunwrap:my_prose     （只剥壳保留正文）\n/<foo>[\\s\\S]*?<\\/foo>/gi">${escapeHtml(Array.isArray(draft.customRegexPatterns) ? draft.customRegexPatterns.join('\n') : '')}</textarea>
+        </label>
+        <div class="arc-muted" style="font-size:11px;margin-bottom:8px;">支持 3 种写法：<code>&lt;标签名&gt;</code> 删整块 · <code>unwrap:标签名</code> 只去壳留正文 · 标准正则 <code>/.../gi</code>（以 <code>#</code> 开头可注释）。</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="arc-btn" id="arc-regex-test-btn">🧪 测试剥壳效果</button>
+          <button type="button" class="arc-btn" id="arc-regex-clean-ledger-btn">🧹 立即清洗当前账本残留标签</button>
+        </div>
+        <div id="arc-regex-tool-msg" class="arc-muted" style="margin-top:6px;font-size:12px;"></div>
       </div>
     ` : `
       <div class="arc-form-grid">
@@ -364,6 +394,46 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
           sheet.setBody(buildBody());
           bindBody();
         });
+        sheet.bodyEl?.querySelector('#arc-regex-test-btn')?.addEventListener('click', () => {
+          readVisibleInputs(sheet.bodyEl);
+          const sample = prompt('粘贴一段带标签的正文测试剥壳效果：', '<ta_plan>思考</ta_plan><ta_zh><ta_time>初五午后</ta_time><img>苏晚棠:日常</img>她掀开门帘。</ta_zh>');
+          if (sample === null) return;
+          const out = controller.previewRegexClean?.(sample, {
+            autoBorrowHostStripRegex: draft.autoBorrowHostStripRegex !== false,
+            enableFallbackStrip: draft.enableFallbackStrip !== false,
+            customStripPatterns: Array.isArray(draft.customRegexPatterns) ? draft.customRegexPatterns : [],
+          });
+          const msgEl = sheet.bodyEl?.querySelector('#arc-regex-tool-msg');
+          if (msgEl && out) {
+            const tagsText = out.strippedTags?.length ? out.strippedTags.join(', ') : '无命中';
+            msgEl.textContent = `🧪 命中规则：[${tagsText}] ｜ 清洗结果：${out.text || '(空)'}`;
+          }
+        });
+        sheet.bodyEl?.querySelector('#arc-regex-clean-ledger-btn')?.addEventListener('click', async e => {
+          readVisibleInputs(sheet.bodyEl);
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          controller.updateSettings({
+            useNativeRegex: draft.useNativeRegex,
+            autoBorrowHostStripRegex: draft.autoBorrowHostStripRegex,
+            enableFallbackStrip: draft.enableFallbackStrip,
+            customRegexPatterns: Array.isArray(draft.customRegexPatterns) ? draft.customRegexPatterns : [],
+          });
+          const msgEl = sheet.bodyEl?.querySelector('#arc-regex-tool-msg');
+          if (msgEl) msgEl.textContent = '⏳ 正在按当前规则清洗活跃账本残留标签...';
+          try {
+            const res = await controller.cleanActiveLedgerLeakedTags?.();
+            if (msgEl) {
+              msgEl.textContent = res?.ok
+                ? `✅ 清洗完成：共清理 ${res.cleanedFields} 处残留标签（静态快照已重置）。`
+                : `⚠️ 清洗未执行：${res?.error || '无活跃账本'}`;
+            }
+          } catch (err) {
+            if (msgEl) msgEl.textContent = `❌ 清洗失败：${err?.message || err}`;
+          } finally {
+            btn.disabled = false;
+          }
+        });
       };
       bindBody();
 
@@ -385,6 +455,9 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
           autoRefreshStaticPrefix: draft.autoRefreshStaticPrefix,
           observerWorldbookInit: draft.observerWorldbookInit,
           useNativeRegex: draft.useNativeRegex,
+          autoBorrowHostStripRegex: draft.autoBorrowHostStripRegex,
+          enableFallbackStrip: draft.enableFallbackStrip,
+          customRegexPatterns: Array.isArray(draft.customRegexPatterns) ? draft.customRegexPatterns : [],
           progressClocksEnabled: draft.progressClocksEnabled,
           autoHideArchivedFloors: draft.autoHideArchivedFloors,
           requestTimeoutSec: draft.requestTimeoutSec,

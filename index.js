@@ -6,7 +6,7 @@
  * All browser DOM code is guarded so `createArcLedgerController` imports cleanly in Node.js tests.
  */
 
-import { cleanChatRange, loadNativeRegexEngine, stripLeakedMarkupTags } from './src/regex-cleaner.js';
+import { cleanChatRange, cleanFloorText, loadNativeRegexEngine, stripLeakedMarkupTags, collectSafeHostStripScripts } from './src/regex-cleaner.js';
 import { createDiagnosticLogger } from './src/diag-logger.js';
 import { buildRelationGraphView } from './src/relation-graph.js';
 import { createStorageAdapter } from './src/storage-adapter.js';
@@ -134,6 +134,8 @@ function createDefaultSettingsV2() {
     uiTheme: 'ivory_jade',
     requestTimeoutSec: 600,
     useNativeRegex: true,
+    autoBorrowHostStripRegex: true,
+    enableFallbackStrip: true,
     customRegexPatterns: [],
     mvuDedup: true,
     rawFloorRecallEnabled: true,
@@ -617,9 +619,13 @@ export function createArcLedgerController({
 
   function buildCleanerOptions() {
     const settings = getSettings();
+    const borrow = settings.autoBorrowHostStripRegex !== false;
     return {
       useNativeRegex: Boolean(settings.useNativeRegex),
       nativeRegex: settings.useNativeRegex ? nativeRegexEngine : null,
+      autoBorrowHostStripRegex: borrow,
+      hostStripScripts: borrow ? collectSafeHostStripScripts(getContext()) : [],
+      enableFallbackStrip: settings.enableFallbackStrip !== false,
       customStripPatterns: Array.isArray(settings.customRegexPatterns) ? settings.customRegexPatterns : [],
     };
   }
@@ -3111,6 +3117,54 @@ export function createArcLedgerController({
     logDiagnostic: (cat, ev, data, opts) => diagLogger.log(cat, ev, data, opts),
     getDiagnosticEvents: (limit = null) => diagLogger.getEvents(limit),
     getDebugLlmExchanges: () => diagLogger.getLlmExchanges(),
+    previewRegexClean: (sampleText, overrideOpts = {}) => {
+      const opts = { ...buildCleanerOptions(), ...(overrideOpts || {}) };
+      const res = cleanFloorText(String(sampleText || ''), opts);
+      return {
+        text: res.text,
+        strippedTags: res.strippedTags,
+        usedNativeRegex: res.usedNativeRegex,
+        borrowedCount: Array.isArray(opts.hostStripScripts) ? opts.hostStripScripts.length : 0,
+      };
+    },
+    getBorrowedHostStripRulesCount: () => collectSafeHostStripScripts(getContext()).length,
+    cleanActiveLedgerLeakedTags: async () => {
+      if (!activeLedger) return { ok: false, cleanedFields: 0, error: '当前无活跃账本' };
+      const opts = buildCleanerOptions();
+      let cleanedFields = 0;
+      const cleanOne = (obj, key) => {
+        if (!obj || typeof obj[key] !== 'string' || !obj[key].trim()) return;
+        const cleaned = stripLeakedMarkupTags(obj[key], opts);
+        if (cleaned !== obj[key]) {
+          obj[key] = cleaned;
+          cleanedFields++;
+        }
+      };
+      for (const obs of activeLedger.observations || []) {
+        if (!obs) continue;
+        cleanOne(obs, 'fact');
+        if (Array.isArray(obs.verifiedQuotes)) {
+          for (const q of obs.verifiedQuotes) cleanOne(q, 'text');
+        }
+      }
+      for (const p of Object.values(activeLedger.peers || {})) {
+        if (!p) continue;
+        cleanOne(p, 'summary');
+        cleanOne(p, 'appearance');
+        cleanOne(p, 'currentMindset');
+        if (Array.isArray(p.voiceSamples)) {
+          for (const v of p.voiceSamples) cleanOne(v, 'text');
+        }
+      }
+      for (const ep of activeLedger.epochs || []) cleanOne(ep, 'summary');
+      for (const th of activeLedger.threads || []) cleanOne(th, 'detail');
+      if (cleanedFields > 0) {
+        activeLedger.staticPrefixSnapshot = null;
+        activeLedger.updatedAt = Date.now();
+        await persistLedger(activeLedger);
+      }
+      return { ok: true, cleanedFields };
+    },
     clearDiagnosticLog: () => diagLogger.clear(),
     exportDiagnosticBundle: ({ buildId = '' } = {}) => diagLogger.buildExportBundle({
       buildId,
@@ -3159,7 +3213,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261224-1';
+  const UI_BUILD_ID = '20261224-2';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

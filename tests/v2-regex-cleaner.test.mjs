@@ -5,6 +5,8 @@ import {
   loadNativeRegexEngine,
   cleanFloorText,
   cleanChatRange,
+  collectSafeHostStripScripts,
+  isSafePureStripReplacement,
 } from '../src/regex-cleaner.js';
 
 describe('regex-cleaner', () => {
@@ -195,5 +197,45 @@ describe('regex-cleaner', () => {
     // Fallback: if ONLY <ta_source> exists (no <ta_zh>), unwrap it instead of wiping prose
     const sourceOnly = cleanFloorText('<ta_source>Only English prose here.</ta_source>');
     assert.equal(sourceOnly.text, 'Only English prose here.');
+  });
+
+  it('Layer-2 auto-borrows safe pure-strip host/preset regexes, skips HTML display panels, and supports manual shorthands', () => {
+    assert.equal(isSafePureStripReplacement(''), true);
+    assert.equal(isSafePureStripReplacement('$1'), true);
+    assert.equal(isSafePureStripReplacement('<details class="fold">$1</details>'), false);
+    assert.equal(isSafePureStripReplacement('<div>badge</div>'), false);
+
+    const mockCtx = {
+      characterId: 0,
+      characters: [{
+        data: {
+          extensions: {
+            regex_scripts: [
+              { scriptName: 'strip_custom_panel', disabled: false, placement: [2], markdownOnly: true, findRegex: '/<card_hud>[\\s\\S]*?<\\/card_hud>/gi', replaceString: '' },
+              { scriptName: 'unwrap_prose', disabled: false, placement: [2], markdownOnly: true, findRegex: '/<card_body>([\\s\\S]*?)<\\/card_body>/gi', replaceString: '$1' },
+              { scriptName: 'html_fold_skip', disabled: false, placement: [2], markdownOnly: true, findRegex: '/<fold>([\\s\\S]*?)<\\/fold>/gi', replaceString: '<details>$1</details>' },
+              { scriptName: 'disabled_skip', disabled: true, placement: [2], markdownOnly: true, findRegex: '/<keep>[\\s\\S]*?<\\/keep>/gi', replaceString: '' },
+            ],
+          },
+        },
+      }],
+    };
+
+    const borrowed = collectSafeHostStripScripts(mockCtx);
+    assert.equal(borrowed.length, 2);
+
+    const out = cleanFloorText('<card_hud>HP:99</card_hud><card_body>正文在这里。</card_body><keep>保留</keep>', {
+      hostStripScripts: borrowed,
+      autoBorrowHostStripRegex: true,
+      enableFallbackStrip: false,
+    });
+    assert.equal(out.text, '正文在这里。<keep>保留</keep>');
+
+    // Manual shorthands (<tag> block strip, unwrap:tag shell strip, # comment) run even if enableFallbackStrip: false
+    const manual = cleanFloorText('<my_box>删掉我</my_box><my_wrap>留住正文</my_wrap>', {
+      enableFallbackStrip: false,
+      customStripPatterns: ['# comment line', '<my_box>', 'unwrap:my_wrap'],
+    });
+    assert.equal(manual.text, '留住正文');
   });
 });

@@ -93,8 +93,21 @@ export function stripTransAmAndMetaMarkup(input) {
  * @param {string} input
  * @returns {string}
  */
-export function stripLeakedMarkupTags(input) {
+export function stripLeakedMarkupTags(input, options = {}) {
   if (typeof input !== 'string' || !input) return input || '';
+  const hasCustom = Array.isArray(options?.customStripPatterns) && options.customStripPatterns.length > 0;
+  const hasHost = options?.autoBorrowHostStripRegex !== false && Array.isArray(options?.hostStripScripts) && options.hostStripScripts.length > 0;
+  if (hasCustom || hasHost || options?.enableFallbackStrip === false) {
+    const res = cleanFloorText(input, {
+      nativeRegex: null,
+      enableFallbackStrip: options?.enableFallbackStrip !== false,
+      autoBorrowHostStripRegex: options?.autoBorrowHostStripRegex !== false,
+      hostStripScripts: options?.hostStripScripts || [],
+      customStripPatterns: options?.customStripPatterns || [],
+      isUser: false,
+    });
+    return res.text.replace(/[ \t]{2,}/g, ' ').trim();
+  }
   const { text } = stripTransAmAndMetaMarkup(input);
   return text.replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim();
 }
@@ -132,10 +145,53 @@ export async function loadNativeRegexEngine() {
  * @param {string} rawPattern
  * @returns {{ label: string, regex: RegExp } | null}
  */
+/**
+ * Returns true if a SillyTavern regex script's replaceString is a pure deletion
+ * or pure capture-group unwrap (e.g. '', '$1', '$1$2') with zero HTML/UI markup.
+ * @param {string} replaceString
+ * @returns {boolean}
+ */
+export function isSafePureStripReplacement(replaceString) {
+  const rep = String(replaceString ?? '').trim();
+  if (!rep) return true;
+  if (/^\$\d+(?:\s*\$\d+)*$/.test(rep)) return true;
+  return false;
+}
+
+/**
+ * Compiles a SillyTavern findRegex string (`/pattern/flags` or plain pattern) safely.
+ * @param {string} rawPattern
+ * @returns {{ label: string, regex: RegExp } | null}
+ */
 function compileCustomPattern(rawPattern) {
   if (typeof rawPattern !== 'string') return null;
   const trimmed = rawPattern.trim();
-  if (!trimmed) return null;
+  if (!trimmed || trimmed.startsWith('#')) return null;
+
+  // User-friendly shorthand: `unwrap:tag_name` strips only <tag_name> and </tag_name> shells
+  const unwrapMatch = trimmed.match(/^unwrap\s*:\s*<?([A-Za-z][A-Za-z0-9_:-]*)>?$/i);
+  if (unwrapMatch?.[1]) {
+    const tag = unwrapMatch[1];
+    try {
+      return { label: `unwrap:${tag}`, regex: new RegExp(`<\\/?${tag}(?:\\s[^>]*)?>`, 'gi') };
+    } catch {
+      return null;
+    }
+  }
+
+  // User-friendly shorthand: `tag:tag_name` or `<tag_name>` strips the entire <tag_name>...</tag_name> block
+  const tagBlockMatch = trimmed.match(/^(?:tag\s*:\s*([A-Za-z][A-Za-z0-9_:-]*)|<([A-Za-z][A-Za-z0-9_:-]*)>)$/i);
+  const blockTag = tagBlockMatch?.[1] || tagBlockMatch?.[2];
+  if (blockTag) {
+    try {
+      return {
+        label: `tag:${blockTag}`,
+        regex: new RegExp(`<${blockTag}(?:\\s[^>]*)?>[\\s\\S]*?<\\/${blockTag}\\s*>|<\\/?${blockTag}(?:\\s[^>]*)?>`, 'gi'),
+      };
+    } catch {
+      return null;
+    }
+  }
 
   let body = trimmed;
   let flags = 'g';
@@ -163,6 +219,60 @@ function compileCustomPattern(rawPattern) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Collects safe pure-strip / pure-unwrap regex scripts from the active SillyTavern host
+ * (global regex, character card regex_scripts, chat regex_scripts, preset regex_scripts).
+ * Automatically skips disabled scripts and HTML/CSS display-rendering scripts.
+ * @param {object} ctx
+ * @returns {Array<{ name: string, regex: RegExp, replaceString: string, placement: number[] }>}
+ */
+export function collectSafeHostStripScripts(ctx) {
+  if (!ctx || typeof ctx !== 'object') return [];
+  const pools = [];
+  if (Array.isArray(ctx.extensionSettings?.regex)) {
+    pools.push(ctx.extensionSettings.regex);
+  }
+  const activeChar = Array.isArray(ctx.characters) && ctx.characterId !== undefined
+    ? ctx.characters[ctx.characterId]
+    : null;
+  if (Array.isArray(activeChar?.data?.extensions?.regex_scripts)) {
+    pools.push(activeChar.data.extensions.regex_scripts);
+  }
+  if (Array.isArray(ctx.chatMetadata?.extensions?.regex_scripts)) {
+    pools.push(ctx.chatMetadata.extensions.regex_scripts);
+  }
+  if (Array.isArray(ctx.chatCompletionSettings?.extensions?.regex_scripts)) {
+    pools.push(ctx.chatCompletionSettings.extensions.regex_scripts);
+  }
+  if (Array.isArray(ctx.oai_settings?.extensions?.regex_scripts)) {
+    pools.push(ctx.oai_settings.extensions.regex_scripts);
+  }
+
+  const out = [];
+  const seen = new Set();
+  for (const list of pools) {
+    for (const script of list) {
+      if (!script || typeof script !== 'object' || script.disabled === true) continue;
+      if (typeof script.findRegex !== 'string' || !script.findRegex.trim()) continue;
+      if (!isSafePureStripReplacement(script.replaceString)) continue;
+      const placement = Array.isArray(script.placement) ? script.placement : [];
+      if (!placement.includes(1) && !placement.includes(2)) continue;
+      const dedupeKey = `${script.findRegex}::${String(script.replaceString ?? '')}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      const compiled = compileCustomPattern(script.findRegex);
+      if (!compiled) continue;
+      out.push({
+        name: String(script.scriptName || compiled.label || 'host_regex').trim(),
+        regex: compiled.regex,
+        replaceString: String(script.replaceString ?? ''),
+        placement,
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -216,24 +326,54 @@ export function cleanFloorText(rawText, options = {}) {
     }
   }
 
+  // Layer 2: Auto-borrowed safe pure-strip/unwrap regex scripts from host preset & character card
+  if (options?.autoBorrowHostStripRegex !== false && Array.isArray(options?.hostStripScripts) && options.hostStripScripts.length > 0) {
+    const targetPlacement = options.isUser ? 1 : 2;
+    for (const script of options.hostStripScripts) {
+      if (!script?.regex || !Array.isArray(script.placement) || !script.placement.includes(targetPlacement)) continue;
+      try {
+        let matched = false;
+        const nextText = text.replace(script.regex, (...args) => {
+          matched = true;
+          const rep = script.replaceString || '';
+          if (!rep) return '';
+          return rep.replace(/\$(\d+)/g, (_, idx) => {
+            const group = args[Number(idx)];
+            return typeof group === 'string' ? group : '';
+          });
+        });
+        if (matched) {
+          text = nextText;
+          strippedSet.add(`host:${script.name}`);
+        }
+      } catch {
+        // Ignore broken host regex safely
+      }
+    }
+  }
+
+  // Layer 3: Built-in TRANS-AM / thinking / MVU / <img> stripping
   if (options?.enableFallbackStrip !== false) {
     const cleanedMeta = stripTransAmAndMetaMarkup(text);
     text = cleanedMeta.text;
     for (const tag of cleanedMeta.strippedTags) strippedSet.add(tag);
+  }
 
-    const customPatterns = Array.isArray(options?.customStripPatterns)
-      ? options.customStripPatterns
-      : (Array.isArray(options?.customPatterns) ? options.customPatterns : null);
-    if (customPatterns) {
-      for (const patternStr of customPatterns) {
-        const compiled = compileCustomPattern(patternStr);
-        if (!compiled) continue;
-        const res = stripWithPattern(text, compiled.regex);
-        text = res.text;
-        if (res.matched) strippedSet.add(compiled.label);
-      }
+  // Layer 4: User-supplied manual custom strip rules (always runs if configured)
+  const customPatterns = Array.isArray(options?.customStripPatterns)
+    ? options.customStripPatterns
+    : (Array.isArray(options?.customPatterns) ? options.customPatterns : null);
+  if (customPatterns && customPatterns.length > 0) {
+    for (const patternStr of customPatterns) {
+      const compiled = compileCustomPattern(patternStr);
+      if (!compiled) continue;
+      const res = stripWithPattern(text, compiled.regex);
+      text = res.text;
+      if (res.matched) strippedSet.add(compiled.label);
     }
+  }
 
+  if (options?.enableFallbackStrip !== false || (customPatterns && customPatterns.length > 0) || strippedSet.size > 0) {
     text = text.replace(/\n{3,}/g, '\n\n').trim();
   }
 
