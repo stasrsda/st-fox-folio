@@ -233,7 +233,7 @@ function isPopulatedVectorStore(store) {
   if (!store || typeof store !== 'object') return false;
   if (Array.isArray(store)) return store.length > 0;
   if (store instanceof Map) return store.size > 0;
-  return Object.keys(store).length > 0;
+  return Object.keys(store).some(k => k !== '_meta');
 }
 
 function computeLexicalScore(query, queryGrams, text, keywords = []) {

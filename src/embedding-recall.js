@@ -300,18 +300,22 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
     },
 
     async indexRecords(records = [], { existingStore = {}, isBackfill = false, signal } = {}) {
+      if (!isEnabled() || !Array.isArray(records) || records.length === 0) {
+        return cloneExistingStore(existingStore);
+      }
       const curProvider = resolveEmbeddingProvider(cfg);
       const curModel = String(cfg.model || '').trim();
+      const requestedDim = Number.isFinite(Number(cfg.dimensions)) && Number(cfg.dimensions) > 0
+        ? Math.floor(Number(cfg.dimensions))
+        : null;
       const prevMeta = existingStore && typeof existingStore === 'object' ? existingStore._meta : null;
       const metaMismatch = Boolean(
         prevMeta &&
         ((prevMeta.provider && prevMeta.provider !== curProvider) ||
-          (prevMeta.model && curModel && prevMeta.model !== curModel)),
+          (prevMeta.model && curModel && prevMeta.model !== curModel) ||
+          (requestedDim && Number.isFinite(prevMeta.dim) && prevMeta.dim !== requestedDim)),
       );
       const prevStore = metaMismatch ? {} : cloneExistingStore(existingStore);
-      if (!isEnabled() || !Array.isArray(records) || records.length === 0) {
-        return prevStore;
-      }
 
       // Build GC-clean store containing only active record IDs
       const store = {};

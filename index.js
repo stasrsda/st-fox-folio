@@ -3371,6 +3371,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     'src/decision-router.js',
     'src/diag-logger.js',
     'src/embedding-recall.js',
+    'src/fold-engine.js',
     'src/ledger-store.js',
     'src/llm-agents.js',
     'src/local-search.js',

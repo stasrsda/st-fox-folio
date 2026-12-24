@@ -812,6 +812,7 @@ export function openApiSlotModal({
       sheet.footerEl?.querySelector('#arc-slot-test-btn')?.addEventListener('click', async (e) => {
         const btn = e.currentTarget;
         readCurrentInputs(sheet.bodyEl);
+        const prevBeforeProbe = controller.getSettings();
         controller.updateSettings(buildPatch({ forProbeOnly: true }));
         btn.disabled = true;
         const stEl = sheet.bodyEl?.querySelector('#arc-slot-status');
@@ -830,6 +831,14 @@ export function openApiSlotModal({
         } catch (err) {
           statusMsg = `❌ 测试异常：${err?.message || err}`;
         } finally {
+          // Restore previous enabled flag on optional slots so probing never silently enables a disabled slot
+          if (slotId === 'decision') {
+            controller.updateSettings({ decisionRouterConfig: { ...controller.getSettings().decisionRouterConfig, enabled: Boolean(prevBeforeProbe.decisionRouterConfig?.enabled) } });
+          } else if (slotId === 'embedding') {
+            controller.updateSettings({ embeddingRecallConfig: { ...controller.getSettings().embeddingRecallConfig, enabled: Boolean(prevBeforeProbe.embeddingRecallConfig?.enabled) } });
+          } else if (slotId === 'reranker') {
+            controller.updateSettings({ rerankerConfig: { ...controller.getSettings().rerankerConfig, enabled: Boolean(prevBeforeProbe.rerankerConfig?.enabled) } });
+          }
           btn.disabled = false;
           const nextSt = sheet.bodyEl?.querySelector('#arc-slot-status');
           if (nextSt) {

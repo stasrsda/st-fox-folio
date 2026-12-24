@@ -1534,12 +1534,16 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
 export function restoreLastDeleteUndo(ledger) {
   if (!ledger?.undoBuffer?.snapshot) return false;
   const restored = deepClone(ledger.undoBuffer.snapshot);
+  const preservedEmbeddingIndex = ledger.embeddingIndex && typeof ledger.embeddingIndex === 'object' ? ledger.embeddingIndex : {};
   for (const key of Object.keys(ledger)) {
-    if (key === 'undoBuffer') continue;
+    if (key === 'undoBuffer' || key === 'embeddingIndex') continue;
     if (!(key in restored)) delete ledger[key];
   }
   for (const [key, val] of Object.entries(restored)) {
     ledger[key] = val;
+  }
+  if (!ledger.embeddingIndex || typeof ledger.embeddingIndex !== 'object') {
+    ledger.embeddingIndex = preservedEmbeddingIndex;
   }
   ledger.undoBuffer = null;
   ledger.staticPrefixSnapshot = null;
