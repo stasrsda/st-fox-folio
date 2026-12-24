@@ -451,11 +451,13 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
   const textLower = String(annotatedText || '').toLowerCase();
   const userRelLabelByPeer = new Map();
   for (const r of Array.isArray(ledger?.relations) ? ledger.relations : []) {
-    if (!r || typeof r !== 'object' || !r.label) continue;
+    if (!r || typeof r !== 'object') continue;
+    const trimmedLabel = typeof r.label === 'string' ? r.label.trim() : '';
+    if (!trimmedLabel) continue;
     if (r.toId === 'user' && r.fromId && r.fromId !== 'user') {
-      userRelLabelByPeer.set(r.fromId, String(r.label).trim());
+      userRelLabelByPeer.set(r.fromId, trimmedLabel);
     } else if (r.fromId === 'user' && r.toId && r.toId !== 'user' && !userRelLabelByPeer.has(r.toId)) {
-      userRelLabelByPeer.set(r.toId, String(r.label).trim());
+      userRelLabelByPeer.set(r.toId, trimmedLabel);
     }
   }
 
@@ -464,10 +466,11 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
 
   const scorePeerPriority = (p) => {
     if (presentSet.has(p.id)) return 0;
-    const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases.slice(0, 6) : [])]
+    const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases : [])]
       .map(t => String(t || '').trim().toLowerCase())
-      .filter(t => t.length >= 2);
+      .filter(t => t.length >= 2 || /^[\u4e00-\u9fa5]$/.test(t));
     if (textLower && terms.some(t => textLower.includes(t))) return 1;
+    if (p.status === 'dormant' || p.status === 'deceased') return 5;
     if (p.tier === 'core') return 2;
     if (p.tier === 'recurring') return 3;
     return 4;
@@ -485,6 +488,7 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
         name: p.name,
         aliases: p.aliases || [],
         tier: p.tier,
+        ...(p.status && p.status !== 'active' ? { status: p.status } : {}),
         ...(roleStr ? { role: roleStr } : {}),
         ...(relLabel ? { userRelLabel: relLabel } : {}),
         hasAppearance: Boolean(p.appearance && String(p.appearance).trim()),
