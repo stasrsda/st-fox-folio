@@ -175,6 +175,7 @@ describe('Diagnostic Flight Recorder (Mobile Alpha Testing)', () => {
       archiveEveryNFloors: 6,
       autoHideArchivedFloors: true,
       keepRecentVisibleFloors: 5,
+      recentWindow: 2,
     });
     await controller.onChatChanged();
 
