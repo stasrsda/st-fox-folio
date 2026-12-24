@@ -2057,7 +2057,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
               ...(itm.holder ? { holder: resolveCanonicalPeerId(ledger, itm.holder, deltaPeerIdMap) } : {}),
             }
             : itm;
-          upsertWorldCollectionEntry(ledger.worldState.items, normalizedItem, ['name', 'status', 'owner', 'origin', 'secrets', 'triggerMeaning', 'description'], floorNum);
+          upsertWorldCollectionEntry(ledger.worldState.items, normalizedItem, ['name', 'status', 'owner', 'holder', 'origin', 'secrets', 'triggerMeaning', 'description'], floorNum);
         }
       }
       const rawOverrides = Array.isArray(wu.canonicalOverrides)
@@ -2437,6 +2437,37 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
   target.mentionCount = (target.mentionCount || 0) + (source.mentionCount || 0);
   target.interactionCount = (target.interactionCount || 0) + (source.interactionCount || 0);
   target.lastSeenFloor = Math.max(target.lastSeenFloor ?? -1, source.lastSeenFloor ?? -1);
+  if (target.sourceFloor === null || source.sourceFloor === null) {
+    target.sourceFloor = null;
+  } else if (Number.isFinite(source.sourceFloor)) {
+    target.sourceFloor = Number.isFinite(target.sourceFloor)
+      ? Math.min(target.sourceFloor, source.sourceFloor)
+      : source.sourceFloor;
+  }
+  if (Number.isFinite(source.lastReflectedFloor)) {
+    target.lastReflectedFloor = Number.isFinite(target.lastReflectedFloor)
+      ? Math.min(target.lastReflectedFloor, source.lastReflectedFloor)
+      : source.lastReflectedFloor;
+  }
+  if (target.userLocked !== true) {
+    for (const f of ['appearance', 'summary', 'currentMindset', 'role', 'currentLocationId']) {
+      if (!isFieldLocked(target, f) && (!target[f] || !String(target[f]).trim()) && source[f] && String(source[f]).trim()) {
+        target[f] = source[f];
+      }
+    }
+    if (!isFieldLocked(target, 'appearance') && Array.isArray(source.appearanceHistory) && source.appearanceHistory.length > 0) {
+      const existingHist = Array.isArray(target.appearanceHistory) ? target.appearanceHistory : [];
+      const seenFloors = new Set(existingHist.map(h => h?.floor));
+      const mergedHist = [...existingHist];
+      for (const h of source.appearanceHistory) {
+        if (h && !seenFloors.has(h.floor)) {
+          seenFloors.add(h.floor);
+          mergedHist.push(deepClone(h));
+        }
+      }
+      target.appearanceHistory = mergedHist.sort((a, b) => (a?.floor ?? 0) - (b?.floor ?? 0));
+    }
+  }
   if (!isFieldLocked(target, 'factionIds')) {
     target.factionIds = dedupeStrings([...(target.factionIds || []), ...(source.factionIds || [])]);
   }
@@ -2449,10 +2480,16 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
 
   let redirectedCount = 0;
 
-  // 1. Redirect observations (knownBy, claims, verifiedQuotes)
+  // 1. Redirect observations (knownBy, entityIds, claims, verifiedQuotes)
+  const sourceEntityTag = `peer:${sourcePeerId}`;
+  const targetEntityTag = `peer:${canonicalTargetId}`;
   for (const obs of ledger.observations || []) {
     if (Array.isArray(obs.knownBy) && obs.knownBy.includes(sourcePeerId)) {
       obs.knownBy = dedupeStrings(obs.knownBy.map(id => (id === sourcePeerId ? canonicalTargetId : id)));
+      redirectedCount++;
+    }
+    if (Array.isArray(obs.entityIds) && obs.entityIds.includes(sourceEntityTag)) {
+      obs.entityIds = dedupeStrings(obs.entityIds.map(eid => (eid === sourceEntityTag ? targetEntityTag : eid)));
       redirectedCount++;
     }
     if (Array.isArray(obs.claims)) {
@@ -2549,6 +2586,10 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
       item.owner = canonicalTargetId;
       redirectedCount++;
     }
+    if (item && item.holder === sourcePeerId) {
+      item.holder = canonicalTargetId;
+      redirectedCount++;
+    }
   }
 
   // 4. Redirect relations & merge duplicate directed edges cleanly
@@ -2590,14 +2631,24 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
       mergedRelations.push(rel);
     } else {
       const primary = edgeMap.get(edgeKey);
-      // Merge duplicate edge into primary without losing attitudes, knots, habits or locks
-      for (const f of ['label', 'surfaceAttitude', 'innerAttitude', 'emotionalArc']) {
-        if (!primary[f] && rel[f]) primary[f] = rel[f];
+      // Merge duplicate edge into primary without mutating userLocked or field-locked fields
+      if (primary.userLocked !== true) {
+        for (const f of ['label', 'surfaceAttitude', 'innerAttitude', 'emotionalArc']) {
+          if (!isFieldLocked(primary, f) && !primary[f] && rel[f]) primary[f] = rel[f];
+        }
+        if (!isFieldLocked(primary, 'openKnots')) {
+          primary.openKnots = mergeKnotsWithInertia(primary.openKnots, rel.openKnots, rel.updatedFloor ?? primary.updatedFloor);
+        }
+        if (!isFieldLocked(primary, 'sharedHabits')) {
+          primary.sharedHabits = mergeHabits(primary.sharedHabits, rel.sharedHabits, rel.updatedFloor ?? primary.updatedFloor);
+        }
+        if (!isFieldLocked(primary, 'secretsWithheld')) {
+          primary.secretsWithheld = dedupeStrings([...(primary.secretsWithheld || []), ...(rel.secretsWithheld || [])]);
+        }
+        if (!isFieldLocked(primary, 'debtsAndPromises')) {
+          primary.debtsAndPromises = dedupeStrings([...(primary.debtsAndPromises || []), ...(rel.debtsAndPromises || [])]);
+        }
       }
-      primary.openKnots = mergeKnotsWithInertia(primary.openKnots, rel.openKnots, rel.updatedFloor ?? primary.updatedFloor);
-      primary.sharedHabits = mergeHabits(primary.sharedHabits, rel.sharedHabits, rel.updatedFloor ?? primary.updatedFloor);
-      primary.secretsWithheld = dedupeStrings([...(primary.secretsWithheld || []), ...(rel.secretsWithheld || [])]);
-      primary.debtsAndPromises = dedupeStrings([...(primary.debtsAndPromises || []), ...(rel.debtsAndPromises || [])]);
       primary.lockedFields = dedupeStrings([...(primary.lockedFields || []), ...(rel.lockedFields || [])]);
       primary.fieldLockFloors = { ...(rel.fieldLockFloors || {}), ...(primary.fieldLockFloors || {}) };
       primary.userLocked = Boolean(primary.userLocked || rel.userLocked);

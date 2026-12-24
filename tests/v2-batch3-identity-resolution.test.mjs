@@ -118,3 +118,97 @@ describe('Batch 3 Task 1: Delta Peer Resolution, Rename-to-Alias, Role Persisten
     assert.notEqual(xiaosiRel.id, didiRel.id, 'colliding rel.id must be remapped');
   });
 });
+
+describe('Batch 3 Task 2: Complete mergePeerAliases Migration', () => {
+  it('rewrites obs.entityIds, lowers sourceFloor/lastReflectedFloor, merges dossier & appearanceHistory, redirects item.holder, and respects primary locks (Review Focus #4)', () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_b3_merge', boundChatId: 'chat_b3_merge' });
+    applyObserverDelta(ledger, 5, {
+      frame: 'present',
+      peerSignals: [
+        {
+          id: 'peer_shadow',
+          name: '黑衣跑腿人',
+          role: '暗线接头人',
+          appearance: '身着靛蓝短衫，左袖口有补丁',
+          summary: '常在城西药铺出没的跑腿少年',
+          currentMindset: '警惕',
+          currentLocationId: 'loc_west',
+        },
+      ],
+      observations: [
+        {
+          id: 'obs_shadow_5',
+          fact: '黑衣跑腿人在城西递给主角一张密纸。',
+          visibility: 'spoken',
+          knownBy: ['user', 'peer_shadow'],
+        },
+      ],
+      relations: [
+        {
+          fromId: 'peer_shadow',
+          toId: 'user',
+          label: '神秘线人',
+          surfaceAttitude: '疏离',
+          innerAttitude: '试探',
+        },
+      ],
+      worldUpdates: {
+        items: [{ id: 'itm_note', name: '密纸', status: 'held', owner: 'user', holder: 'peer_shadow' }],
+      },
+    });
+    ledger.peers.peer_shadow.lastReflectedFloor = 5;
+    ledger.peers.peer_shadow.appearanceHistory = [{ floor: 3, prevValue: '灰布旧袍' }];
+
+    applyObserverDelta(ledger, 50, {
+      frame: 'present',
+      peerSignals: [{ id: 'peer_real_didi', name: '林阿弟', tier: 'core' }],
+      relations: [
+        {
+          fromId: 'peer_real_didi',
+          toId: 'user',
+          label: '亲弟弟',
+          surfaceAttitude: '亲近',
+          userLocked: true,
+        },
+      ],
+    });
+    ledger.peers.peer_real_didi.lastReflectedFloor = 50;
+
+    // Verify obs_shadow_5 initially has entityId 'peer:peer_shadow'
+    const obsBefore = ledger.observations.find(o => o.id === 'obs_shadow_5');
+    assert.ok(obsBefore.entityIds.includes('peer:peer_shadow'));
+
+    const res = mergePeerAliases(ledger, 'peer_shadow', 'peer_real_didi');
+    assert.equal(res.merged, true);
+
+    const target = ledger.peers.peer_real_didi;
+    // 1. entityIds rewritten
+    assert.ok(obsBefore.entityIds.includes('peer:peer_real_didi'), 'obs.entityIds must rewrite peer:source to peer:target');
+    assert.ok(!obsBefore.entityIds.includes('peer:peer_shadow'), 'obs.entityIds must not retain merged peer:source');
+
+    // 2. sourceFloor & lastReflectedFloor lowered so truncate(30) does NOT delete target and Reflector does not skip source obs
+    assert.equal(target.sourceFloor, 5, 'target.sourceFloor must lower to min(50, 5) = 5');
+    assert.equal(target.lastReflectedFloor, 5, 'target.lastReflectedFloor must lower to min(50, 5) = 5');
+
+    // 3. Dossier fields & appearanceHistory merged into empty target fields
+    assert.equal(target.appearance, '身着靛蓝短衫，左袖口有补丁');
+    assert.equal(target.summary, '常在城西药铺出没的跑腿少年');
+    assert.equal(target.role, '暗线接头人');
+    assert.equal(target.currentLocationId, 'loc_west');
+    assert.equal(target.appearanceHistory.length, 1);
+
+    // 4. item.holder redirected
+    const note = ledger.worldState.items.find(i => i.id === 'itm_note');
+    assert.equal(note.holder, 'peer_real_didi');
+
+    // 5. Primary userLocked relation NOT overwritten by merged source relation
+    const rel = ledger.relations.find(r => r.fromId === 'peer_real_didi' && r.toId === 'user');
+    assert.equal(rel.label, '亲弟弟');
+    assert.equal(rel.surfaceAttitude, '亲近');
+    assert.equal(rel.innerAttitude, '', 'userLocked primary relation must not be mutated by source innerAttitude');
+
+    // 6. Truncating at floor 30 preserves target peer (because sourceFloor is now 5!)
+    truncateFromFloor(ledger, 30, { mode: 'delete' });
+    assert.ok(ledger.peers.peer_real_didi, 'target peer with merged sourceFloor=5 must survive truncate(30)');
+  });
+});
