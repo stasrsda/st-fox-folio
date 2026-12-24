@@ -76,10 +76,10 @@ import {
   DEFAULT_RERANKER_CONFIG,
   createReranker,
 } from './src/reranker.js';
-import { generateShortUid } from './src/message-key.js';
+import { generateShortUid, fnv1aHash } from './src/message-key.js';
 import { openWorkbenchModal } from './src/ui/workbench.js';
 import { mountHostUiEntries } from './src/ui/floating-orb.js';
-import { applyUiTheme, getCurrentUiThemeId } from './src/ui/themes.js';
+import { applyUiTheme, getCurrentUiThemeId, escapeHtml } from './src/ui/themes.js';
 
 export const SETTINGS_KEY_V2 = 'arcLedgerV2';
 export const LEGACY_SETTINGS_KEY = 'arcLedger';
@@ -1060,12 +1060,24 @@ export function createArcLedgerController({
       ...(Array.isArray(mvuEnv?.scriptSchemaKeys) ? mvuEnv.scriptSchemaKeys : []),
     ]));
 
+    const currChatLen = Array.isArray(ctx.chat) ? ctx.chat.length : 0;
+    const prevMirror = ledger.mvuMirror && typeof ledger.mvuMirror === 'object' ? ledger.mvuMirror : {};
+    const prevDeltasChatLen = Number.isFinite(prevMirror.deltasChatLen) ? prevMirror.deltasChatLen : -1;
+    const keepPrevDeltas =
+      deltas.length === 0 &&
+      currChatLen <= prevDeltasChatLen &&
+      Array.isArray(prevMirror.recentDeltas) &&
+      prevMirror.recentDeltas.length > 0;
+    const effectiveDeltas = deltas.length > 0 ? deltas : (keepPrevDeltas ? prevMirror.recentDeltas : []);
+    const effectiveDeltasChatLen = deltas.length > 0 ? currChatLen : (keepPrevDeltas ? prevDeltasChatLen : currChatLen);
+
     ledger.mvuMirror = {
       detected: Boolean(mvuEnv?.detected),
       source: mvuEnv?.source || 'none',
       statData: currStat || {},
       trackedKeys,
-      recentDeltas: deltas,
+      recentDeltas: effectiveDeltas,
+      deltasChatLen: effectiveDeltasChatLen,
       updatedAt: Date.now(),
     };
     return ledger.mvuMirror;
@@ -1628,10 +1640,13 @@ export function createArcLedgerController({
         }
       }
       const chatKey = String(ctx.chatId || activeChatId || activeLedger?.boundChatId || '');
+      const ledgerKey = String(activeLedger?.ledgerId || '');
+      const modeKey = String(runtimeStatus.effectiveReadMode || settings.readMode || '');
       const anchorFloor = anchorRow?.floor ?? -1;
+      const anchorMsg = anchorFloor >= 0 ? activeChat[anchorFloor] : null;
+      const anchorSwipeId = Number.isFinite(Number(anchorMsg?.swipe_id)) ? Math.floor(Number(anchorMsg.swipe_id)) : 0;
       const anchorText = String(anchorRow?.text || '').trim();
-      const archivedFloor = activeLedger?.lastArchivedFloor ?? -1;
-      return `${chatKey}|f:${anchorFloor}|a:${archivedFloor}|l:${anchorText.length}|${anchorText.slice(0, 600)}`;
+      return `${chatKey}|lg:${ledgerKey}|m:${modeKey}|f:${anchorFloor}|sw:${anchorSwipeId}|l:${anchorText.length}|h:${fnv1aHash(anchorText)}`;
     };
 
     const readCachedRecall = cacheKey => {
@@ -1655,7 +1670,8 @@ export function createArcLedgerController({
     };
 
     const writeCachedRecall = (cacheKey, briefing) => {
-      if (!briefing || briefing.aborted) return;
+      if (!briefing || briefing.aborted || briefing.timedOut) return;
+      if (briefing.status && briefing.status !== 'ok') return;
       const entry = { key: cacheKey, briefing, cachedAt: Date.now() };
       lastRecallCache = entry;
       try {
@@ -3298,7 +3314,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261224-6';
+  const UI_BUILD_ID = '20261224-7';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
