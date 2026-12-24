@@ -1,0 +1,15 @@
+# Batch 5: PPR Performance, Embedding/Reranker/Storage Hardening, Regex Safety & UI Cleanup Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task.
+
+**Goal:** Cut real-ledger PPR latency from `315ms` to `< 25ms`, fix Chinese number temporal false positives, fix `relatedExistingObservations` `topK` option, harden Embedding Recall (no hardcoded 768 dimensions, model/dim metadata, GC, cosine floor), fix `reranker.js` AbortSignal crash, prevent Decision Router from clobbering Cross-Encoder Reranker, exclude `embeddingIndex`/`staticPrefixSnapshot` from `undoBuffer`, harden `storage-adapter.js` (IDB reconnect, `cache: 'no-store'`, strip volatile fields from hash, same-floor conflict reduction), fix `regex-cleaner.js` story-wiping regexes, fix optional-slot「测试连接」UI, and remove dead v0.5 files from `PLUGIN_ASSET_FILES`.
+
+**Tech Stack:** Pure Vanilla ESM (Node `node --test`, zero dependencies).
+
+## Review Focus
+
+1. **PPR clique elimination & temporal regex precision:** `peerPostings` capped at `df <= max(4, ceil(0.25 * N))`, duplicate `peer:*` edges skipped in `entityPostings`, `MAX_CLIQUE` capped at `40` (bringing 203-floor real-ledger latency from `315ms` down to `< 25ms`); `"十二两银子"` / `"十五岁"` / `"三十步"` must NOT trigger temporal boost.
+2. **Embedding Recall metadata, GC, cosine floor, & no hardcoded 768:** `DEFAULT_EMBEDDING_RECALL_CONFIG.dimensions = null` (omitted from OpenAI payload unless explicitly configured); `indexRecords` stores `_meta: { provider, model, dim }` and resets incompatible vectors on model/dim switch while GC-ing removed IDs; `searchTopK` filters `score < minScore` (`0.15`).
+3. **Reranker abort safety & no Decision Router overwrite:** `reranker.rerankCandidates` returns `{ ok: false, applied: false, aborted: true }` cleanly on abort without throwing `TypeError`; `executeSearchLedger` skips `decisionRouter.rerankArchived` when `usedCrossEncoderRerank === true` (and when `!query` or `!includeArchived` or `candidates.length <= 1`), and applies `rerankRes.scores` when it does run.
+4. **`undoBuffer` lean clone & `storage-adapter.js` sync hygiene:** `cloneLedgerStateForUndo` excludes `embeddingIndex` and `staticPrefixSnapshot`; `computeContentHash` excludes `sessionToken`, `staticPrefixSnapshot`, and `mvuMirror.updatedAt`; `fetchRemoteLedger` passes `cache: 'no-store'`; same-floor `lFloor === rFloor` resolves by newer `updatedAt` instead of false conflict; IDB resets `dbPromise = null` on `onclose`/`onversionchange`/error.
+5. **Regex safety & UI/Host contracts:** `img_inline` never swallows prose between `<img src="a.png">` and a later `</img>`; `cot` uses `\1` backreference; bilingual `<ta_source>` strip runs AFTER `<think>` stripping; `modals-api.js` `forProbeOnly` enables optional slot for testing and formats error objects cleanly; `PLUGIN_ASSET_FILES` drops dead `fold-engine.js` & `maintenance.js`; build bumped to `20261224-10`.

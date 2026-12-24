@@ -75,6 +75,13 @@ function computeContentHash(ledger) {
   delete canonical.updatedAt;
   delete canonical.embeddingIndex;
   delete canonical.undoBuffer;
+  delete canonical.sessionToken;
+  delete canonical.staticPrefixSnapshot;
+  if (canonical.mvuMirror && typeof canonical.mvuMirror === 'object') {
+    const cleanMvu = { ...canonical.mvuMirror };
+    delete cleanMvu.updatedAt;
+    canonical.mvuMirror = cleanMvu;
+  }
   return fnv1aHash(stableStringify(canonical));
 }
 
@@ -186,9 +193,21 @@ function createNativeIdbBackend() {
             db.createObjectStore(TEMPLATE_STORE);
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onclose = () => { dbPromise = null; };
+          db.onversionchange = () => {
+            try { db.close(); } catch { /* ignore */ }
+            dbPromise = null;
+          };
+          resolve(db);
+        };
+        req.onerror = () => {
+          dbPromise = null;
+          resolve(null);
+        };
       } catch {
+        dbPromise = null;
         resolve(null);
       }
     });
@@ -212,7 +231,10 @@ function createNativeIdbBackend() {
       const result = await operation(store);
       await txDone;
       return result;
-    } catch {
+    } catch (err) {
+      if (err?.name === 'InvalidStateError') {
+        dbPromise = null;
+      }
       return fallbackOp();
     }
   }
@@ -344,6 +366,7 @@ export function createStorageAdapter({
     try {
       const res = await fetchFn(`/user/files/${encodeURIComponent(fileName)}`, {
         method: 'GET',
+        cache: 'no-store',
         headers: buildHeaders(),
       });
       if (!res || !res.ok) return null;
@@ -473,8 +496,8 @@ export function createStorageAdapter({
     const lFloor = Number(localLedger.lastArchivedFloor ?? -1);
     const rFloor = Number(remoteLedger.lastArchivedFloor ?? -1);
 
-    const localStrictlyDominates = lTime > rTime && lFloor > rFloor;
-    const remoteStrictlyDominates = rTime > lTime && rFloor > lFloor;
+    const localStrictlyDominates = (lTime > rTime && lFloor >= rFloor);
+    const remoteStrictlyDominates = (rTime > lTime && rFloor >= lFloor);
 
     if (localStrictlyDominates) {
       return { status: 'ok', ledger: localLedger, localLedger, remoteLedger, ref };

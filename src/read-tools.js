@@ -815,6 +815,8 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
 
   let usedDecisionRerank = false;
   if (
+    !usedCrossEncoderRerank &&
+    query &&
     sortedCandidates.length > 0 &&
     decisionRouter &&
     typeof decisionRouter.isEnabled === 'function' &&

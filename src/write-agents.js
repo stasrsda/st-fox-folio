@@ -597,7 +597,7 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
   if (Array.isArray(ledger?.observations) && ledger.observations.length > 0 && annotatedText) {
     try {
       const hits = hybridLocalRetrieveObservations(annotatedText.slice(0, 1200), ledger, {
-        limit: 5,
+        topK: 5,
         includeArchived: false,
       });
       for (const h of hits) pushRelatedObs(h?.obs || h);

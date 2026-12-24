@@ -282,7 +282,7 @@ const EARLIER_TEMPORAL_CUES_EN = ['days ago', 'last month', 'back then', 'years 
 const GENERAL_TEMPORAL_PATTERNS = [
   /[一二三四五六七八九十\d]+[天日周月年](?:前|后)/g,
   /第[一二三四五六七八九十\d]+[天日章幕回]/g,
-  /(?:初[一二三四五六七八九十]|十[一二三四五六七八九]|廿[一二三四五六七八九]|三十)/g,
+  /(?:初[一二三四五六七八九十]|(?:正月|腊月|冬月|[一二三四五六七八九十]{1,2}月)(?:十[一二三四五六七八九]|廿[一二三四五六七八九]|三十)|(?:十[一二三四五六七八九]|廿[一二三四五六七八九]|三十)(?:日|号|夜|晚|晨|午|夕))/g,
 ];
 
 const ENGLISH_CUE_REGEX_CACHE = new Map(
@@ -903,6 +903,10 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   }
 
   // 1. Tokenize candidate observations and compute corpus DF / avgdl for BM25
+  const queryEntityNames = new Set();
+  for (const ent of entityNames) {
+    if (queryTermWeights.has(ent)) queryEntityNames.add(ent);
+  }
   const docTf = new Array(N);
   const docTokenSets = new Array(N);
   const docLengths = new Array(N);
@@ -938,7 +942,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
       ? obs.verifiedQuotes.map(q => (q && typeof q.text === 'string' ? q.text : '')).join(' ')
       : '';
     const docText = `${obs.fact || ''} ${obs.storyTime || ''} ${obs.category || ''} ${quoteText} ${peerNames.join(' ')}`;
-    const { tf, totalTokens } = tokenizeWithTermFreq(docText, entityNames);
+    const { tf, totalTokens } = tokenizeWithTermFreq(docText, queryEntityNames);
 
     docTf[i] = tf;
     docTokenSets[i] = new Set(tf.keys());
@@ -1045,6 +1049,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
         }
       }
       for (const ek of entKeys) {
+        if (ek.startsWith('peer:')) continue; // Already indexed via peerPostings; avoid duplicate hub edges
         let list = entityPostings.get(ek);
         if (!list) {
           list = [];
@@ -1054,46 +1059,36 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
       }
     }
 
-    const edgeMaps = Array.from({ length: N }, () => new Map());
-    const addEdge = (u, v, delta) => {
-      if (u === v || delta <= 0) return;
-      edgeMaps[u].set(v, (edgeMaps[u].get(v) || 0) + delta);
-      edgeMaps[v].set(u, (edgeMaps[v].get(u) || 0) + delta);
+    // True O(sum(d)) Bipartite PPR (Obs <-> RareTerm / Entity / Peer + direct causal edges)
+    // Eliminates O(d^2) clique blowup and naturally damps high-degree hub entities via 1 / deg.
+    const hyperEdges = [];
+    const nodeOutWeight = new Float64Array(N);
+
+    const registerHyperEdge = (list, baseWeight) => {
+      if (!Array.isArray(list) || list.length < 2) return;
+      const w = baseWeight / list.length;
+      if (w <= 0) return;
+      hyperEdges.push({ nodes: list, w });
+      for (let k = 0; k < list.length; k++) {
+        nodeOutWeight[list[k]] += w;
+      }
     };
 
-    const MAX_CLIQUE = 200;
     for (const list of rarePostings.values()) {
-      const bounded = list.length > MAX_CLIQUE ? list.slice(-MAX_CLIQUE) : list;
-      for (let a = 0; a < bounded.length; a++) {
-        for (let c = a + 1; c < bounded.length; c++) {
-          addEdge(bounded[a], bounded[c], 1.0);
-        }
-      }
+      registerHyperEdge(list, 1.0);
     }
-
-    // Bipartite Entity-Event bridges (stronger weight 1.4 for shared rare locations/factions/items/peers)
     for (const list of entityPostings.values()) {
-      if (list.length < 2 || list.length > Math.max(rareDfCap * 2, 12)) continue;
-      const bounded = list.length > MAX_CLIQUE ? list.slice(-MAX_CLIQUE) : list;
-      for (let a = 0; a < bounded.length; a++) {
-        for (let c = a + 1; c < bounded.length; c++) {
-          addEdge(bounded[a], bounded[c], 1.4);
-        }
+      if (list.length <= Math.max(rareDfCap * 2, 16)) {
+        registerHyperEdge(list, 1.4);
       }
     }
-
     for (const list of peerPostings.values()) {
-      const bounded = list.length > MAX_CLIQUE ? list.slice(-MAX_CLIQUE) : list;
-      for (let a = 0; a < bounded.length; a++) {
-        for (let c = a + 1; c < bounded.length; c++) {
-          addEdge(bounded[a], bounded[c], 0.5);
-        }
-      }
+      registerHyperEdge(list, 0.5);
     }
 
     // Explicit causal edges (causedBy / leadsTo) get strong bidirectional weight
-    // so hitting a consequence reliably surfaces its root cause even with 0 lexical overlap.
     const CAUSAL_EDGE_WEIGHT = 2.6;
+    const causalAdj = Array.from({ length: N }, () => []);
     for (let i = 0; i < N; i++) {
       const obs = candidates[i];
       const links = [
@@ -1104,7 +1099,10 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
         if (typeof refId !== 'string') continue;
         const targetIdx = obsIdToIdx.get(refId.trim());
         if (targetIdx === undefined || targetIdx === i) continue;
-        addEdge(i, targetIdx, CAUSAL_EDGE_WEIGHT);
+        causalAdj[i].push(targetIdx);
+        causalAdj[targetIdx].push(i);
+        nodeOutWeight[i] += CAUSAL_EDGE_WEIGHT;
+        nodeOutWeight[targetIdx] += CAUSAL_EDGE_WEIGHT;
         if (lexicalScores[i] > 0 || lexicalScores[targetIdx] > 0) {
           causalLinked[i] = true;
           causalLinked[targetIdx] = true;
@@ -1112,42 +1110,59 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
       }
     }
 
-    const adj = new Array(N);
-    const outWeight = new Array(N).fill(0);
+    const teleport = new Float64Array(N);
+    let rank = new Float64Array(N);
     for (let i = 0; i < N; i++) {
-      const topEdges = Array.from(edgeMaps[i].entries())
-        .filter(([, w]) => Number.isFinite(w) && w > 0)
-        .sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0] - b[0]))
-        .slice(0, 12);
-      adj[i] = topEdges.map(([to, weight]) => ({ to, weight }));
-      let sumW = 0;
-      for (const e of adj[i]) sumW += e.weight;
-      outWeight[i] = sumW;
+      const t = lexicalScores[i] / sumLex;
+      teleport[i] = t;
+      rank[i] = t;
     }
 
-    const teleport = lexicalScores.map(v => v / sumLex);
-    let rank = [...teleport];
     const alpha = 0.15;
-    const iterations = 12;
+    const oneMinusAlpha = 1 - alpha;
+    const iterations = 10;
 
     for (let iter = 0; iter < iterations; iter++) {
-      const nextRank = new Array(N);
-      for (let v = 0; v < N; v++) {
-        nextRank[v] = alpha * teleport[v];
-      }
+      const nextRank = new Float64Array(N);
+      const scaledShare = new Float64Array(N);
       for (let u = 0; u < N; u++) {
+        nextRank[u] = alpha * teleport[u];
         const ru = rank[u];
         if (ru <= 0) continue;
-        if (outWeight[u] > 0) {
-          const share = ((1 - alpha) * ru) / outWeight[u];
-          for (const { to, weight } of adj[u]) {
-            nextRank[to] += share * weight;
-          }
+        if (nodeOutWeight[u] > 0) {
+          scaledShare[u] = (oneMinusAlpha * ru) / nodeOutWeight[u];
         } else {
-          // Self-loop preserves total probability mass on isolated nodes
-          nextRank[u] += (1 - alpha) * ru;
+          nextRank[u] += oneMinusAlpha * ru;
         }
       }
+
+      // Bipartite pass: Obs -> HyperEdge -> Obs in O(sum(d))
+      for (let h = 0; h < hyperEdges.length; h++) {
+        const { nodes, w } = hyperEdges[h];
+        const deg = nodes.length;
+        let mass = 0;
+        for (let k = 0; k < deg; k++) {
+          mass += scaledShare[nodes[k]];
+        }
+        if (mass <= 0) continue;
+        const perNode = (mass * w) / deg;
+        for (let k = 0; k < deg; k++) {
+          nextRank[nodes[k]] += perNode;
+        }
+      }
+
+      // Sparse causal edges pass
+      for (let u = 0; u < N; u++) {
+        const su = scaledShare[u];
+        if (su <= 0) continue;
+        const targets = causalAdj[u];
+        if (targets.length === 0) continue;
+        const contrib = su * CAUSAL_EDGE_WEIGHT;
+        for (let k = 0; k < targets.length; k++) {
+          nextRank[targets[k]] += contrib;
+        }
+      }
+
       rank = nextRank;
     }
 

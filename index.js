@@ -3356,7 +3356,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261224-9';
+  const UI_BUILD_ID = '20261224-10';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -3371,11 +3371,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     'src/decision-router.js',
     'src/diag-logger.js',
     'src/embedding-recall.js',
-    'src/fold-engine.js',
     'src/ledger-store.js',
     'src/llm-agents.js',
     'src/local-search.js',
-    'src/maintenance.js',
     'src/message-key.js',
     'src/mvu-bridge.js',
     'src/native-tools-bridge.js',

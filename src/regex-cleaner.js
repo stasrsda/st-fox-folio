@@ -16,7 +16,7 @@ const BUILTIN_STRIP_RULES = [
   { name: 'think', regex: /<think(?:\s[^>]*)?>[\s\S]*?<\/think\s*>/gi },
   { name: 'thinking', regex: /<thinking(?:\s[^>]*)?>[\s\S]*?<\/thinking\s*>/gi },
   { name: 'thought', regex: /<thought(?:\s[^>]*)?>[\s\S]*?<\/thought\s*>/gi },
-  { name: 'cot', regex: /<(?:cot|[a-zA-Z0-9_]+_cot)(?:\s[^>]*)?>[\s\S]*?<\/(?:cot|[a-zA-Z0-9_]+_cot)\s*>/gi },
+  { name: 'cot', regex: /<(cot|[a-zA-Z0-9_]+_cot)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi },
   // Unclosed native thinking block truncated right before TRANS-AM story tags
   { name: 'think_unclosed', regex: /<(?:thinking|think|thought|cot|[a-zA-Z0-9_]+_cot)\b[^>]*>(?:(?!(?:<(?:ta|tw)_(?:plan|source|zh|time|status|npc_inner|hub|record|choices|resolve)\b))[\s\S])*?(?=<(?:ta|tw)_(?:plan|source|zh|time|status|npc_inner|hub|record|choices|resolve)\b)/gi },
   { name: 'UpdateVariable', regex: /<UpdateVariable(?:\s[^>]*)?>[\s\S]*?<\/UpdateVariable\s*>/gi },
@@ -35,7 +35,7 @@ const BUILTIN_STRIP_RULES = [
   // Bilingual foreign dialogue duplicate (keep ta_speech_zh, drop ta_speech_src)
   { name: 'ta_speech_src', regex: /<(?:ta|tw)_speech_src\b[^>]*>[\s\S]*?<\/(?:ta|tw)_speech_src\s*>/gi },
   // Character card inline portrait tags
-  { name: 'img_inline', regex: /<img(?:\s[^>]*)?>[\s\S]*?<\/img\s*>|<img\b[^>]*\/?>/gi },
+  { name: 'img_inline', regex: /<img\s*>[^<>\n"'“”]{1,48}<\/img\s*>|<img\b[^>]*\/?>|<\/img\s*>/gi },
   // TRANS-AM rendered HTML fold wrappers (if markdownOnly regex already ran)
   { name: 'transam_details', regex: /<details\b[^>]*class="[^"]*transam-fold[^"]*"[^>]*>[\s\S]*?<\/details\s*>/gi },
   // TRANS-AM self-correction/censorship brackets
@@ -65,18 +65,19 @@ export function stripTransAmAndMetaMarkup(input) {
     stripped.add('distorted_tag');
   }
 
-  // 2. In bilingual mode (both <ta_source> and <ta_zh> exist), drop duplicate foreign <ta_source> block
-  if (HAS_ZH_TAG_RE.test(text)) {
-    const res = stripWithPattern(text, BILINGUAL_SOURCE_BLOCK_RE);
-    text = res.text;
-    if (res.matched) stripped.add('ta_source');
-  }
-
-  // 3. Strip all meta / COT / panel / choice / portrait blocks (tag + content)
+  // 2. Strip all meta / COT / panel / choice / portrait blocks (tag + content) BEFORE bilingual check
+  //    so thinking blocks mentioning <ta_zh> never falsely strip monolingual <ta_source> story prose.
   for (const rule of BUILTIN_STRIP_RULES) {
     const res = stripWithPattern(text, rule.regex);
     text = res.text;
     if (res.matched) stripped.add(rule.name);
+  }
+
+  // 3. In bilingual mode (both <ta_source> and <ta_zh> exist), drop duplicate foreign <ta_source> block
+  if (HAS_ZH_TAG_RE.test(text)) {
+    const res = stripWithPattern(text, BILINGUAL_SOURCE_BLOCK_RE);
+    text = res.text;
+    if (res.matched) stripped.add('ta_source');
   }
 
   // 4. Unwrap remaining TRANS-AM / bbs_start wrapper shells (ta_zh, ta_time, ta_speech_zh, ta_inner, stray closing tags)

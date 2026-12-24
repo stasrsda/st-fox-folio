@@ -1007,7 +1007,7 @@ function recomputeLastArchivedFloor(ledger, maxAllowed = Infinity) {
 function cloneLedgerStateForUndo(ledger) {
   const copy = {};
   for (const key of Object.keys(ledger)) {
-    if (key === 'undoBuffer') continue;
+    if (key === 'undoBuffer' || key === 'embeddingIndex' || key === 'staticPrefixSnapshot') continue;
     copy[key] = deepClone(ledger[key]);
   }
   return copy;

@@ -27,7 +27,7 @@ export const DEFAULT_EMBEDDING_RECALL_CONFIG = Object.freeze({
   baseUrl: '',
   apiKey: '',
   model: 'gemini-embedding-001',
-  dimensions: 768,
+  dimensions: null,
   strictHaltOnError: false,
   timeoutMs: 600000,
 });
@@ -300,27 +300,42 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
     },
 
     async indexRecords(records = [], { existingStore = {}, isBackfill = false, signal } = {}) {
-      const store = cloneExistingStore(existingStore);
+      const curProvider = resolveEmbeddingProvider(cfg);
+      const curModel = String(cfg.model || '').trim();
+      const prevMeta = existingStore && typeof existingStore === 'object' ? existingStore._meta : null;
+      const metaMismatch = Boolean(
+        prevMeta &&
+        ((prevMeta.provider && prevMeta.provider !== curProvider) ||
+          (prevMeta.model && curModel && prevMeta.model !== curModel)),
+      );
+      const prevStore = metaMismatch ? {} : cloneExistingStore(existingStore);
       if (!isEnabled() || !Array.isArray(records) || records.length === 0) {
-        return store;
+        return prevStore;
       }
 
+      // Build GC-clean store containing only active record IDs
+      const store = {};
       const pending = [];
+      let detectedDim = Number.isFinite(prevMeta?.dim) ? prevMeta.dim : null;
+
       for (const rec of records) {
         if (!rec || typeof rec !== 'object') continue;
         const id = typeof rec.id === 'string' ? rec.id.trim() : '';
         const text = String(rec.text ?? rec.fact ?? rec.summary ?? rec.content ?? '').trim();
-        if (!id || !text) continue;
+        if (!id || !text || id === '_meta') continue;
 
         const textHash = fnv1aHash(text);
-        const existing = store[id];
+        const existing = prevStore[id];
         if (existing && existing.textHash === textHash && isValidVector(existing.vec)) {
+          store[id] = existing;
+          if (!detectedDim) detectedDim = existing.vec.length;
           continue;
         }
         pending.push({ id, text, textHash });
       }
 
       if (pending.length === 0) {
+        store._meta = { provider: curProvider, model: curModel, dim: detectedDim };
         return store;
       }
 
@@ -332,7 +347,7 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
             isBackfill,
             signal,
             buildFallback: (diag, extra) =>
-              attachNonEnumerableMeta(cloneExistingStore(store), {
+              attachNonEnumerableMeta(cloneExistingStore(prevStore), {
                 fallback: true,
                 error: diag,
                 aborted: extra?.aborted,
@@ -343,17 +358,20 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
           return batchRes.result;
         }
         chunk.forEach((item, idx) => {
+          const vec = batchRes.vectors[idx];
+          if (Array.isArray(vec) && vec.length > 0 && !detectedDim) detectedDim = vec.length;
           store[item.id] = {
-            vec: batchRes.vectors[idx],
+            vec,
             textHash: item.textHash,
           };
         });
       }
 
+      store._meta = { provider: curProvider, model: curModel, dim: detectedDim };
       return store;
     },
 
-    async searchTopK(queryText = '', vectorStore = {}, { topK = 30, signal } = {}) {
+    async searchTopK(queryText = '', vectorStore = {}, { topK = 30, minScore = 0.15, signal } = {}) {
       const cleanQuery = String(queryText ?? '').trim();
       if (!isEnabled() || !cleanQuery || !vectorStore || typeof vectorStore !== 'object') {
         return [];
@@ -362,7 +380,7 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
       const entries = vectorStore instanceof Map
         ? Array.from(vectorStore.entries())
         : Object.entries(vectorStore);
-      const validEntries = entries.filter(([id, entry]) => Boolean(id) && isValidVector(entry?.vec));
+      const validEntries = entries.filter(([id, entry]) => Boolean(id) && id !== '_meta' && isValidVector(entry?.vec));
       if (validEntries.length === 0) {
         return [];
       }
@@ -383,12 +401,14 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
 
       const queryVec = queryRes.vectors[0];
       const limit = Number.isFinite(Number(topK)) && Number(topK) > 0 ? Math.floor(Number(topK)) : 30;
+      const floorScore = Number.isFinite(Number(minScore)) ? Number(minScore) : 0.15;
 
       return validEntries
         .map(([id, entry]) => ({
           id,
           score: cosineSimilarity(queryVec, entry.vec),
         }))
+        .filter(item => item.score >= floorScore)
         .sort((a, b) => {
           if (b.score !== a.score) return b.score - a.score;
           return a.id.localeCompare(b.id);

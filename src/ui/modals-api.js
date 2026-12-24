@@ -570,7 +570,7 @@ export function openApiSlotModal({
     const prev = controller.getSettings();
     const safeOptionalEnabled = (prevEnabled) => {
       if (!forProbeOnly) return draftEnabled;
-      return (formVals.baseUrl && formVals.apiKey) ? prevEnabled : false;
+      return Boolean(formVals.baseUrl) ? true : prevEnabled;
     };
     if (slotId === 'main') {
       return {
@@ -821,9 +821,12 @@ export function openApiSlotModal({
         }
         try {
           const res = await controller.testSlotConnection(def.testSlotKey);
+          const errText = typeof res?.error === 'string'
+            ? res.error
+            : (res?.error?.message || res?.message || '未知错误');
           statusMsg = res?.ok
             ? `✅ 连接成功${res.latencyMs ? `（${res.latencyMs}ms）` : ''}${res.sample ? ` · ${res.sample}` : ''}`
-            : `❌ 连接失败：${res?.error || '未知错误'}`;
+            : `❌ 连接失败：${errText}`;
         } catch (err) {
           statusMsg = `❌ 测试异常：${err?.message || err}`;
         } finally {

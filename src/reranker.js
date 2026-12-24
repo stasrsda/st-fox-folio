@@ -149,6 +149,9 @@ export function createReranker(config = {}, deps = {}) {
       fetchImpl,
     });
 
+    if (req.aborted) {
+      return { ...fallbackOut, aborted: true };
+    }
     if (!req.ok) {
       return resolveSlotFailure({
         diag: req.diagnostic,
