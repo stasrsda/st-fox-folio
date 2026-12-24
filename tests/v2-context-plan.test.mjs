@@ -8,6 +8,8 @@ import {
   compileDynamicInjection,
 } from '../src/compiler.js';
 import { createEmptyLedger, applyObserverDelta } from '../src/ledger-store.js';
+import { createArcLedgerController } from '../index.js';
+import { createStorageAdapter } from '../src/storage-adapter.js';
 
 describe('computeContextPlan & Coverage Invariant', () => {
   it('forces static refresh when snapshot is empty but lastArchivedFloor >= 0 (Review Focus #1)', () => {
@@ -231,5 +233,90 @@ describe('Compiler Guardrails (Task 2)', () => {
     });
     assert.ok(dynFull.text.includes('#38楼'), 'dynamicMinFloor=38 must bridge floor 38 even though checkpointFloor=40');
     assert.ok(!dynFull.text.includes('#37楼'), 'floor 37 below dynamicMinFloor must not be included');
+  });
+});
+
+describe('Host & Store ContextPlan Wiring (Task 3)', () => {
+  it('applyObserverDelta invalidates staticPrefixSnapshot when a transient peer promotes to recurring', () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_promo', boundChatId: 'chat_promo' });
+    applyObserverDelta(ledger, 1, {
+      frame: 'present',
+      peerSignals: [{ id: 'peer_new', name: '张掌柜', tier: 'transient' }],
+    });
+    assert.equal(ledger.peers.peer_new.tier, 'transient');
+    ledger.staticPrefixSnapshot = { text: '<arc_ledger_static>old</arc_ledger_static>', checkpointFloor: 1, tokenEstimate: 100 };
+
+    // Second interaction promotes transient -> recurring
+    applyObserverDelta(ledger, 2, {
+      frame: 'present',
+      peerSignals: [{ id: 'peer_new', name: '张掌柜' }],
+    });
+    assert.equal(ledger.peers.peer_new.tier, 'recurring');
+    assert.equal(ledger.staticPrefixSnapshot, null, 'promotion must invalidate staticPrefixSnapshot');
+  });
+
+  it('onGenerateInterceptor enforces ContextPlan: refreshes empty snapshot and clamps auto-hide <= staticObsCutoff', async () => {
+    const chat = Array.from({ length: 30 }, (_, i) => ({
+      name: i % 2 === 0 ? '苏婉' : '陆沉',
+      is_user: i % 2 === 1,
+      mes: `第${i}楼剧情正文内容，记录了双方在药铺里的对话与行动。`,
+    }));
+    const prompts = new Map();
+    const ctx = {
+      chatId: 'chat_cp_wire',
+      characterId: 0,
+      groupId: null,
+      name1: '陆沉',
+      name2: '苏婉',
+      maxContext: 32000,
+      characters: [{ name: '苏婉', description: '药铺掌柜' }],
+      extensionSettings: {},
+      chatMetadata: {},
+      chat,
+      setExtensionPrompt(key, value, position, depth, scan, role) {
+        prompts.set(key, { value, position, depth, scan, role });
+      },
+      saveSettingsDebounced() {},
+      saveMetadataDebounced() {},
+      saveChat() {},
+    };
+    const storage = createStorageAdapter({
+      fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+      debounceMs: 0,
+    });
+    const controller = createArcLedgerController({ getContext: () => ctx, storageAdapter: storage });
+    controller.updateSettings({
+      readMode: 'pure_wide_prefix',
+      autoArchiveEnabled: false,
+      autoHideArchivedFloors: true,
+      keepRecentVisibleFloors: 16,
+      recentWindow: 20, // Deliberately > keepRecentVisibleFloors (Review Focus #3)
+      rawFloorRecallEnabled: false,
+    });
+    await controller.onChatChanged();
+    const ledger = controller.getActiveLedger();
+    for (let f = 0; f <= 26; f++) {
+      applyObserverDelta(ledger, f, {
+        frame: 'present',
+        peerSignals: f === 0 ? [{ id: 'peer_su', name: '苏婉', tier: 'core' }] : [],
+        observations: [{ id: `obs_${f}`, fact: `第${f}楼事件`, visibility: 'spoken', knownBy: ['user', 'peer_su'] }],
+      });
+    }
+    // Simulate frozen empty snapshot from Turn 1
+    ledger.staticPrefixSnapshot = { text: '', checkpointFloor: -1, tokenEstimate: 0 };
+
+    await controller.onGenerateInterceptor(chat, 32000, () => {}, 'normal');
+
+    const staticPrompt = prompts.get('arc_ledger_static')?.value || '';
+    assert.ok(staticPrompt.includes('苏婉'), 'empty snapshot must be refreshed into non-empty static prefix');
+    assert.equal(ledger.staticPrefixSnapshot.checkpointFloor, 26);
+
+    // staticObsCutoff = 26 - 20 = 6. Naive hide would be min(26, 29 - 16) = 13.
+    // ContextPlan must clamp hidden floors strictly to <= 6!
+    const hiddenFloors = chat
+      .map((m, idx) => (m.is_system && m.extra?.foxfolioAutoHidden ? idx : -1))
+      .filter(idx => idx >= 0);
+    assert.ok(hiddenFloors.length > 0, 'floors 1..6 should be hidden');
+    assert.equal(Math.max(...hiddenFloors), 6, 'auto-hide must clamp to staticObsCutoff (6), never creating a black hole');
   });
 });

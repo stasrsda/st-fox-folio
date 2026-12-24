@@ -2080,7 +2080,10 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
   }
 
   // 6. Auto-promotion check
-  evaluatePeerPromotions(ledger);
+  const promotedPeers = evaluatePeerPromotions(ledger);
+  if (promotedPeers.length > 0) {
+    ledger.staticPrefixSnapshot = null;
+  }
 
   // 6b. Enrich entityIds on observations touched in this delta after worldUpdates have been applied
   for (const obs of ledger.observations) {

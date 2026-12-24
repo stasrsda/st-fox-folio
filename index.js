@@ -8,6 +8,7 @@
 
 import { cleanChatRange, cleanFloorText, loadNativeRegexEngine, stripLeakedMarkupTags, collectSafeHostStripScripts } from './src/regex-cleaner.js';
 import { createDiagnosticLogger } from './src/diag-logger.js';
+import { computeLedgerContextPlan } from './src/context-plan.js';
 import { buildRelationGraphView } from './src/relation-graph.js';
 import { createStorageAdapter } from './src/storage-adapter.js';
 import {
@@ -1112,14 +1113,25 @@ export function createArcLedgerController({
     }
   }
 
-  function syncAutoHiddenFloors(ctx, ledger) {
+  function syncAutoHiddenFloors(ctx, ledger, { maxHideFloorOverride = null } = {}) {
     const settings = getSettings();
     if (settings.autoHideArchivedFloors !== true || !ctx || ctx.groupId || !Array.isArray(ctx.chat) || !ledger) {
       return { hiddenCount: 0, restoredCount: 0 };
     }
     const keepRecent = Math.max(4, Math.min(100, Math.floor(Number(settings.keepRecentVisibleFloors) || 16)));
     const lastArchived = Number.isInteger(ledger.lastArchivedFloor) ? ledger.lastArchivedFloor : -1;
-    const maxHideFloor = Math.min(lastArchived, ctx.chat.length - 1 - keepRecent);
+    let maxHideFloor;
+    if (Number.isFinite(maxHideFloorOverride)) {
+      maxHideFloor = Math.floor(Number(maxHideFloorOverride));
+    } else {
+      const plan = computeLedgerContextPlan(ledger, {
+        chatLength: ctx.chat.length,
+        recentWindow: settings.recentWindow ?? 12,
+        autoHideArchivedFloors: true,
+        keepRecentVisibleFloors: keepRecent,
+      });
+      maxHideFloor = plan.maxHideFloor;
+    }
     let hiddenCount = 0;
     let restoredCount = 0;
 
@@ -1711,9 +1723,18 @@ export function createArcLedgerController({
         : settings.readMode;
     runtimeStatus.effectiveReadMode = effectiveMode;
 
-    // Step 4: Frozen Static Prefix (byte-identical between Reflector cycles)
+    // Step 4: Unified ContextPlan + Frozen Static Prefix (zero-gap coverage invariant)
     const staticOpts = getStaticCompileOptions(activeLedger);
-    const { snapshot } = getOrRefreshStaticPrefix(activeLedger, staticOpts);
+    const contextPlan = computeLedgerContextPlan(activeLedger, {
+      chatLength: activeChat.length,
+      recentWindow: staticOpts.recentWindow,
+      autoHideArchivedFloors: settings.autoHideArchivedFloors === true,
+      keepRecentVisibleFloors: settings.keepRecentVisibleFloors ?? 16,
+    });
+    const { snapshot } = getOrRefreshStaticPrefix(activeLedger, {
+      ...staticOpts,
+      ...(contextPlan.needsStaticRefresh ? { forceRefresh: true } : {}),
+    });
 
     // Step 5: Mode 2 Hybrid Subagent (+ optional Decision Router & Embedding Recall)
     // Reuses cached briefing on 503 retry for the identical user turn.
@@ -1862,7 +1883,7 @@ export function createArcLedgerController({
     }
 
     if (settings.autoHideArchivedFloors === true) {
-      syncAutoHiddenFloors(ctx, activeLedger);
+      syncAutoHiddenFloors(ctx, activeLedger, { maxHideFloorOverride: contextPlan.maxHideFloor });
     }
 
     // Step 6: Compile Volatile @D1 Dynamic Injection & inject via setExtensionPrompt
@@ -1878,6 +1899,7 @@ export function createArcLedgerController({
         mutateHabitCooldown: true,
         recordRecalls: true,
         recentWindow: settings.recentWindow ?? 12,
+        dynamicMinFloor: contextPlan.dynamicMinFloor,
         enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
         enableConsistencyLinter: settings.consistencyLinterEnabled !== false,
         enableVoiceAnchors: settings.voiceAnchorsEnabled !== false,
@@ -1918,6 +1940,15 @@ export function createArcLedgerController({
       subagentRan: Boolean(subagentBriefing),
       subagentItems: Array.isArray(subagentBriefing?.items) ? subagentBriefing.items.length : 0,
       subagentSteps: Array.isArray(subagentBriefing?.trace) ? subagentBriefing.trace.length : 0,
+      contextPlan: {
+        needsStaticRefresh: contextPlan.needsStaticRefresh,
+        refreshReasons: contextPlan.refreshReasons,
+        effectiveCheckpointFloor: contextPlan.effectiveCheckpointFloor,
+        staticObsCutoff: contextPlan.staticObsCutoff,
+        maxHideFloor: contextPlan.maxHideFloor,
+        dynamicMinFloor: contextPlan.dynamicMinFloor,
+        uncoveredCount: contextPlan.uncoveredArchivedFloors.length,
+      },
     });
     emitStatusChange();
   }
@@ -3253,7 +3284,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261224-5';
+  const UI_BUILD_ID = '20261224-6';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -3264,6 +3295,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     'assets/ui-banner-sakura.jpg',
     'src/compiler.js',
     'src/consistency-linter.js',
+    'src/context-plan.js',
     'src/decision-router.js',
     'src/diag-logger.js',
     'src/embedding-recall.js',
