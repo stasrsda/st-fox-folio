@@ -1767,12 +1767,15 @@ export async function runDialecticReflector({
           continue;
         }
         if (!tid || !allExistingThreadIds.has(tid)) {
+          // Force newly created thread from peer reflection to be scoped strictly to resolvedPeerId
           threadUpdates.push({
             ...th,
-            knownBy: Array.isArray(th.knownBy) && th.knownBy.length > 0 ? th.knownBy : [resolvedPeerId],
+            knownBy: [resolvedPeerId],
           });
         } else {
-          threadUpdates.push(th);
+          // Existing visible thread: strip knownBy so one peer's Reflector cannot expand thread visibility to other peers
+          const { knownBy: _ignoredKnownBy, ...safeThreadPatch } = th;
+          threadUpdates.push(safeThreadPatch);
         }
       }
     }

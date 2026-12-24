@@ -1920,6 +1920,17 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
             ...beliefOverrides,
           };
         }
+        // Enforce mutual exclusion on update path: strip any peer present in existing.knownBy
+        if (existing.beliefOverrides && typeof existing.beliefOverrides === 'object' && Array.isArray(existing.knownBy)) {
+          for (const kp of existing.knownBy) {
+            if (Object.prototype.hasOwnProperty.call(existing.beliefOverrides, kp)) {
+              delete existing.beliefOverrides[kp];
+            }
+          }
+          if (Object.keys(existing.beliefOverrides).length === 0) {
+            delete existing.beliefOverrides;
+          }
+        }
         if (!isFieldLocked(existing, 'conflictRumors') && Object.keys(conflictRumors).length > 0) {
           existing.conflictRumors = mergeConflictRumorsMaps(existing.conflictRumors, conflictRumors);
         }
@@ -2209,15 +2220,22 @@ export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSess
   const startFloor = epoch.startFloor ?? 0;
   const endFloor = epoch.endFloor ?? floorNum;
 
+  const isEpochProtectedObs = obs =>
+    obs.pinned === true ||
+    obs.userLocked === true ||
+    isFieldLocked(obs, 'archived') ||
+    Boolean(obs.supersededBy) ||
+    obs.visibility === 'inner_only' ||
+    (obs.visibility === 'private_to_subset' &&
+      (obs.category === 'secret' || (obs.beliefOverrides && Object.keys(obs.beliefOverrides).length > 0)));
+
   if (epoch.archiveRange === true) {
     for (const obs of ledger.observations) {
       if (
         obs.sourceFloor != null &&
         obs.sourceFloor >= startFloor &&
         obs.sourceFloor <= endFloor &&
-        obs.pinned !== true &&
-        obs.userLocked !== true &&
-        !isFieldLocked(obs, 'archived')
+        !isEpochProtectedObs(obs)
       ) {
         foldedIds.add(obs.id);
       }
@@ -2227,7 +2245,7 @@ export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSess
   const actuallyFoldedIds = [];
   for (const obs of ledger.observations) {
     if (!foldedIds.has(obs.id)) continue;
-    if (obs.pinned === true || obs.userLocked === true || isFieldLocked(obs, 'archived')) continue;
+    if (isEpochProtectedObs(obs)) continue;
     obs.archived = true;
     obs.epochId = epochId;
     actuallyFoldedIds.push(obs.id);

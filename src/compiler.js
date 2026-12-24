@@ -1545,6 +1545,7 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
   }
   const scored = [];
   const seenKeys = new Set();
+  const spotSet = new Set(spotlightPeerIds);
   const obsList = Array.isArray(ledger?.observations) ? ledger.observations : [];
 
   for (const pid of spotlightPeerIds) {
@@ -1570,7 +1571,6 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
       const isPrivate = obs.visibility === 'inner_only' || obs.visibility === 'private_to_subset';
       if (!isPrivate) continue;
       const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
-      const spotSet = new Set(spotlightPeerIds);
       const knownByUserOrInScene = kb.includes('user') || kb.some(k => k !== pid && spotSet.has(k));
       if (kb.length === 0 || kb.includes(pid) || !knownByUserOrInScene) continue;
       const inBriefing = briefingObsIds.has(obs.id);
@@ -1621,10 +1621,14 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
     sections.push(`【克制情绪与伏笔简报】\n（${ANTI_RECITATION_INSTRUCTION}）\n${briefingLines.join('\n')}`);
   }
   if (rawExcerpts.length > 0) {
+    const FRAME_LABEL = { dream: '梦境·非现世', hypothetical: '假设·非现世', flashback: '回忆闪回' };
     const excerptBlocks = rawExcerpts.map(ex => {
+      const frameTag = ex.frame && ex.frame !== 'present' && FRAME_LABEL[ex.frame]
+        ? ` [${FRAME_LABEL[ex.frame]}]`
+        : '';
       const header = ex.epistemicWarning
-        ? `[第${ex.floor}楼 · ${ex.speaker}] (${ex.epistemicWarning})`
-        : `[第${ex.floor}楼 · ${ex.speaker}]`;
+        ? `[第${ex.floor}楼 · ${ex.speaker}]${frameTag} (${ex.epistemicWarning})`
+        : `[第${ex.floor}楼 · ${ex.speaker}]${frameTag}`;
       return `${header}\n${ex.text}`;
     });
     sections.push(`【精准回捞旧楼原文】\n<recalled_raw_excerpts>\n${excerptBlocks.join('\n\n')}\n</recalled_raw_excerpts>`);

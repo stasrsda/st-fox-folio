@@ -539,11 +539,14 @@ export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
     const citedKnownSets = [];
 
     let nonPresentFrame = null;
+    let blockedByForbiddenObs = false;
     for (const oid of candObsIds) {
       const obs = obsMap.get(oid);
       if (!obs) continue;
-      if (obs.supersededBy) continue;
-      if (obs.visibility === 'inner_only') continue;
+      if (obs.supersededBy || obs.visibility === 'inner_only' || obs.frame === 'ooc') {
+        blockedByForbiddenObs = true;
+        break;
+      }
       if (obs.frame && obs.frame !== 'present' && !nonPresentFrame) {
         nonPresentFrame = obs.frame;
       }
@@ -553,6 +556,7 @@ export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
       );
       citedKnownSets.push(canonicalKnown);
     }
+    if (blockedByForbiddenObs) continue;
 
     for (const tid of candThreadIds) {
       const th = threadMap.get(tid);
