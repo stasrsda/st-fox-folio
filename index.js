@@ -3128,9 +3128,9 @@ export function createArcLedgerController({
       };
     },
     getBorrowedHostStripRulesCount: () => collectSafeHostStripScripts(getContext()).length,
-    cleanActiveLedgerLeakedTags: async () => {
+    cleanActiveLedgerLeakedTags: async (overrideOpts = {}) => {
       if (!activeLedger) return { ok: false, cleanedFields: 0, error: '当前无活跃账本' };
-      const opts = buildCleanerOptions();
+      const opts = { ...buildCleanerOptions(), ...(overrideOpts || {}) };
       let cleanedFields = 0;
       const cleanOne = (obj, key) => {
         if (!obj || typeof obj[key] !== 'string' || !obj[key].trim()) return;
@@ -3213,7 +3213,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261224-2';
+  const UI_BUILD_ID = '20261224-3';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

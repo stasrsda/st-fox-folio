@@ -287,11 +287,20 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
           <textarea class="arc-textarea" id="arc-cfg-custom-regex" rows="3" placeholder="例：\n<my_status>         （删整块标签与内容）\nunwrap:my_prose     （只剥壳保留正文）\n/<foo>[\\s\\S]*?<\\/foo>/gi">${escapeHtml(Array.isArray(draft.customRegexPatterns) ? draft.customRegexPatterns.join('\n') : '')}</textarea>
         </label>
         <div class="arc-muted" style="font-size:11px;margin-bottom:8px;">支持 3 种写法：<code>&lt;标签名&gt;</code> 删整块 · <code>unwrap:标签名</code> 只去壳留正文 · 标准正则 <code>/.../gi</code>（以 <code>#</code> 开头可注释）。</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="arc-btn" id="arc-regex-test-btn">🧪 测试剥壳效果</button>
-          <button type="button" class="arc-btn" id="arc-regex-clean-ledger-btn">🧹 立即清洗当前账本残留标签</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button type="button" class="arc-btn" id="arc-regex-clean-ledger-btn">🧹 按当前规则清洗活跃账本</button>
         </div>
-        <div id="arc-regex-tool-msg" class="arc-muted" style="margin-top:6px;font-size:12px;"></div>
+        <details style="margin-top:8px;">
+          <summary class="arc-muted" style="cursor:pointer;font-size:12px;">🧪 展开多行剥壳效果测试器</summary>
+          <div style="margin-top:6px;">
+            <textarea class="arc-textarea" id="arc-regex-sample" rows="3" placeholder="粘贴任意带标签的多行正文...">&lt;ta_plan&gt;思考内容&lt;/ta_plan&gt;&#10;&lt;ta_zh&gt;&lt;ta_time&gt;初五午后&lt;/ta_time&gt;&lt;img&gt;苏晚棠:日常&lt;/img&gt;她掀开门帘。&lt;/ta_zh&gt;</textarea>
+            <div style="display:flex;gap:8px;margin-top:6px;align-items:center;">
+              <button type="button" class="arc-btn primary" id="arc-regex-test-btn">▶️ 运行测试</button>
+              <span id="arc-regex-test-tags" class="arc-muted" style="font-size:11px;"></span>
+            </div>
+            <pre id="arc-regex-preview" class="arc-pre" style="margin-top:6px;max-height:120px;overflow:auto;display:none;"></pre>
+          </div>
+        </details>
       </div>
     ` : `
       <div class="arc-form-grid">
@@ -396,42 +405,54 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
         });
         sheet.bodyEl?.querySelector('#arc-regex-test-btn')?.addEventListener('click', () => {
           readVisibleInputs(sheet.bodyEl);
-          const sample = prompt('粘贴一段带标签的正文测试剥壳效果：', '<ta_plan>思考</ta_plan><ta_zh><ta_time>初五午后</ta_time><img>苏晚棠:日常</img>她掀开门帘。</ta_zh>');
-          if (sample === null) return;
+          const sample = sheet.bodyEl?.querySelector('#arc-regex-sample')?.value ?? '';
           const out = controller.previewRegexClean?.(sample, {
             autoBorrowHostStripRegex: draft.autoBorrowHostStripRegex !== false,
             enableFallbackStrip: draft.enableFallbackStrip !== false,
             customStripPatterns: Array.isArray(draft.customRegexPatterns) ? draft.customRegexPatterns : [],
           });
-          const msgEl = sheet.bodyEl?.querySelector('#arc-regex-tool-msg');
-          if (msgEl && out) {
-            const tagsText = out.strippedTags?.length ? out.strippedTags.join(', ') : '无命中';
-            msgEl.textContent = `🧪 命中规则：[${tagsText}] ｜ 清洗结果：${out.text || '(空)'}`;
+          const tagsEl = sheet.bodyEl?.querySelector('#arc-regex-test-tags');
+          const preEl = sheet.bodyEl?.querySelector('#arc-regex-preview');
+          if (out) {
+            if (tagsEl) {
+              tagsEl.textContent = out.strippedTags?.length
+                ? `命中：${out.strippedTags.join(', ')}`
+                : '未命中任何剥离规则';
+            }
+            if (preEl) {
+              preEl.style.display = 'block';
+              preEl.textContent = out.text || '(清洗后为空)';
+            }
           }
         });
         sheet.bodyEl?.querySelector('#arc-regex-clean-ledger-btn')?.addEventListener('click', async e => {
           readVisibleInputs(sheet.bodyEl);
           const btn = e.currentTarget;
           btn.disabled = true;
-          controller.updateSettings({
-            useNativeRegex: draft.useNativeRegex,
-            autoBorrowHostStripRegex: draft.autoBorrowHostStripRegex,
-            enableFallbackStrip: draft.enableFallbackStrip,
-            customRegexPatterns: Array.isArray(draft.customRegexPatterns) ? draft.customRegexPatterns : [],
-          });
-          const msgEl = sheet.bodyEl?.querySelector('#arc-regex-tool-msg');
-          if (msgEl) msgEl.textContent = '⏳ 正在按当前规则清洗活跃账本残留标签...';
+          const origLabel = btn.textContent;
+          btn.textContent = '⏳ 清洗中...';
           try {
-            const res = await controller.cleanActiveLedgerLeakedTags?.();
-            if (msgEl) {
-              msgEl.textContent = res?.ok
-                ? `✅ 清洗完成：共清理 ${res.cleanedFields} 处残留标签（静态快照已重置）。`
-                : `⚠️ 清洗未执行：${res?.error || '无活跃账本'}`;
+            const res = await controller.cleanActiveLedgerLeakedTags?.({
+              autoBorrowHostStripRegex: draft.autoBorrowHostStripRegex !== false,
+              enableFallbackStrip: draft.enableFallbackStrip !== false,
+              customStripPatterns: Array.isArray(draft.customRegexPatterns) ? draft.customRegexPatterns : [],
+            });
+            if (res?.ok) {
+              showToast(
+                res.cleanedFields > 0
+                  ? `✅ 已清理 ${res.cleanedFields} 处残留标签（静态快照已重置）`
+                  : '✅ 当前账本已很干净，未发现需清理的标签',
+                'ok',
+              );
+              onSaved?.();
+            } else {
+              showToast(`⚠️ 清洗未执行：${res?.error || '无活跃账本'}`, 'warn');
             }
           } catch (err) {
-            if (msgEl) msgEl.textContent = `❌ 清洗失败：${err?.message || err}`;
+            showToast(`❌ 清洗失败：${err?.message || err}`, 'error');
           } finally {
             btn.disabled = false;
+            btn.textContent = origLabel;
           }
         });
       };
