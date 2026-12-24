@@ -268,6 +268,8 @@ export function openApiSlotModal({
         : false;
   let showKeyPlain = false;
   let statusMsg = '';
+  let selectedPresetId = '';
+  let presetNameDraft = '';
 
   const getInitialValues = () => {
     const s = controller.getSettings();
@@ -402,6 +404,26 @@ export function openApiSlotModal({
       ` : ''}
 
       ${showCredentialsForm ? `
+        ${(() => {
+          const presets = controller.getApiPresets?.() || [];
+          return `
+            <div class="arc-card" style="padding:10px 12px;margin-bottom:10px;">
+              <div style="font-size:12px;font-weight:600;margin-bottom:6px;">📑 API 方案（跨槽通用 · 一键保存/切换）</div>
+              <div class="arc-input-group" style="margin-bottom:6px;">
+                <select class="arc-select" id="arc-slot-preset-select" aria-label="选择已保存 API 方案">
+                  <option value="">-- 选择已保存方案切换（共 ${presets.length} 个）--</option>
+                  ${presets.map(p => `<option value="${escapeHtml(p.id)}" ${selectedPresetId === p.id ? 'selected' : ''}>${escapeHtml(p.name)}${p.model ? ` · ${escapeHtml(p.model)}` : (p.profileId ? ` · ${escapeHtml(p.profileId)}` : '')}</option>`).join('')}
+                </select>
+                <button type="button" class="arc-btn danger" id="arc-slot-preset-del" ${selectedPresetId ? '' : 'disabled'} title="删除当前选中的方案">🗑️</button>
+              </div>
+              <div class="arc-input-group">
+                <input class="arc-input" id="arc-slot-preset-name" placeholder="输入方案名（如 DeepSeek / Gemini-Flash）" value="${escapeHtml(presetNameDraft)}"/>
+                <button type="button" class="arc-btn" id="arc-slot-preset-save">💾 存为方案</button>
+              </div>
+            </div>
+          `;
+        })()}
+
         ${slotId === 'main' ? `
           <label class="arc-field">
             <span>连接通道</span>
@@ -540,6 +562,8 @@ export function openApiSlotModal({
     if (strictEl) formVals.strictHaltOnError = Boolean(strictEl.checked);
     const floorTextEl = bodyEl.querySelector('#arc-slot-dr-floor-text');
     if (floorTextEl) formVals.sendFloorTextInAudit = Boolean(floorTextEl.checked);
+    const pNameEl = bodyEl.querySelector('#arc-slot-preset-name');
+    if (pNameEl) presetNameDraft = pNameEl.value.trim();
   };
 
   const buildPatch = ({ forProbeOnly = false } = {}) => {
@@ -669,6 +693,68 @@ export function openApiSlotModal({
           readCurrentInputs(body);
           sheet.setBody(buildBodyHtml());
           bindBody();
+        });
+
+        body.querySelector('#arc-slot-preset-select')?.addEventListener('change', (e) => {
+          const pid = e.target?.value || '';
+          selectedPresetId = pid;
+          if (!pid) {
+            sheet.setBody(buildBodyHtml());
+            bindBody();
+            return;
+          }
+          const preset = (controller.getApiPresets?.() || []).find(p => p.id === pid);
+          if (!preset) return;
+          if (slotId === 'main' && preset.channel) {
+            draftChannel = preset.channel === 'profile' ? 'profile' : 'direct';
+          }
+          formVals.baseUrl = preset.baseUrl || '';
+          formVals.apiKey = preset.apiKey || '';
+          formVals.model = preset.model || '';
+          if (slotId === 'main') formVals.profileId = preset.profileId || '';
+          if (slotId === 'observer' && typeof preset.stream === 'boolean') formVals.stream = preset.stream;
+          if ((slotId === 'decision' || slotId === 'embedding') && preset.provider) formVals.provider = preset.provider;
+          presetNameDraft = preset.name || '';
+          showToast(`✅ 已切换方案「${preset.name}」，点右下角保存生效`, 'ok');
+          sheet.setBody(buildBodyHtml());
+          bindBody();
+        });
+
+        body.querySelector('#arc-slot-preset-save')?.addEventListener('click', () => {
+          readCurrentInputs(body);
+          const name = String(presetNameDraft || '').trim() || formVals.model || '未命名方案';
+          const res = controller.saveApiPreset?.({
+            name,
+            channel: slotId === 'main' ? draftChannel : 'direct',
+            baseUrl: formVals.baseUrl,
+            apiKey: formVals.apiKey,
+            model: formVals.model,
+            profileId: formVals.profileId || '',
+            provider: formVals.provider || 'auto',
+            stream: Boolean(formVals.stream),
+          });
+          if (res?.ok) {
+            selectedPresetId = res.preset.id;
+            presetNameDraft = res.preset.name;
+            showToast(res.updated ? `✅ 已覆盖更新方案「${res.preset.name}」` : `✅ 已保存新方案「${res.preset.name}」`, 'ok');
+            sheet.setBody(buildBodyHtml());
+            bindBody();
+          } else {
+            showToast(`⚠️ 保存失败：${res?.error || '请输入方案名'}`, 'warn');
+          }
+        });
+
+        body.querySelector('#arc-slot-preset-del')?.addEventListener('click', () => {
+          if (!selectedPresetId) return;
+          const target = (controller.getApiPresets?.() || []).find(p => p.id === selectedPresetId);
+          const res = controller.deleteApiPreset?.(selectedPresetId);
+          if (res?.ok) {
+            selectedPresetId = '';
+            presetNameDraft = '';
+            showToast(`🗑️ 已删除方案「${target?.name || ''}」`, 'ok');
+            sheet.setBody(buildBodyHtml());
+            bindBody();
+          }
         });
 
         body.querySelector('#arc-slot-toggle-key')?.addEventListener('click', () => {

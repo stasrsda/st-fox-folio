@@ -367,4 +367,52 @@ describe('One-Click Setup (New Card & Old Card Takeover)', () => {
     assert.equal(res.skipped, true);
     assert.deepEqual(calls, ['/api/extensions/discover']);
   });
+
+  it('9. API presets save, overwrite by name, delete cleanly, and redact apiKey in diagnostic export', () => {
+    const ctx = makeMockCtx([{ is_user: false, mes: '开场白' }]);
+    const controller = createArcLedgerController({
+      getContext: () => ctx,
+      storageAdapter: createMemoryStorageAdapter(),
+    });
+
+    const r1 = controller.saveApiPreset({
+      name: 'DeepSeek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-secret-ds-1234',
+      model: 'deepseek-chat',
+    });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.updated, false);
+
+    const r2 = controller.saveApiPreset({
+      name: 'Gemini',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-secret-gm-5678',
+      model: 'gemini-2.5-flash',
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(controller.getApiPresets().length, 2);
+
+    // Overwrite by case-insensitive name
+    const r3 = controller.saveApiPreset({
+      name: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-secret-ds-9999',
+      model: 'deepseek-reasoner',
+    });
+    assert.equal(r3.ok, true);
+    assert.equal(r3.updated, true);
+    assert.equal(controller.getApiPresets().length, 2);
+    assert.equal(controller.getApiPresets()[0].model, 'deepseek-reasoner');
+
+    // Diagnostic export must redact preset apiKeys
+    const diagJson = JSON.stringify(controller.exportDiagnosticBundle({ buildId: 'test' }));
+    assert.ok(!diagJson.includes('sk-secret-ds-9999'), 'Preset apiKey must be redacted in diagnostic bundle');
+    assert.ok(!diagJson.includes('sk-secret-gm-5678'), 'Preset apiKey must be redacted in diagnostic bundle');
+
+    // Delete works
+    const del = controller.deleteApiPreset(r2.preset.id);
+    assert.equal(del.ok, true);
+    assert.equal(controller.getApiPresets().length, 1);
+  });
 });

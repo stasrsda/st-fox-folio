@@ -137,6 +137,7 @@ function createDefaultSettingsV2() {
     autoBorrowHostStripRegex: true,
     enableFallbackStrip: true,
     customRegexPatterns: [],
+    apiPresets: [],
     mvuDedup: true,
     rawFloorRecallEnabled: true,
     rawFloorRecallMaxFloors: 2,
@@ -3128,6 +3129,45 @@ export function createArcLedgerController({
       };
     },
     getBorrowedHostStripRulesCount: () => collectSafeHostStripScripts(getContext()).length,
+    getApiPresets: () => {
+      const list = getSettings()?.apiPresets;
+      return Array.isArray(list) ? list : [];
+    },
+    saveApiPreset: (input = {}) => {
+      const name = String(input?.name || '').trim();
+      if (!name) return { ok: false, error: '请输入方案名称' };
+      const cur = Array.isArray(getSettings()?.apiPresets) ? getSettings().apiPresets.slice() : [];
+      const existingIdx = cur.findIndex(p =>
+        (input.id && p.id === input.id) ||
+        (p.name && p.name.toLowerCase() === name.toLowerCase()),
+      );
+      const existing = existingIdx >= 0 ? cur[existingIdx] : null;
+      const preset = {
+        id: existing?.id || `ap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        channel: input.channel === 'profile' ? 'profile' : 'direct',
+        baseUrl: String(input.baseUrl || '').trim(),
+        apiKey: String(input.apiKey || '').trim(),
+        model: String(input.model || '').trim(),
+        profileId: String(input.profileId || '').trim(),
+        provider: String(input.provider || 'auto').trim() || 'auto',
+        stream: Boolean(input.stream),
+        updatedAt: Date.now(),
+      };
+      if (existingIdx >= 0) cur[existingIdx] = preset;
+      else cur.push(preset);
+      updateSettings({ apiPresets: cur });
+      return { ok: true, preset, updated: existingIdx >= 0 };
+    },
+    deleteApiPreset: (id) => {
+      const targetId = String(id || '').trim();
+      if (!targetId) return { ok: false, deleted: false };
+      const cur = Array.isArray(getSettings()?.apiPresets) ? getSettings().apiPresets : [];
+      const next = cur.filter(p => p && p.id !== targetId);
+      if (next.length === cur.length) return { ok: false, deleted: false };
+      updateSettings({ apiPresets: next });
+      return { ok: true, deleted: true };
+    },
     cleanActiveLedgerLeakedTags: async (overrideOpts = {}) => {
       if (!activeLedger) return { ok: false, cleanedFields: 0, error: '当前无活跃账本' };
       const opts = { ...buildCleanerOptions(), ...(overrideOpts || {}) };
@@ -3213,7 +3253,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261224-3';
+  const UI_BUILD_ID = '20261224-4';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
