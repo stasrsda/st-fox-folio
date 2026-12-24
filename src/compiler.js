@@ -522,17 +522,17 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     .sort((a, b) => (a.sourceFloor ?? 0) - (b.sourceFloor ?? 0));
 
   for (const obs of activeObs) {
-    const importanceRank = obs.pinned ? 0 : (obs.priority === 'high' ? 1 : 2);
+    const isPinned = obs.pinned === true;
     candidates.push({
-      priority: 2,
-      subPriority: importanceRank,
+      priority: isPinned ? 2 : 3,
+      subPriority: isPinned ? 0 : (obs.priority === 'high' ? 0 : 1),
       orderIndex: orderSeq++,
       section: 'observations',
       text: formatObservationLine(safeLedger, obs, { maxQuotes: 2, maxQuoteChars: 160 }),
     });
   }
 
-  // Priority 3: Active core/recurring peers + directed relations + 1-line dormant peer index
+  // Priority 4: Active core/recurring peers + directed relations + 1-line dormant peer index
   const allPeers = Object.values(safeLedger.peers || {}).filter(p => p && typeof p === 'object' && p.status !== 'merged');
   const activeCorePeers = allPeers.filter(
     p => p.status !== 'dormant' && p.status !== 'deceased' && (p.tier === 'core' || p.tier === 'recurring'),
@@ -544,7 +544,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
 
   for (const peer of activeCorePeers) {
     candidates.push({
-      priority: 3,
+      priority: 4,
       subPriority: peer.tier === 'core' ? 0 : 2,
       orderIndex: orderSeq++,
       section: 'peers',
@@ -562,7 +562,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     if (inactivePeerIds.has(rel.fromId) || inactivePeerIds.has(rel.toId)) continue;
     const involvesUser = rel.fromId === 'user' || rel.toId === 'user';
     candidates.push({
-      priority: 3,
+      priority: 4,
       subPriority: involvesUser ? 1 : 3,
       orderIndex: orderSeq++,
       section: 'peers',
@@ -576,7 +576,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
       p => `${p.name || p.id}(${p.id}/${p.tier || 'transient'}${p.lastSeenFloor != null ? `/#${p.lastSeenFloor}楼` : ''})`,
     );
     candidates.push({
-      priority: 3,
+      priority: 4,
       subPriority: 4,
       orderIndex: orderSeq++,
       section: 'peers',
@@ -584,22 +584,22 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     });
   }
 
-  // Priority 4: Open / armed threads
+  // Priority 2: Open / armed threads (preserved ahead of non-pinned observations under tight budgets)
   const openThreads = (Array.isArray(safeLedger.threads) ? safeLedger.threads : [])
     .filter(th => th && (th.status === 'armed' || th.status === 'open'))
     .sort((a, b) => (a.status === 'armed' ? 0 : 1) - (b.status === 'armed' ? 0 : 1));
 
   for (const th of openThreads) {
     candidates.push({
-      priority: 4,
-      subPriority: th.status === 'armed' ? 0 : 1,
+      priority: 2,
+      subPriority: th.status === 'armed' ? 1 : 2,
       orderIndex: orderSeq++,
       section: 'threads',
       text: formatThreadLine(safeLedger, th),
     });
   }
 
-  // Priority 4.5: Progress Clocks (only when explicitly enabled in settings)
+  // Priority 2: Progress Clocks (only when explicitly enabled in settings)
   if (options?.progressClocksEnabled === true) {
     const visibleClocks = (Array.isArray(safeLedger.worldState?.clocks) ? safeLedger.worldState.clocks : [])
       .filter(c => c && (c.status === 'active' || c.status === 'triggered'))
@@ -609,8 +609,8 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
       const statusTag = clk.status === 'triggered' ? '🔥已满格触发' : '推进中';
       const effectTag = clk.triggerEffect ? ` | 满格后果:${clk.triggerEffect}` : '';
       candidates.push({
-        priority: 4,
-        subPriority: clk.status === 'triggered' ? 2 : 3,
+        priority: 2,
+        subPriority: clk.status === 'triggered' ? 3 : 4,
         orderIndex: orderSeq++,
         section: 'clocks',
         text: `- [${statusTag}|${clk.current ?? 0}/${clk.max ?? 4}] ${clk.name || clk.id}${ownerTag}${effectTag}`,
@@ -689,7 +689,19 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
  */
 export function getOrRefreshStaticPrefix(ledger, options = {}) {
   const existing = ledger?.staticPrefixSnapshot;
-  if (existing && typeof existing === 'object' && typeof existing.text === 'string' && !options?.forceRefresh) {
+  const hasLedgerContent =
+    (Number.isFinite(ledger?.lastArchivedFloor) && ledger.lastArchivedFloor >= 0) ||
+    (Array.isArray(ledger?.observations) && ledger.observations.length > 0) ||
+    Object.keys(ledger?.peers || {}).length > 0 ||
+    Object.keys(ledger?.customTables || {}).length > 0 ||
+    (Array.isArray(ledger?.worldState?.canonicalOverrides) && ledger.worldState.canonicalOverrides.length > 0);
+  const existingIsStaleEmpty =
+    existing &&
+    typeof existing === 'object' &&
+    (!String(existing.text || '').trim() || (existing.checkpointFloor ?? -1) < 0) &&
+    hasLedgerContent;
+
+  if (existing && typeof existing === 'object' && typeof existing.text === 'string' && !existingIsStaleEmpty && !options?.forceRefresh) {
     existing.reusedTurns = (existing.reusedTurns || 0) + 1;
     return { snapshot: existing, rebuilt: false };
   }
@@ -1338,10 +1350,19 @@ export function compileDynamicInjection({
   const checkpointFloor = Number.isFinite(options?.checkpointFloor)
     ? options.checkpointFloor
     : (safeLedger.staticPrefixSnapshot?.checkpointFloor ?? safeLedger.lastArchivedFloor ?? -1);
+  const dynamicMinFloor = Number.isFinite(options?.dynamicMinFloor)
+    ? Math.floor(Number(options.dynamicMinFloor))
+    : (checkpointFloor + 1);
+  const maxPostCheckpointLines = Number.isFinite(options?.maxPostCheckpointLines)
+    ? Math.max(1, Math.floor(Number(options.maxPostCheckpointLines)))
+    : 40;
 
-  const postCheckpointObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
-    .filter(obs => obs && obs.archived !== true && !obs.supersededBy && obs.sourceFloor != null && obs.sourceFloor > checkpointFloor)
+  const allPostCheckpointObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
+    .filter(obs => obs && obs.archived !== true && !obs.supersededBy && obs.sourceFloor != null && obs.sourceFloor >= dynamicMinFloor)
     .sort((a, b) => a.sourceFloor - b.sourceFloor);
+  const postCheckpointObs = allPostCheckpointObs.length > maxPostCheckpointLines
+    ? allPostCheckpointObs.slice(-maxPostCheckpointLines)
+    : allPostCheckpointObs;
 
   const effectiveMvu = mvuMirror || safeLedger.mvuMirror;
   const mvuDeltas = Array.isArray(effectiveMvu?.recentDeltas) ? effectiveMvu.recentDeltas : [];

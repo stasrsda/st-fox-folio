@@ -2,6 +2,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { computeContextPlan, computeLedgerContextPlan } from '../src/context-plan.js';
+import {
+  getOrRefreshStaticPrefix,
+  compileStaticPrefixSnapshot,
+  compileDynamicInjection,
+} from '../src/compiler.js';
+import { createEmptyLedger, applyObserverDelta } from '../src/ledger-store.js';
 
 describe('computeContextPlan & Coverage Invariant', () => {
   it('forces static refresh when snapshot is empty but lastArchivedFloor >= 0 (Review Focus #1)', () => {
@@ -107,5 +113,123 @@ describe('computeContextPlan & Coverage Invariant', () => {
     const plan = computeLedgerContextPlan(ledger, { chatLength: 7, recentWindow: 12 });
     assert.equal(plan.needsStaticRefresh, true);
     assert.deepEqual(plan.uncoveredArchivedFloors, []);
+  });
+});
+
+describe('Compiler Guardrails (Task 2)', () => {
+  it('getOrRefreshStaticPrefix refuses to reuse an empty snapshot when ledger has content', () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_empty_guard', boundChatId: 'chat_eg' });
+    // Simulate Turn 1 caching an empty snapshot before any floor is archived
+    const first = getOrRefreshStaticPrefix(ledger, { budgetTokens: 4000, recentWindow: 12 });
+    assert.equal(first.snapshot.text, '');
+    assert.equal(first.snapshot.checkpointFloor, -1);
+
+    // Floor 0 archives
+    applyObserverDelta(ledger, 0, {
+      frame: 'present',
+      peerSignals: [{ id: 'peer_su', name: '苏婉', tier: 'core', summary: '主角盟友' }],
+      observations: [{ id: 'obs_0', fact: '苏婉在书房交出密信。', visibility: 'spoken', knownBy: ['user', 'peer_su'] }],
+    });
+
+    // Without forceRefresh, getOrRefreshStaticPrefix MUST rebuild instead of reusing ''
+    const second = getOrRefreshStaticPrefix(ledger, { budgetTokens: 4000, recentWindow: 12 });
+    assert.equal(second.rebuilt, true);
+    assert.ok(second.snapshot.text.includes('苏婉'), 'rebuilt static prefix must contain archived peer');
+    assert.equal(second.snapshot.checkpointFloor, 0);
+  });
+
+  it('compileStaticPrefixSnapshot preserves armed threads & enabled clocks ahead of mundane observations under tight budget (Review Focus #5)', () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_prio', boundChatId: 'chat_prio' });
+    ledger.lastArchivedFloor = 60;
+    for (let i = 1; i <= 35; i++) {
+      ledger.observations.push({
+        id: `obs_mundane_${i}`,
+        sourceFloor: i,
+        frame: 'present',
+        category: 'event',
+        visibility: 'spoken',
+        knownBy: ['user'],
+        fact: `第${i}楼日常流水账：集市上人来人往买了些米面菜蔬并聊了些家常琐事。`,
+        priority: 'normal',
+        pinned: false,
+        archived: false,
+      });
+    }
+    ledger.threads.push({
+      id: 'th_armed_secret',
+      type: 'plot_mystery',
+      title: '城西军械库走私案',
+      detail: '必须在三日内查明幕后主使',
+      status: 'armed',
+      involvedPeers: ['user'],
+      knownBy: ['user'],
+    });
+    ledger.worldState.clocks.push({
+      id: 'clk_siege',
+      name: '叛军夜袭倒计时',
+      owner: '敌军',
+      current: 3,
+      max: 4,
+      status: 'active',
+      triggerEffect: '西门失守',
+    });
+
+    const snap = compileStaticPrefixSnapshot(ledger, {
+      budgetTokens: 450,
+      recentWindow: 12,
+      progressClocksEnabled: true,
+    });
+    assert.ok(snap.tokenEstimate <= 450, `tokenEstimate ${snap.tokenEstimate} must fit 450`);
+    assert.ok(snap.text.includes('城西军械库走私案'), 'armed thread must survive ahead of mundane observations');
+    assert.ok(snap.text.includes('叛军夜袭倒计时'), 'enabled active clock must survive ahead of mundane observations');
+  });
+
+  it('compileDynamicInjection honors options.dynamicMinFloor and caps standalone postCheckpointObs lines', () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_dyn_gap', boundChatId: 'chat_dyn' });
+    ledger.lastArchivedFloor = 50;
+    ledger.staticPrefixSnapshot = { text: '<arc_ledger_static>ok</arc_ledger_static>', checkpointFloor: 40, tokenEstimate: 100 };
+    for (let f = 35; f <= 50; f++) {
+      ledger.observations.push({
+        id: `obs_f_${f}`,
+        sourceFloor: f,
+        frame: 'present',
+        category: 'event',
+        visibility: 'spoken',
+        knownBy: ['user'],
+        fact: `第${f}楼事件记录`,
+        archived: false,
+      });
+    }
+
+    // Bridge gap starting at floor 38 (below checkpointFloor 40) with cap of 5 lines
+    const dyn = compileDynamicInjection({
+      ledger,
+      latestUserText: '继续',
+      mode: 'hybrid_subagent',
+      options: {
+        dynamicMinFloor: 38,
+        maxPostCheckpointLines: 5,
+        enableRawFloorRecall: false,
+        enableConsistencyLinter: false,
+      },
+    });
+    const postLines = dyn.text.split('\n').filter(l => l.includes('[快照后新增|'));
+    assert.equal(postLines.length, 5, 'standalone postCheckpointObs must be capped to maxPostCheckpointLines');
+    assert.ok(postLines[postLines.length - 1].includes('#50楼'), 'cap must retain newest floors');
+
+    // Verify dynamicMinFloor below checkpointFloor actually includes floor 38 when uncapped
+    const dynFull = compileDynamicInjection({
+      ledger,
+      latestUserText: '继续',
+      mode: 'hybrid_subagent',
+      options: {
+        dynamicMinFloor: 38,
+        maxPostCheckpointLines: 40,
+        enableRawFloorRecall: false,
+        enableConsistencyLinter: false,
+      },
+    });
+    assert.ok(dynFull.text.includes('#38楼'), 'dynamicMinFloor=38 must bridge floor 38 even though checkpointFloor=40');
+    assert.ok(!dynFull.text.includes('#37楼'), 'floor 37 below dynamicMinFloor must not be included');
   });
 });
