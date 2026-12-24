@@ -208,7 +208,8 @@ describe('Batch 2 Task 2: Mode 2 Graceful Local Fallback in compiler.js', () => 
       subagentBriefing: { status: 'ok', timedOut: false, aborted: false, items: [] },
       options: { enableRawFloorRecall: false, enableConsistencyLinter: false },
     });
-    assert.ok(!dynOkEmpty.text.includes('【相关记忆与线索简报】'), 'explicit status: ok empty briefing must not be overridden');
+    assert.ok(!dynOkEmpty.text.includes('【克制情绪与伏笔简报】'), 'explicit status: ok empty briefing must not be overridden');
+    assert.ok(!dynOkEmpty.text.includes('北境军徽玉佩来历'), 'explicit status: ok empty briefing must not inject Mode 1 thread');
   });
 });
 
@@ -406,11 +407,21 @@ describe('Batch 2 Task 3: Recall Cache Integrity, MVU Deltas Preservation & Nati
     await controller.refreshMvuNow();
     assert.ok(controller.getActiveLedger().mvuMirror.recentDeltas.length > 0, 'should detect 好感 10 -> 25 delta');
 
-    // User sends next turn (or opens workbench -> refreshMvuNow) before next AI reply changes stat_data
-    await controller.refreshMvuNow();
+    // User sends next turn (chat.length advances 4 -> 5 with is_user: true) -> onGenerateInterceptor MUST preserve recentDeltas!
+    chat.push({ name: '陆沉', is_user: true, mes: '我笑着问她喜欢吗？' });
+    await controller.onGenerateInterceptor(chat, 32000, () => {}, 'normal');
     assert.ok(
       controller.getActiveLedger().mvuMirror.recentDeltas.length > 0,
-      'recentDeltas must NOT be wiped to [] on same-floor re-read',
+      'recentDeltas must NOT be wiped to [] when user sends next turn',
+    );
+
+    // Next AI reply arrives with NO stat_data change -> recentDeltas now clears to []
+    chat.push({ name: '苏婉', is_user: false, mes: '她点了点头。', variables: [{ stat_data: { 好感: 25 } }] });
+    await controller.refreshMvuNow();
+    assert.equal(
+      controller.getActiveLedger().mvuMirror.recentDeltas.length,
+      0,
+      'recentDeltas should clear once a new AI reply arrives with no further stat changes',
     );
   });
 

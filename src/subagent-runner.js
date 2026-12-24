@@ -421,8 +421,10 @@ function buildToolTurnUserPrompt({
     remainingTurns: Math.max(0, maxTurns - turn - 1),
     instruction:
       turn >= maxTurns - 1
-        ? '这是最后一轮，请停止调用工具，直接基于已有工具结果与未归档原文输出最终 JSON。'
-        : 'ledgerIndex 与 unarchivedRecentFloors 已完整提供目录索引和尚未归档的近期原文，无需调用 list_memory_index 或用 read_raw_floors 重复读近楼；请直接用 search_ledger 检索久远历史记忆/伏笔/关系，信息足够时直接输出最终 JSON。',
+        ? '这是最后一轮，请停止调用工具，直接基于已有 toolHistory 工具结果输出最终 JSON。'
+        : (turn === 0
+          ? 'ledgerIndex 与 unarchivedRecentFloors 已完整提供目录索引和尚未归档的近期原文，无需调用 list_memory_index 或用 read_raw_floors 重复读近楼；请直接用 search_ledger 检索久远历史记忆/伏笔/关系，信息足够时直接输出最终 JSON。'
+          : '请基于已有 toolHistory 继续用 search_ledger 补充检索或直接输出最终 JSON。'),
     toolHistory: trimToolHistoryForBudget(toolHistory),
     outputSchema: {
       items: [
@@ -634,7 +636,7 @@ export async function runMemorySubagent({
   const trace = [];
 
   if (signal?.aborted) {
-    return { items: [], trace, degradedToSingleShot: false, aborted: true };
+    return { items: [], trace, degradedToSingleShot: false, aborted: true, timedOut: false, status: 'aborted' };
   }
 
   const effectiveMaxTurns =
@@ -696,9 +698,9 @@ export async function runMemorySubagent({
     onToolCall: entry => trace.push(entry),
   });
 
-  const makeAbortOrTimeoutReturn = (degradedToSingleShot = false) => {
+  const makeAbortOrTimeoutReturn = (degradedToSingleShot = false, forceTimedOut = false) => {
     const isAborted = Boolean(signal?.aborted);
-    const isTimedOut = Boolean(timedOut) && !isAborted;
+    const isTimedOut = (Boolean(timedOut) || Boolean(forceTimedOut)) && !isAborted;
     return {
       items: [],
       trace,
@@ -750,7 +752,7 @@ export async function runMemorySubagent({
             return makeAbortOrTimeoutReturn(false);
           }
           if (timedOut || err?.message === 'LLM_TIMEOUT') {
-            return makeAbortOrTimeoutReturn(false);
+            return makeAbortOrTimeoutReturn(false, true);
           }
           if (turn === 0 && TOOLS_UNSUPPORTED_RE.test(String(err?.message || ''))) {
             shouldFallbackToSingleShot = true;
@@ -840,7 +842,7 @@ export async function runMemorySubagent({
           return makeAbortOrTimeoutReturn(false);
         }
         if (timedOut || err?.message === 'LLM_TIMEOUT') {
-          return makeAbortOrTimeoutReturn(true);
+          return makeAbortOrTimeoutReturn(true, true);
         }
         throw err;
       }

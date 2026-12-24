@@ -653,6 +653,15 @@ export function createArcLedgerController({
     return true;
   }
 
+  function clearRecallCache() {
+    lastRecallCache = null;
+    try {
+      globalThis?.sessionStorage?.removeItem(RECALL_CACHE_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
   function abortAllInFlightOperations() {
     if (autoRefreshTimer) {
       clearTimeout(autoRefreshTimer);
@@ -1060,16 +1069,25 @@ export function createArcLedgerController({
       ...(Array.isArray(mvuEnv?.scriptSchemaKeys) ? mvuEnv.scriptSchemaKeys : []),
     ]));
 
-    const currChatLen = Array.isArray(ctx.chat) ? ctx.chat.length : 0;
+    let currAiFloor = -1;
+    if (Array.isArray(ctx.chat)) {
+      for (let i = ctx.chat.length - 1; i >= 0; i--) {
+        if (ctx.chat[i] && !ctx.chat[i].is_user) {
+          currAiFloor = i;
+          break;
+        }
+      }
+    }
     const prevMirror = ledger.mvuMirror && typeof ledger.mvuMirror === 'object' ? ledger.mvuMirror : {};
-    const prevDeltasChatLen = Number.isFinite(prevMirror.deltasChatLen) ? prevMirror.deltasChatLen : -1;
+    const prevDeltasAiFloor = Number.isFinite(prevMirror.deltasAiFloor) ? prevMirror.deltasAiFloor : -1;
     const keepPrevDeltas =
       deltas.length === 0 &&
-      currChatLen <= prevDeltasChatLen &&
+      currAiFloor >= 0 &&
+      currAiFloor === prevDeltasAiFloor &&
       Array.isArray(prevMirror.recentDeltas) &&
       prevMirror.recentDeltas.length > 0;
     const effectiveDeltas = deltas.length > 0 ? deltas : (keepPrevDeltas ? prevMirror.recentDeltas : []);
-    const effectiveDeltasChatLen = deltas.length > 0 ? currChatLen : (keepPrevDeltas ? prevDeltasChatLen : currChatLen);
+    const effectiveDeltasAiFloor = deltas.length > 0 ? currAiFloor : (keepPrevDeltas ? prevDeltasAiFloor : currAiFloor);
 
     ledger.mvuMirror = {
       detected: Boolean(mvuEnv?.detected),
@@ -1077,7 +1095,7 @@ export function createArcLedgerController({
       statData: currStat || {},
       trackedKeys,
       recentDeltas: effectiveDeltas,
-      deltasChatLen: effectiveDeltasChatLen,
+      deltasAiFloor: effectiveDeltasAiFloor,
       updatedAt: Date.now(),
     };
     return ledger.mvuMirror;
@@ -1513,6 +1531,7 @@ export function createArcLedgerController({
       activeLedger.sessionToken = generateShortUid('sess');
     }
     abortAllInFlightOperations();
+    clearRecallCache();
     backfillRunning = false;
     runtimeStatus.backfillRunning = false;
     runtimeStatus.dirtyFloors = [];
@@ -1864,11 +1883,31 @@ export function createArcLedgerController({
             kind: 'subagent_recall',
             mode: effectiveMode,
             gateReasons,
+            status: subRes?.status || 'ok',
+            timedOut: Boolean(subRes?.timedOut),
             itemsCount: Array.isArray(subRes?.items) ? subRes.items.length : 0,
             degradedToSingleShot: Boolean(subRes?.degradedToSingleShot),
             aborted: Boolean(subRes?.aborted),
             steps: Array.isArray(subRes?.trace) ? subRes.trace : [],
           });
+          const isDegradedSubRes =
+            subRes?.status === 'timeout' ||
+            subRes?.status === 'parse_error' ||
+            subRes?.status === 'max_turns_exhausted';
+          if (isDegradedSubRes) {
+            const reasonMsg =
+              subRes.status === 'timeout'
+                ? '查档子代理超时未完成'
+                : (subRes.status === 'parse_error' ? '查档子代理输出非合法 JSON' : '查档子代理耗尽最大轮次仍未输出最终 JSON');
+            recordVisibleError({ slot: 'subagent', message: reasonMsg });
+            if (settings.haltOnSubagentError !== false) {
+              runtimeStatus.state = 'error';
+              runtimeStatus.label = '查档失败已阻断正文';
+              emitStatusChange();
+              if (typeof abort === 'function') abort(true);
+              return;
+            }
+          }
         }
       } catch (err) {
         currentRecallController = null;
@@ -2156,6 +2195,7 @@ export function createArcLedgerController({
     const cutoff = Math.max(0, Math.floor(Number(floor) || 0));
     const res = truncateFromFloor(activeLedger, cutoff, { mode: 'refill', resetLocked: Boolean(resetLocked) });
     activeLedger.staticPrefixSnapshot = null;
+    clearRecallCache();
     runtimeStatus.dirtyFloors = runtimeStatus.dirtyFloors.filter(f => f < cutoff);
     const ctx = getContext();
     if (ctx && Array.isArray(ctx.chat) && ctx.chat.length > 0) {
@@ -2176,6 +2216,7 @@ export function createArcLedgerController({
     const ok = restoreLastDeleteUndo(activeLedger);
     runtimeStatus.hasDeleteUndo = Boolean(activeLedger.undoBuffer?.snapshot);
     if (ok) {
+      clearRecallCache();
       await persistLedger(activeLedger, { immediate: true });
     }
     emitStatusChange();
@@ -2823,6 +2864,7 @@ export function createArcLedgerController({
     activeLedger.sessionToken = generateShortUid('sess');
     activeLedger.updatedAt = Date.now();
     runtimeStatus.conflictState = null;
+    clearRecallCache();
     await persistLedger(activeLedger, { immediate: true });
     emitStatusChange();
     return true;
