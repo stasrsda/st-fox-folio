@@ -158,4 +158,42 @@ describe('regex-cleaner', () => {
     assert.deepEqual(cleanChatRange([], 0, 10), []);
     assert.deepEqual(cleanChatRange(chat, 3, 1), []);
   });
+
+  it('TRANS-AM v2.1.0.2 preset adaptation: strips all meta/COT/panel/choices/bilingual-dup blocks and unwraps story/time shells cleanly', () => {
+    const raw = [
+      '<thinking>场景判断：夜审暗线</thinking>',
+      '＜ta_plan＞[THINK] 规划本轮冲突与细节 ＜/ta_plan＞',
+      '<ta_source>She pushed open the blue curtain in English.</ta_source>',
+      '&lt;ta_zh&gt;<ta_time>崇祯七年七月初五日 14:30</ta_time>',
+      '<img>苏晚棠:日常</img>她掀开青布门帘，“<ta_speech_src>Come in.</ta_speech_src><ta_speech_zh>快进屋避暑。</ta_speech_zh>”',
+      '<ta_inner>她暗自盘算着柜上的余银。</ta_inner>&lt;/ta_zh&gt;',
+      '<ta_status>HP: 100 | 银两: 43两</ta_status>',
+      '<ta_npc_inner>苏晚棠：怕他太累。</ta_npc_inner>',
+      '<ta_hub>{"rel":"ok"}</ta_hub>',
+      '<ta_record>本轮简短存档：进屋避暑</ta_record>',
+      '<ta_choices><ta_plot>选项A</ta_plot><ta_bond>选项B</ta_bond><ta_fun>选项C</ta_fun><ta_explore>选项D</ta_explore></ta_choices>',
+      '<ta_noise_pad>pad</ta_noise_pad>',
+      '<UpdateVariable>[{"op":"replace","path":"/a","value":1}]</UpdateVariable>',
+      '<ta_resolve>done</ta_resolve>',
+    ].join('\n');
+
+    const res = cleanFloorText(raw);
+    assert.ok(res.text.includes('崇祯七年七月初五日 14:30'), 'Timestamp inside <ta_time> must be preserved');
+    assert.ok(res.text.includes('她掀开青布门帘，“快进屋避暑。”'), 'Chinese story & bilingual dialogue must be preserved');
+    assert.ok(res.text.includes('她暗自盘算着柜上的余银。'), 'Inline <ta_inner> prose must be preserved');
+    assert.ok(!res.text.includes('夜审暗线'), 'thinking block must be stripped');
+    assert.ok(!res.text.includes('规划本轮冲突'), 'distorted <ta_plan> must be stripped');
+    assert.ok(!res.text.includes('blue curtain in English'), 'duplicate <ta_source> must be stripped when <ta_zh> exists');
+    assert.ok(!res.text.includes('Come in.'), '<ta_speech_src> must be stripped');
+    assert.ok(!res.text.includes('苏晚棠:日常'), '<img> portrait tag must be stripped');
+    assert.ok(!res.text.includes('银两: 43两'), '<ta_status> must be stripped');
+    assert.ok(!res.text.includes('怕他太累'), '<ta_npc_inner> panel must be stripped');
+    assert.ok(!res.text.includes('本轮简短存档'), '<ta_record> must be stripped');
+    assert.ok(!res.text.includes('选项A'), '<ta_choices> must be stripped');
+    assert.ok(!/<\/?(?:ta|tw)_/i.test(res.text), 'Zero leftover ta_*/tw_* tags allowed');
+
+    // Fallback: if ONLY <ta_source> exists (no <ta_zh>), unwrap it instead of wiping prose
+    const sourceOnly = cleanFloorText('<ta_source>Only English prose here.</ta_source>');
+    assert.equal(sourceOnly.text, 'Only English prose here.');
+  });
 });

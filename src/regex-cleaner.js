@@ -5,31 +5,98 @@
  * or malformed HTML never wipe subsequent dialogue.
  */
 
+const DISTORTED_TAG_NAMES = '(?:(?:ta|tw)_[A-Za-z0-9_-]{1,40}|bbs_start|img|thinking|think|thought|cot|UpdateVariable)';
+const DISTORTED_TAG_RE = new RegExp(
+  `(?:&(?:amp;)*(?:lt|#0*60|#x0*3c);|＜)(\\/?${DISTORTED_TAG_NAMES}(?:\\s[^<>\\r\\n]{0,200})?)(?:&(?:amp;)*(?:gt|#0*62|#x0*3e);|＞|>)`,
+  'gi',
+);
+
 const BUILTIN_STRIP_RULES = [
-  { name: 'think', regex: /<think(?:\s[^>]*)?>[\s\S]*?<\/think>/gi },
-  { name: 'thinking', regex: /<thinking(?:\s[^>]*)?>[\s\S]*?<\/thinking>/gi },
-  { name: 'UpdateVariable', regex: /<UpdateVariable(?:\s[^>]*)?>[\s\S]*?<\/UpdateVariable>/gi },
-  { name: 'ta_plan', regex: /<ta_plan(?:\s[^>]*)?>[\s\S]*?<\/ta_plan>/gi },
-  { name: 'ta_plan_orphan', regex: /<\/?ta_plan(?:\s[^>]*)?>/gi },
-  { name: 'img_inline', regex: /<img(?:\s[^>]*)?>[\s\S]*?<\/img>/gi },
-  { name: 'ta_wrapper', regex: /<\/?(?:ta_zh|ta_time)(?:\s[^>]*)?>/gi },
+  // Core reasoning & MVU blocks
+  { name: 'think', regex: /<think(?:\s[^>]*)?>[\s\S]*?<\/think\s*>/gi },
+  { name: 'thinking', regex: /<thinking(?:\s[^>]*)?>[\s\S]*?<\/thinking\s*>/gi },
+  { name: 'thought', regex: /<thought(?:\s[^>]*)?>[\s\S]*?<\/thought\s*>/gi },
+  { name: 'cot', regex: /<(?:cot|[a-zA-Z0-9_]+_cot)(?:\s[^>]*)?>[\s\S]*?<\/(?:cot|[a-zA-Z0-9_]+_cot)\s*>/gi },
+  // Unclosed native thinking block truncated right before TRANS-AM story tags
+  { name: 'think_unclosed', regex: /<(?:thinking|think|thought|cot|[a-zA-Z0-9_]+_cot)\b[^>]*>(?:(?!(?:<(?:ta|tw)_(?:plan|source|zh|time|status|npc_inner|hub|record|choices|resolve)\b))[\s\S])*?(?=<(?:ta|tw)_(?:plan|source|zh|time|status|npc_inner|hub|record|choices|resolve)\b)/gi },
+  { name: 'UpdateVariable', regex: /<UpdateVariable(?:\s[^>]*)?>[\s\S]*?<\/UpdateVariable\s*>/gi },
+
+  // TRANS-AM v2.1.0.2 (ta_* / tw_*) meta/COT/panel/choices/summary blocks (strip tag + content)
+  { name: 'ta_plan', regex: /<(?:ta|tw)_plan\b[^>]*>[\s\S]*?<\/(?:ta|tw)_plan\s*>/gi },
+  { name: 'ta_hub', regex: /<(?:ta|tw)_hub\b[^>]*>[\s\S]*?<\/(?:ta|tw)_hub\s*>/gi },
+  { name: 'ta_choices', regex: /<(?:ta|tw)_choices\b[^>]*>[\s\S]*?<\/(?:ta|tw)_choices\s*>/gi },
+  { name: 'ta_status', regex: /<(?:ta|tw)_status\b[^>]*>[\s\S]*?<\/(?:ta|tw)_status\s*>/gi },
+  { name: 'ta_npc_inner', regex: /<(?:ta|tw)_npc_inner\b[^>]*>[\s\S]*?<\/(?:ta|tw)_npc_inner\s*>/gi },
+  { name: 'ta_record', regex: /<(?:ta|tw)_record\b[^>]*>[\s\S]*?<\/(?:ta|tw)_record\s*>/gi },
+  { name: 'ta_user_record', regex: /<(?:ta|tw)_user_record\b[^>]*>[\s\S]*?<\/(?:ta|tw)_user_record\s*>/gi },
+  { name: 'ta_noise_pad', regex: /<(?:ta|tw)_noise_pad\b[^>]*>[\s\S]*?<\/(?:ta|tw)_noise_pad\s*>/gi },
+  { name: 'ta_resolve', regex: /<(?:ta|tw)_resolve\b[^>]*>[\s\S]*?<\/(?:ta|tw)_resolve\s*>/gi },
+  { name: 'ta_meta_aux', regex: /<(?:ta|tw)_(?:roll_pool|dice_settled|graph_delta|writing_brief|big_summary_context|custom_cot_slot|character_consistency)\b[^>]*>[\s\S]*?<\/(?:ta|tw)_(?:roll_pool|dice_settled|graph_delta|writing_brief|big_summary_context|custom_cot_slot|character_consistency)\s*>/gi },
+  // Bilingual foreign dialogue duplicate (keep ta_speech_zh, drop ta_speech_src)
+  { name: 'ta_speech_src', regex: /<(?:ta|tw)_speech_src\b[^>]*>[\s\S]*?<\/(?:ta|tw)_speech_src\s*>/gi },
+  // Character card inline portrait tags
+  { name: 'img_inline', regex: /<img(?:\s[^>]*)?>[\s\S]*?<\/img\s*>|<img\b[^>]*\/?>/gi },
+  // TRANS-AM rendered HTML fold wrappers (if markdownOnly regex already ran)
+  { name: 'transam_details', regex: /<details\b[^>]*class="[^"]*transam-fold[^"]*"[^>]*>[\s\S]*?<\/details\s*>/gi },
+  // TRANS-AM self-correction/censorship brackets
+  { name: 'ta_self_audit', regex: /[ \t]*[（(\[【][^()（）\[\]【】\r\n<>]{0,200}(?:CONTAINS?\s+(?:BANNED|FORBIDDEN|AVOID(?:[- ]LIST)?)|STRICTLY\s+BANNED)[^()（）\[\]【】\r\n<>]{0,200}[）)\]】]/gi },
 ];
 
+// Tags whose shells should be unwrapped while preserving inner story/timestamp prose
+const UNWRAP_SHELL_RE = /<\/?(?:(?:ta|tw)_[A-Za-z0-9_-]+|bbs_start)(?:\s[^>]*)?>/gi;
+const BILINGUAL_SOURCE_BLOCK_RE = /<(?:ta|tw)_source\b[^>]*>[\s\S]*?<\/(?:ta|tw)_source\s*>/gi;
+const HAS_ZH_TAG_RE = /<(?:ta|tw)_zh\b[^>]*>/i;
+
 /**
- * Strips leaked card XML/portrait tag shells (e.g. `<img>...</img>`, `<ta_plan>...</ta_plan>`,
- * `<ta_zh>`, `<ta_time>`) from stored quote/fact strings while keeping normal prose & timestamps.
+ * Strips all TRANS-AM v2.1.0.2 (`ta_*` / `tw_*`), thinking, MVU, and `<img>` markup shells
+ * while preserving clean story prose, timestamps, and Chinese bilingual dialogue.
+ * @param {string} input
+ * @returns {{ text: string, strippedTags: string[] }}
+ */
+export function stripTransAmAndMetaMarkup(input) {
+  let text = typeof input === 'string' ? input : String(input ?? '');
+  const stripped = new Set();
+  if (!text) return { text: '', strippedTags: [] };
+
+  // 1. Restore distorted HTML-escaped / fullwidth TRANS-AM tags so rules match cleanly
+  const restored = text.replace(DISTORTED_TAG_RE, '<$1>');
+  if (restored !== text) {
+    text = restored;
+    stripped.add('distorted_tag');
+  }
+
+  // 2. In bilingual mode (both <ta_source> and <ta_zh> exist), drop duplicate foreign <ta_source> block
+  if (HAS_ZH_TAG_RE.test(text)) {
+    const res = stripWithPattern(text, BILINGUAL_SOURCE_BLOCK_RE);
+    text = res.text;
+    if (res.matched) stripped.add('ta_source');
+  }
+
+  // 3. Strip all meta / COT / panel / choice / portrait blocks (tag + content)
+  for (const rule of BUILTIN_STRIP_RULES) {
+    const res = stripWithPattern(text, rule.regex);
+    text = res.text;
+    if (res.matched) stripped.add(rule.name);
+  }
+
+  // 4. Unwrap remaining TRANS-AM / bbs_start wrapper shells (ta_zh, ta_time, ta_speech_zh, ta_inner, stray closing tags)
+  const unwrapped = stripWithPattern(text, UNWRAP_SHELL_RE);
+  text = unwrapped.text;
+  if (unwrapped.matched) stripped.add('ta_wrapper');
+
+  return { text, strippedTags: Array.from(stripped) };
+}
+
+/**
+ * Strips leaked card/preset XML & portrait tag shells (TRANS-AM `ta_*`/`tw_*`, `<img>`,
+ * `<bbs_start>`, `<think>`, `<UpdateVariable>`) from stored quote/fact strings while keeping prose & timestamps.
  * @param {string} input
  * @returns {string}
  */
 export function stripLeakedMarkupTags(input) {
   if (typeof input !== 'string' || !input) return input || '';
-  return input
-    .replace(/<ta_plan(?:\s[^>]*)?>[\s\S]*?<\/ta_plan>/gi, '')
-    .replace(/<\/?ta_plan(?:\s[^>]*)?>/gi, '')
-    .replace(/<img(?:\s[^>]*)?>[\s\S]*?<\/img>/gi, '')
-    .replace(/<\/?(?:ta_zh|ta_time)(?:\s[^>]*)?>/gi, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  const { text } = stripTransAmAndMetaMarkup(input);
+  return text.replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim();
 }
 
 let cachedNativeRegex = null;
@@ -150,11 +217,9 @@ export function cleanFloorText(rawText, options = {}) {
   }
 
   if (options?.enableFallbackStrip !== false) {
-    for (const rule of BUILTIN_STRIP_RULES) {
-      const res = stripWithPattern(text, rule.regex);
-      text = res.text;
-      if (res.matched) strippedSet.add(rule.name);
-    }
+    const cleanedMeta = stripTransAmAndMetaMarkup(text);
+    text = cleanedMeta.text;
+    for (const tag of cleanedMeta.strippedTags) strippedSet.add(tag);
 
     const customPatterns = Array.isArray(options?.customStripPatterns)
       ? options.customStripPatterns

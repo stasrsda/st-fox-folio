@@ -1437,19 +1437,34 @@ export function createArcLedgerController({
         }
       }
     }
-    // 4. Strip leaked card XML/portrait tag shells (e.g. <img>, <ta_zh>, <ta_plan>) from legacy verifiedQuotes
+    // 4. Strip leaked preset/card XML & portrait tags (TRANS-AM ta_*/tw_*, <img>, <bbs_start>, etc.) from legacy fields
+    const LEAKED_TAG_PROBE_RE = /(?:<|&lt;|＜)\/?(?:(?:ta|tw)_|img\b|bbs_start\b|think(?:ing)?\b|thought\b|UpdateVariable\b)/i;
+    const cleanField = (obj, key) => {
+      if (!obj || typeof obj[key] !== 'string' || !LEAKED_TAG_PROBE_RE.test(obj[key])) return;
+      const cleaned = stripLeakedMarkupTags(obj[key]);
+      if (cleaned !== obj[key]) {
+        obj[key] = cleaned;
+        changed = true;
+      }
+    };
     for (const obs of ledger.observations || []) {
-      if (!obs || !Array.isArray(obs.verifiedQuotes)) continue;
-      for (const q of obs.verifiedQuotes) {
-        if (q && typeof q.text === 'string' && /<\/?(?:img|ta_plan|ta_zh|ta_time)\b/i.test(q.text)) {
-          const cleaned = stripLeakedMarkupTags(q.text);
-          if (cleaned !== q.text) {
-            q.text = cleaned;
-            changed = true;
-          }
-        }
+      if (!obs) continue;
+      cleanField(obs, 'fact');
+      if (Array.isArray(obs.verifiedQuotes)) {
+        for (const q of obs.verifiedQuotes) cleanField(q, 'text');
       }
     }
+    for (const p of Object.values(ledger.peers || {})) {
+      if (!p) continue;
+      cleanField(p, 'summary');
+      cleanField(p, 'appearance');
+      cleanField(p, 'currentMindset');
+      if (Array.isArray(p.voiceSamples)) {
+        for (const v of p.voiceSamples) cleanField(v, 'text');
+      }
+    }
+    for (const ep of ledger.epochs || []) cleanField(ep, 'summary');
+    for (const th of ledger.threads || []) cleanField(th, 'detail');
     if (changed) {
       ledger.staticPrefixSnapshot = null;
       ledger.updatedAt = Date.now();
@@ -3144,7 +3159,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261221-5';
+  const UI_BUILD_ID = '20261224-1';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
