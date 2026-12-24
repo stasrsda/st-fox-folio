@@ -1820,6 +1820,12 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     if (!firstObsId) firstObsId = id;
     const knownBy = redirectPeerIdList(ledger, raw.knownBy || ['user'], deltaPeerIdMap);
     const beliefOverrides = normalizeBeliefOverrides(ledger, raw.beliefOverrides, floorNum, deltaPeerIdMap);
+    // Enforce mutual exclusion: a peer who knows the truth cannot simultaneously hold a beliefOverride
+    for (const kp of knownBy) {
+      if (Object.prototype.hasOwnProperty.call(beliefOverrides, kp)) {
+        delete beliefOverrides[kp];
+      }
+    }
     const conflictRumors = normalizeConflictRumors(ledger, raw.conflictRumors, floorNum, deltaPeerIdMap);
     const rawSupersedes = raw.supersedesObsIds !== undefined ? raw.supersedesObsIds : raw.supersedes;
     const supersedesList = Array.isArray(rawSupersedes)
@@ -2014,6 +2020,9 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       if (!target.knownBy.includes(pid)) {
         target.knownBy.push(pid);
       }
+      if (target.visibility === 'inner_only' && target.knownBy.length > 1) {
+        target.visibility = 'private_to_subset';
+      }
     }
   }
 
@@ -2202,17 +2211,26 @@ export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSess
 
   if (epoch.archiveRange === true) {
     for (const obs of ledger.observations) {
-      if (obs.sourceFloor != null && obs.sourceFloor >= startFloor && obs.sourceFloor <= endFloor) {
+      if (
+        obs.sourceFloor != null &&
+        obs.sourceFloor >= startFloor &&
+        obs.sourceFloor <= endFloor &&
+        obs.pinned !== true &&
+        obs.userLocked !== true &&
+        !isFieldLocked(obs, 'archived')
+      ) {
         foldedIds.add(obs.id);
       }
     }
   }
 
+  const actuallyFoldedIds = [];
   for (const obs of ledger.observations) {
-    if (foldedIds.has(obs.id)) {
-      obs.archived = true;
-      obs.epochId = epochId;
-    }
+    if (!foldedIds.has(obs.id)) continue;
+    if (obs.pinned === true || obs.userLocked === true || isFieldLocked(obs, 'archived')) continue;
+    obs.archived = true;
+    obs.epochId = epochId;
+    actuallyFoldedIds.push(obs.id);
   }
 
   ledger.epochs.push({
@@ -2224,7 +2242,7 @@ export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSess
     keyTurns: Array.isArray(epoch.keyTurns) ? [...epoch.keyTurns] : [],
     consequences: Array.isArray(epoch.consequences) ? [...epoch.consequences] : [],
     representativeQuoteIds: Array.isArray(epoch.representativeQuoteIds) ? [...epoch.representativeQuoteIds] : [],
-    foldedObservationIds: [...foldedIds],
+    foldedObservationIds: actuallyFoldedIds,
     sourceFloor: floorNum,
     createdAt: Date.now(),
     userLocked: Boolean(epoch.userLocked),
@@ -2263,6 +2281,14 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
       patch.status = patch.peerStatus;
     } else if (!VALID_PEER_STATUSES.has(patch.status)) {
       delete patch.status;
+    }
+    // Enforce TIER_RANK monotonicity: Reflector may promote but never demote a peer's tier
+    if (patch.tier !== undefined) {
+      const nextRank = TIER_RANK[patch.tier];
+      const currRank = TIER_RANK[peer.tier] ?? 0;
+      if (nextRank === undefined || nextRank <= currRank) {
+        delete patch.tier;
+      }
     }
 
     applyUnlockedFields(peer, patch, ['currentMindset', 'summary', 'tier', 'status']);
@@ -2553,6 +2579,13 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
           override.sourcePeerId = canonicalTargetId;
           redirectedCount++;
         }
+      }
+      // Enforce knownBy vs beliefOverrides mutual exclusion after peer merge
+      if (Array.isArray(obs.knownBy) && obs.knownBy.includes(canonicalTargetId) && Object.prototype.hasOwnProperty.call(obs.beliefOverrides, canonicalTargetId)) {
+        delete obs.beliefOverrides[canonicalTargetId];
+      }
+      if (Object.keys(obs.beliefOverrides).length === 0) {
+        delete obs.beliefOverrides;
       }
     }
     if (Array.isArray(obs._resolvedBeliefBackups)) {

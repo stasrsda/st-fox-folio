@@ -1427,7 +1427,18 @@ async function runEpochCompactionIfNeeded({
   const triggerTokens = Math.floor(budget * DEFAULT_EPOCH_TRIGGER_RATIO);
 
   const activeObs = (ledger.observations || [])
-    .filter(o => o && o.archived !== true)
+    .filter(o =>
+      o &&
+      o.archived !== true &&
+      !o.supersededBy &&
+      o.pinned !== true &&
+      o.userLocked !== true &&
+      o.visibility !== 'inner_only' &&
+      !(
+        o.visibility === 'private_to_subset' &&
+        (o.category === 'secret' || (o.beliefOverrides && Object.keys(o.beliefOverrides).length > 0))
+      ),
+    )
     .slice()
     .sort((a, b) => (a.sourceFloor ?? 0) - (b.sourceFloor ?? 0));
 
@@ -1704,7 +1715,8 @@ export async function runDialecticReflector({
     hadLlmWork = true;
 
     const rawParsed = llmOutcome.parsed;
-    const resolvedPeerId = resolveCanonicalPeerId(ledger, rawParsed.peerId || peer.id);
+    // Hard-bind target peer identity to the loop's canonical peer.id (never trust LLM peerId)
+    const resolvedPeerId = resolveCanonicalPeerId(ledger, peer.id);
     reflectedPeerIds.push(resolvedPeerId);
 
     const validated = validateAndSanitizePeerReflection(rawParsed, {
@@ -1739,8 +1751,29 @@ export async function runDialecticReflector({
     }
 
     if (Array.isArray(parsed.threadUpdates)) {
+      const visibleThreadIds = new Set(
+        (Array.isArray(visibleInput?.visibleThreads) ? visibleInput.visibleThreads : [])
+          .map(t => t?.id)
+          .filter(Boolean),
+      );
+      const allExistingThreadIds = new Set(
+        (Array.isArray(ledger?.threads) ? ledger.threads : []).map(t => t?.id).filter(Boolean),
+      );
       for (const th of parsed.threadUpdates) {
-        if (th && typeof th === 'object') threadUpdates.push(th);
+        if (!th || typeof th !== 'object') continue;
+        const tid = typeof th.id === 'string' ? th.id.trim() : '';
+        if (tid && allExistingThreadIds.has(tid) && !visibleThreadIds.has(tid)) {
+          blockedReasons.push(`${resolvedPeerId}:thread_out_of_scope:${tid}`);
+          continue;
+        }
+        if (!tid || !allExistingThreadIds.has(tid)) {
+          threadUpdates.push({
+            ...th,
+            knownBy: Array.isArray(th.knownBy) && th.knownBy.length > 0 ? th.knownBy : [resolvedPeerId],
+          });
+        } else {
+          threadUpdates.push(th);
+        }
       }
     }
 

@@ -507,7 +507,7 @@ function normalizeIdArray(primary, fallbackSingle) {
  *   at least one uninformed active-turn NPC.
  * - Caps final list at 5 items max.
  */
-function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
+export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
   if (!Array.isArray(rawItems) || rawItems.length === 0) return [];
 
   const obsMap = new Map(
@@ -538,9 +538,15 @@ function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
     const validThreadIds = [];
     const citedKnownSets = [];
 
+    let nonPresentFrame = null;
     for (const oid of candObsIds) {
       const obs = obsMap.get(oid);
       if (!obs) continue;
+      if (obs.supersededBy) continue;
+      if (obs.visibility === 'inner_only') continue;
+      if (obs.frame && obs.frame !== 'present' && !nonPresentFrame) {
+        nonPresentFrame = obs.frame;
+      }
       validObsIds.push(oid);
       const canonicalKnown = dedupeIds(
         (Array.isArray(obs.knownBy) ? obs.knownBy : []).map(pid => resolveCanonicalPeerId(ledger, pid)),
@@ -552,8 +558,11 @@ function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
       const th = threadMap.get(tid);
       if (!th) continue;
       validThreadIds.push(tid);
+      const rawKnown = Array.isArray(th.knownBy) && th.knownBy.length > 0
+        ? th.knownBy
+        : (Array.isArray(th.involvedPeers) ? th.involvedPeers : []);
       const canonicalKnown = dedupeIds(
-        (Array.isArray(th.knownBy) ? th.knownBy : []).map(pid => resolveCanonicalPeerId(ledger, pid)),
+        rawKnown.map(pid => resolveCanonicalPeerId(ledger, pid)),
       );
       citedKnownSets.push(canonicalKnown);
     }
@@ -577,8 +586,13 @@ function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
       pid => pid && pid !== 'user' && !authKnownSet.has(pid),
     );
 
+    const FRAME_TAG_ZH = { dream: '梦境', hypothetical: '假设', flashback: '闪回', ooc: '场外' };
+    const taggedSummary = nonPresentFrame && FRAME_TAG_ZH[nonPresentFrame] && !summary.includes(FRAME_TAG_ZH[nonPresentFrame])
+      ? `[${FRAME_TAG_ZH[nonPresentFrame]}] ${summary}`
+      : summary;
+
     const outItem = {
-      summary,
+      summary: taggedSummary,
       ...(typeof raw.quote === 'string' && raw.quote.trim() ? { quote: raw.quote.trim() } : {}),
       ...(Number.isFinite(Number(raw.quoteFloor)) ? { quoteFloor: Math.trunc(Number(raw.quoteFloor)) } : {}),
       ...(validObsIds.length > 0 ? { sourceObsIds: validObsIds } : {}),

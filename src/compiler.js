@@ -513,9 +513,9 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
   const activeObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
     .filter(obs => {
       if (!obs || typeof obs !== 'object') return false;
-      if (obs.archived === true) return false;
       if (Boolean(obs.supersededBy)) return false;
       if (obs.pinned === true) return true;
+      if (obs.archived === true) return false;
       if (obs.sourceFloor === null || obs.sourceFloor === undefined) return true;
       return obs.sourceFloor <= cutoff;
     })
@@ -1021,8 +1021,9 @@ export function selectRawFloorExcerpts({
     if (group.bestNonInnerScore < safeMinScore) continue;
 
     const floorObs = allObservationsByFloor.get(group.floor) || group.observations;
-    // If ANY observation on this floor is inner_only, strictly exclude the entire floor.
-    if (floorObs.some(obs => obs.visibility === 'inner_only')) continue;
+    // If ANY observation on this floor is inner_only or ooc, strictly exclude the entire floor.
+    if (floorObs.some(obs => obs.visibility === 'inner_only' || obs.frame === 'ooc')) continue;
+    const nonPresentFrame = floorObs.find(obs => obs.frame && obs.frame !== 'present')?.frame || 'present';
 
     let knownByIntersection = null;
     let mergedBeliefOverrides = null;
@@ -1080,6 +1081,7 @@ export function selectRawFloorExcerpts({
 
     eligible.push({
       floor: group.floor,
+      frame: nonPresentFrame,
       bestScore: group.bestNonInnerScore,
       matchedObsIds: matchedNonInner.map(o => o.id).filter(Boolean),
       epistemicWarning,
@@ -1104,6 +1106,7 @@ export function selectRawFloorExcerpts({
     const speaker = msg.name || (msg.is_user ? 'User' : 'Char');
     picked.push({
       floor: cand.floor,
+      frame: cand.frame || 'present',
       speaker,
       text: cleanedText,
       matchedObsIds: cand.matchedObsIds,
@@ -1132,6 +1135,7 @@ export function selectRawFloorExcerpts({
     remainingChars -= text.length;
     result.push({
       floor: item.floor,
+      frame: item.frame || 'present',
       speaker: item.speaker,
       text,
       matchedObsIds: item.matchedObsIds,
@@ -1566,7 +1570,9 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
       const isPrivate = obs.visibility === 'inner_only' || obs.visibility === 'private_to_subset';
       if (!isPrivate) continue;
       const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
-      if (kb.length === 0 || kb.includes(pid) || !kb.includes('user')) continue;
+      const spotSet = new Set(spotlightPeerIds);
+      const knownByUserOrInScene = kb.includes('user') || kb.some(k => k !== pid && spotSet.has(k));
+      if (kb.length === 0 || kb.includes(pid) || !knownByUserOrInScene) continue;
       const inBriefing = briefingObsIds.has(obs.id);
       const isSecret = obs.category === 'secret';
       const sal = Number(obs.salience) || 0;
