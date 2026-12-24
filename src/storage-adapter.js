@@ -73,6 +73,8 @@ function computeContentHash(ledger) {
   const canonical = { ...ledger };
   delete canonical.contentHash;
   delete canonical.updatedAt;
+  delete canonical.embeddingIndex;
+  delete canonical.undoBuffer;
   return fnv1aHash(stableStringify(canonical));
 }
 
@@ -363,9 +365,12 @@ export function createStorageAdapter({
     if (!ASCII_FILENAME_RE.test(fileName)) {
       throw new Error(`Refusing non-ASCII remote filename: ${fileName}`);
     }
+    const leanRemote = { ...ledger };
+    delete leanRemote.embeddingIndex;
+    delete leanRemote.undoBuffer;
     const payload = {
       name: fileName,
-      data: encodeUtf8Base64(JSON.stringify(ledger)),
+      data: encodeUtf8Base64(JSON.stringify(leanRemote)),
     };
     try {
       const res = await fetchFn('/api/files/upload', {

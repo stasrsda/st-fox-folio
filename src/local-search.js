@@ -990,10 +990,28 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
     const rareDfCap = Math.max(3, Math.ceil(N * 0.25));
     const rarePostings = new Map();
     const peerPostings = new Map();
+    const entityPostings = new Map();
     const obsIdToIdx = new Map();
 
+    // Pre-build world entity lookup for legacy observations without persisted entityIds
+    const worldEntityMatchers = [];
+    const addWorldMatchers = (list, prefix) => {
+      for (const e of Array.isArray(list) ? list : []) {
+        if (!e || typeof e !== 'object') continue;
+        const eid = String(e.id || '').trim();
+        const name = String(e.name || '').trim();
+        if (eid && name.length >= 2) {
+          worldEntityMatchers.push({ key: `${prefix}:${eid}`, lower: name.toLowerCase() });
+        }
+      }
+    };
+    addWorldMatchers(ledger?.worldState?.locations, 'loc');
+    addWorldMatchers(ledger?.worldState?.factions, 'fac');
+    addWorldMatchers(ledger?.worldState?.items, 'itm');
+
     for (let i = 0; i < N; i++) {
-      if (candidates[i]?.id) obsIdToIdx.set(candidates[i].id, i);
+      const obs = candidates[i];
+      if (obs?.id) obsIdToIdx.set(obs.id, i);
       for (const term of docTf[i].keys()) {
         const df = docFreq.get(term) || 0;
         if (df >= 2 && df <= rareDfCap) {
@@ -1013,6 +1031,27 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
         }
         list.push(i);
       }
+      // HippoRAG 2 bipartite entity-event links (persisted entityIds + legacy world entity fallback)
+      const entKeys = new Set();
+      if (Array.isArray(obs?.entityIds)) {
+        for (const eid of obs.entityIds) {
+          if (typeof eid === 'string' && eid.trim()) entKeys.add(eid.trim());
+        }
+      }
+      if (entKeys.size === 0 && worldEntityMatchers.length > 0 && obs?.fact) {
+        const factLower = String(obs.fact).toLowerCase();
+        for (const m of worldEntityMatchers) {
+          if (factLower.includes(m.lower)) entKeys.add(m.key);
+        }
+      }
+      for (const ek of entKeys) {
+        let list = entityPostings.get(ek);
+        if (!list) {
+          list = [];
+          entityPostings.set(ek, list);
+        }
+        list.push(i);
+      }
     }
 
     const edgeMaps = Array.from({ length: N }, () => new Map());
@@ -1028,6 +1067,17 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
       for (let a = 0; a < bounded.length; a++) {
         for (let c = a + 1; c < bounded.length; c++) {
           addEdge(bounded[a], bounded[c], 1.0);
+        }
+      }
+    }
+
+    // Bipartite Entity-Event bridges (stronger weight 1.4 for shared rare locations/factions/items/peers)
+    for (const list of entityPostings.values()) {
+      if (list.length < 2 || list.length > Math.max(rareDfCap * 2, 12)) continue;
+      const bounded = list.length > MAX_CLIQUE ? list.slice(-MAX_CLIQUE) : list;
+      for (let a = 0; a < bounded.length; a++) {
+        for (let c = a + 1; c < bounded.length; c++) {
+          addEdge(bounded[a], bounded[c], 1.4);
         }
       }
     }

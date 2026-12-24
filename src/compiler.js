@@ -1525,9 +1525,11 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
         const key = `bo:${pid}:${obs.id}`;
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
+          const knowers = formatPeerList(ledger, obs.knownBy);
+          const secondOrderNote = knowers ? `知情者:${knowers}；对${pName}需维持信息差或岔开` : `请勿让${pName}直接知晓真相`;
           scored.push({
             score: 100 + (obs.sourceFloor ?? 0) * 0.01,
-            text: `- [误信|#${obs.sourceFloor ?? 0}楼] ${pName} 误以为：${override.content.trim().slice(0, 100)}（请勿让其直接知晓真相）`,
+            text: `- [误信|#${obs.sourceFloor ?? 0}楼] ${pName} 误以为：${override.content.trim().slice(0, 100)}（${secondOrderNote}）`,
           });
         }
         continue;
@@ -1545,9 +1547,11 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
       seenKeys.add(key);
       const factClip = String(obs.fact).trim().slice(0, 95);
       const score = (inBriefing ? 40 : 0) + (isSecret ? 25 : 0) + (sal * 20) + ((obs.sourceFloor ?? 0) * 0.01);
+      const knowers = formatPeerList(ledger, kb);
+      const secondOrderNote = knowers ? `知情者:${knowers}；对${pName}需隐瞒/打掩护，严禁读心` : '请勿让其读心或顺嘴提及';
       scored.push({
         score,
-        text: `- [盲区|#${obs.sourceFloor ?? 0}楼] ${pName} 尚不知晓：${factClip}${obs.fact.length > 95 ? '…' : ''}（请勿让其读心或顺嘴提及）`,
+        text: `- [盲区|#${obs.sourceFloor ?? 0}楼] ${pName} 尚不知晓：${factClip}${obs.fact.length > 95 ? '…' : ''}（${secondOrderNote}）`,
       });
     }
   }

@@ -1589,6 +1589,49 @@ export function syncWaterlineWithChat(ledger, cleanedChatRows = [], { skipLatest
   };
 }
 
+function extractObservationEntityIds(ledger, raw) {
+  const ids = new Set();
+  if (Array.isArray(raw?.entityIds)) {
+    for (const eid of raw.entityIds) {
+      if (typeof eid === 'string' && eid.trim()) ids.add(eid.trim());
+    }
+  }
+  const textParts = [String(raw?.fact || '')];
+  if (Array.isArray(raw?.verifiedQuotes)) {
+    for (const q of raw.verifiedQuotes) {
+      if (q?.text) textParts.push(String(q.text));
+    }
+  }
+  const haystack = textParts.join('\n').toLowerCase();
+  if (!haystack.trim()) return Array.from(ids);
+
+  const checkWorldList = (list, prefix) => {
+    for (const entry of Array.isArray(list) ? list : []) {
+      if (!entry || typeof entry !== 'object') continue;
+      const eid = String(entry.id || '').trim();
+      const name = String(entry.name || '').trim();
+      if (!eid || name.length < 2) continue;
+      if (haystack.includes(name.toLowerCase())) {
+        ids.add(`${prefix}:${eid}`);
+      }
+    }
+  };
+  checkWorldList(ledger?.worldState?.locations, 'loc');
+  checkWorldList(ledger?.worldState?.factions, 'fac');
+  checkWorldList(ledger?.worldState?.items, 'itm');
+
+  for (const p of Object.values(ledger?.peers || {})) {
+    if (!p || p.status === 'merged' || !p.id) continue;
+    const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases.slice(0, 6) : [])]
+      .map(t => String(t || '').trim())
+      .filter(t => t.length >= 2);
+    if (terms.some(t => haystack.includes(t.toLowerCase()))) {
+      ids.add(`peer:${resolveCanonicalPeerId(ledger, p.id)}`);
+    }
+  }
+  return Array.from(ids);
+}
+
 export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
   const { floorFingerprint, swipeId = 0, expectedSessionToken, status } = options || {};
   if (expectedSessionToken && ledger.sessionToken && expectedSessionToken !== ledger.sessionToken) {
@@ -1785,6 +1828,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       ? normalizeRecallFloors(raw.recallFloors)
       : null;
 
+    const entityIds = extractObservationEntityIds(ledger, raw);
     const normalized = {
       id,
       sourceFloor: floorNum,
@@ -1793,6 +1837,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       category: raw.category || 'event',
       visibility: raw.visibility || 'spoken',
       knownBy,
+      ...(entityIds.length > 0 ? { entityIds } : {}),
       fact: raw.fact ?? '',
       claims: Array.isArray(raw.claims) ? raw.claims.map(c => ({ ...c, speaker: resolveCanonicalPeerId(ledger, c.speaker) })) : [],
       verifiedQuotes: Array.isArray(raw.verifiedQuotes)
@@ -2036,6 +2081,15 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
 
   // 6. Auto-promotion check
   evaluatePeerPromotions(ledger);
+
+  // 6b. Enrich entityIds on observations touched in this delta after worldUpdates have been applied
+  for (const obs of ledger.observations) {
+    if (!obs || (obs.sourceFloor !== floorNum && obs.updatedFloor !== floorNum)) continue;
+    const enriched = extractObservationEntityIds(ledger, obs);
+    if (enriched.length > 0) {
+      obs.entityIds = enriched;
+    }
+  }
 
   // 7. Record floorIndex & advance waterline
   ledger.floorIndex[floorNum] = {
