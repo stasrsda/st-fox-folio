@@ -440,16 +440,58 @@ function selectRelevantWorldbookEntriesForBatch(worldInfoEntries, annotatedText,
   return parts.join(sep);
 }
 
+const MAX_OBSERVER_KNOWN_PEERS = 40;
+
 function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasByFloor, worldInfoEntries = [], progressClocksEnabled = false }) {
-  const knownPeers = Object.values(ledger?.peers || {})
-    .filter(p => p && p.status !== 'merged')
-    .map(p => ({
-      id: p.id,
-      name: p.name,
-      aliases: p.aliases || [],
-      tier: p.tier,
-      hasAppearance: Boolean(p.appearance && String(p.appearance).trim()),
-    }));
+  const presentSet = new Set(
+    Array.isArray(ledger?.worldState?.sceneState?.presentPeers)
+      ? ledger.worldState.sceneState.presentPeers
+      : [],
+  );
+  const textLower = String(annotatedText || '').toLowerCase();
+  const userRelLabelByPeer = new Map();
+  for (const r of Array.isArray(ledger?.relations) ? ledger.relations : []) {
+    if (!r || typeof r !== 'object' || !r.label) continue;
+    if (r.toId === 'user' && r.fromId && r.fromId !== 'user') {
+      userRelLabelByPeer.set(r.fromId, String(r.label).trim());
+    } else if (r.fromId === 'user' && r.toId && r.toId !== 'user' && !userRelLabelByPeer.has(r.toId)) {
+      userRelLabelByPeer.set(r.toId, String(r.label).trim());
+    }
+  }
+
+  const allActivePeers = Object.values(ledger?.peers || {})
+    .filter(p => p && p.status !== 'merged');
+
+  const scorePeerPriority = (p) => {
+    if (presentSet.has(p.id)) return 0;
+    const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases.slice(0, 6) : [])]
+      .map(t => String(t || '').trim().toLowerCase())
+      .filter(t => t.length >= 2);
+    if (textLower && terms.some(t => textLower.includes(t))) return 1;
+    if (p.tier === 'core') return 2;
+    if (p.tier === 'recurring') return 3;
+    return 4;
+  };
+
+  const prioritizedPeers = allActivePeers
+    .map(p => ({ p, rank: scorePeerPriority(p), floor: Number.isFinite(p.lastSeenFloor) ? p.lastSeenFloor : -1 }))
+    .sort((a, b) => (a.rank - b.rank) || (b.floor - a.floor))
+    .slice(0, MAX_OBSERVER_KNOWN_PEERS)
+    .map(({ p }) => {
+      const roleStr = typeof p.role === 'string' ? p.role.trim() : '';
+      const relLabel = userRelLabelByPeer.get(p.id) || '';
+      return {
+        id: p.id,
+        name: p.name,
+        aliases: p.aliases || [],
+        tier: p.tier,
+        ...(roleStr ? { role: roleStr } : {}),
+        ...(relLabel ? { userRelLabel: relLabel } : {}),
+        hasAppearance: Boolean(p.appearance && String(p.appearance).trim()),
+      };
+    });
+
+  const knownPeers = prioritizedPeers;
 
   const customTableSchemas = Object.values(ledger?.customTables || {})
     .filter(t => t?.schema)

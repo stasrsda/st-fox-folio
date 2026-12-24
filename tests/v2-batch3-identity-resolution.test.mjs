@@ -7,6 +7,7 @@ import {
   mergePeerAliases,
   truncateFromFloor,
 } from '../src/ledger-store.js';
+import { runObserverBatch } from '../src/write-agents.js';
 
 describe('Batch 3 Task 1: Delta Peer Resolution, Rename-to-Alias, Role Persistence & Rel ID Guard', () => {
   it('resolves same-delta phantom peer IDs matched by name across obs, relations, threads, sceneState, and items (Review Focus #1)', () => {
@@ -210,5 +211,85 @@ describe('Batch 3 Task 2: Complete mergePeerAliases Migration', () => {
     // 6. Truncating at floor 30 preserves target peer (because sourceFloor is now 5!)
     truncateFromFloor(ledger, 30, { mode: 'delete' });
     assert.ok(ledger.peers.peer_real_didi, 'target peer with merged sourceFloor=5 must survive truncate(30)');
+  });
+});
+
+describe('Batch 3 Task 3: Capped & Disambiguated Observer knownPeers', () => {
+  it('caps knownPeers to <= 40 on a 117-peer ledger while preserving in-scene, text-mentioned, and core peers with role & userRelLabel (Review Focus #5)', async () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_b3_117', boundChatId: 'chat_b3_117' });
+
+    // Seed 115 background peers
+    for (let i = 1; i <= 115; i++) {
+      ledger.peers[`peer_bg_${i}`] = {
+        id: `peer_bg_${i}`,
+        name: `路人甲_${i}`,
+        aliases: [],
+        tier: i <= 8 ? 'core' : (i <= 35 ? 'recurring' : 'transient'),
+        status: i <= 90 ? 'active' : 'dormant',
+        lastSeenFloor: i,
+      };
+    }
+
+    // Seed 弟弟 (in-scene) and 小厮 (mentioned in text)
+    applyObserverDelta(ledger, 10, {
+      frame: 'present',
+      peerSignals: [
+        { id: 'peer_didi', name: '林阿弟', role: '主角亲弟弟', tier: 'core' },
+        { id: 'peer_xiaosi', name: '阿福', role: '家中跑腿小厮', tier: 'transient' },
+      ],
+      relations: [
+        { fromId: 'peer_didi', toId: 'user', label: '亲弟弟', surfaceAttitude: '亲近' },
+        { fromId: 'peer_xiaosi', toId: 'user', label: '家中跑腿小厮', surfaceAttitude: '恭敬' },
+      ],
+      worldUpdates: {
+        sceneState: { location: '林宅前院', presentPeers: ['peer_didi'] },
+      },
+    });
+    // Make peer_xiaosi old so only text-mention guarantees inclusion!
+    ledger.peers.peer_xiaosi.lastSeenFloor = 1;
+
+    const chat = [
+      { name: '林阿弟', is_user: false, mes: '开场' },
+      { name: '阿福', is_user: false, mes: '阿福端着茶盘快步走进前院，恭敬地递给少爷，林阿弟在一旁笑着搭话。' },
+    ];
+
+    let capturedPayload = null;
+    await runObserverBatch({
+      ledger,
+      chat,
+      floors: [1],
+      apiConfig: {
+        maxRetries: 0,
+        customTransport: async (req) => {
+          capturedPayload = JSON.parse(req.userPrompt);
+          return {
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    frame: 'present',
+                    observations: [{ fact: '阿福给主角端茶，林阿弟在旁搭话。', visibility: 'spoken', knownBy: ['user', 'peer_didi', 'peer_xiaosi'] }],
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          };
+        },
+      },
+    });
+
+    assert.ok(capturedPayload, 'Observer must have been called');
+    const kp = capturedPayload.knownPeers;
+    assert.ok(Array.isArray(kp) && kp.length <= 40, `knownPeers must be capped to <= 40, got ${kp?.length}`);
+
+    const didiEntry = kp.find(p => p.id === 'peer_didi');
+    const xiaosiEntry = kp.find(p => p.id === 'peer_xiaosi');
+    assert.ok(didiEntry, 'in-scene peer_didi must be included');
+    assert.ok(xiaosiEntry, 'text-mentioned transient peer_xiaosi must be included');
+    assert.equal(didiEntry.role, '主角亲弟弟');
+    assert.equal(didiEntry.userRelLabel, '亲弟弟');
+    assert.equal(xiaosiEntry.role, '家中跑腿小厮');
+    assert.equal(xiaosiEntry.userRelLabel, '家中跑腿小厮');
   });
 });
