@@ -509,7 +509,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     candidates.push({ priority: 1, subPriority: 0, orderIndex: orderSeq++, section: 'epochs', text });
   }
 
-  // Priority 2: Out-of-window high-fidelity active observations (+ pinned)
+  // Priority 2 (pinned) / Priority 3 (out-of-window active observations)
   const activeObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
     .filter(obs => {
       if (!obs || typeof obs !== 'object') return false;
@@ -689,17 +689,17 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
  */
 export function getOrRefreshStaticPrefix(ledger, options = {}) {
   const existing = ledger?.staticPrefixSnapshot;
-  const hasLedgerContent =
-    (Number.isFinite(ledger?.lastArchivedFloor) && ledger.lastArchivedFloor >= 0) ||
-    (Array.isArray(ledger?.observations) && ledger.observations.length > 0) ||
-    Object.keys(ledger?.peers || {}).length > 0 ||
-    Object.keys(ledger?.customTables || {}).length > 0 ||
-    (Array.isArray(ledger?.worldState?.canonicalOverrides) && ledger.worldState.canonicalOverrides.length > 0);
+  const lastArchived = Number.isFinite(ledger?.lastArchivedFloor) ? Math.floor(Number(ledger.lastArchivedFloor)) : -1;
+  const oldCheckpoint = existing && typeof existing === 'object'
+    ? (Number.isFinite(existing.checkpointFloor) ? Math.floor(Number(existing.checkpointFloor)) : -1)
+    : -1;
   const existingIsStaleEmpty =
     existing &&
     typeof existing === 'object' &&
-    (!String(existing.text || '').trim() || (existing.checkpointFloor ?? -1) < 0) &&
-    hasLedgerContent;
+    (
+      (!String(existing.text || '').trim() && lastArchived > oldCheckpoint) ||
+      (oldCheckpoint < 0 && lastArchived >= 0)
+    );
 
   if (existing && typeof existing === 'object' && typeof existing.text === 'string' && !existingIsStaleEmpty && !options?.forceRefresh) {
     existing.reusedTurns = (existing.reusedTurns || 0) + 1;

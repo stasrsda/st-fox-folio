@@ -62,7 +62,11 @@ export function computeContextPlan(input = {}) {
 
   const refreshReasons = [];
 
-  if ((!snapshot || !snapshotText || oldCheckpoint < 0) && hasLedgerContent) {
+  if (
+    (!snapshot && hasLedgerContent) ||
+    (snapshot && !snapshotText && lastArchivedFloor > oldCheckpoint) ||
+    (snapshot && oldCheckpoint < 0 && lastArchivedFloor >= 0)
+  ) {
     refreshReasons.push('empty_snapshot');
   }
 
@@ -88,10 +92,7 @@ export function computeContextPlan(input = {}) {
 
   const visibleChatMinFloor = maxHideFloor >= 1 ? maxHideFloor + 1 : 0;
 
-  let dynamicMinFloor = effectiveCheckpointFloor + 1;
-  if (maxHideFloor >= 1 && maxHideFloor > staticObsCutoff) {
-    dynamicMinFloor = Math.min(dynamicMinFloor, staticObsCutoff + 1);
-  }
+  const dynamicMinFloor = effectiveCheckpointFloor + 1;
 
   // Verify zero-gap invariant across all archived floors [1..lastArchivedFloor] (floor 0 is never auto-hidden)
   const uncoveredArchivedFloors = [];

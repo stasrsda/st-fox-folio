@@ -319,4 +319,79 @@ describe('Host & Store ContextPlan Wiring (Task 3)', () => {
     assert.ok(hiddenFloors.length > 0, 'floors 1..6 should be hidden');
     assert.equal(Math.max(...hiddenFloors), 6, 'auto-hide must clamp to staticObsCutoff (6), never creating a black hole');
   });
+
+  it('Review Fix #1 & #2: direct syncAutoHiddenFloors refreshes stale snapshot for non-normal fast path, and empty-by-window snapshots do not thrash KV cache', async () => {
+    // Case A: floors 0..2 with recentWindow=12 legitimately produce empty static text -> must NOT rebuild on quiet turn
+    const quietLedger = createEmptyLedger({ ledgerId: 'lg_quiet_empty', boundChatId: 'chat_qe' });
+    applyObserverDelta(quietLedger, 0, {
+      frame: 'present',
+      observations: [{ id: 'obs_q0', fact: '开场无核心人物的普通观察', visibility: 'spoken', knownBy: ['user'] }],
+    });
+    const r1 = getOrRefreshStaticPrefix(quietLedger, { budgetTokens: 4000, recentWindow: 12 });
+    assert.equal(r1.rebuilt, true);
+    assert.equal(r1.snapshot.checkpointFloor, 0);
+    // Quiet turn at same lastArchivedFloor=0 must reuse snapshot (rebuilt: false)
+    const r2 = getOrRefreshStaticPrefix(quietLedger, { budgetTokens: 4000, recentWindow: 12 });
+    assert.equal(r2.rebuilt, false);
+    const quietPlan = computeLedgerContextPlan(quietLedger, { chatLength: 2, recentWindow: 12 });
+    assert.equal(quietPlan.needsStaticRefresh, false);
+
+    // Case B: direct syncAutoHiddenFloors + non-normal fast path ('swipe') never leaves floors 9..18 uncovered
+    const chat = Array.from({ length: 35 }, (_, i) => ({
+      name: i % 2 === 0 ? '苏婉' : '陆沉',
+      is_user: i % 2 === 1,
+      mes: `第${i}楼剧情`,
+    }));
+    const prompts = new Map();
+    const ctx = {
+      chatId: 'chat_fastpath_fix',
+      characterId: 0,
+      groupId: null,
+      name1: '陆沉',
+      name2: '苏婉',
+      maxContext: 32000,
+      characters: [{ name: '苏婉', description: '掌柜' }],
+      extensionSettings: {},
+      chatMetadata: {},
+      chat,
+      setExtensionPrompt(key, value) { prompts.set(key, value); },
+      saveSettingsDebounced() {},
+      saveMetadataDebounced() {},
+      saveChat() {},
+    };
+    const storage = createStorageAdapter({
+      fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+      debounceMs: 0,
+    });
+    const controller = createArcLedgerController({ getContext: () => ctx, storageAdapter: storage });
+    controller.updateSettings({
+      readMode: 'pure_wide_prefix',
+      autoArchiveEnabled: false,
+      autoHideArchivedFloors: true,
+      keepRecentVisibleFloors: 16,
+      recentWindow: 12,
+      rawFloorRecallEnabled: false,
+    });
+    await controller.onChatChanged();
+    const ledger = controller.getActiveLedger();
+    for (let f = 0; f <= 30; f++) {
+      applyObserverDelta(ledger, f, {
+        frame: 'present',
+        observations: [{ id: `obs_fp_${f}`, fact: `第${f}楼关键事件`, visibility: 'spoken', knownBy: ['user'] }],
+      });
+    }
+    // Stale snapshot frozen at checkpointFloor 20 (oldStaticCutoff = 8)
+    ledger.staticPrefixSnapshot = { text: '<arc_ledger_static>stale</arc_ledger_static>', checkpointFloor: 20, tokenEstimate: 100 };
+
+    // User toggles/calls syncAutoHiddenFloors directly, then triggers non-normal 'swipe'
+    controller.syncAutoHiddenFloors();
+    await controller.onGenerateInterceptor(chat, 32000, () => {}, 'swipe');
+
+    const staticText = prompts.get('arc_ledger_static') || '';
+    const dynText = prompts.get('arc_ledger_dynamic') || '';
+    assert.equal(ledger.staticPrefixSnapshot.checkpointFloor, 30, 'stale snapshot must be refreshed to match hidden cutoff');
+    for (let f = 9; f <= 18; f++) {
+      assert.ok(staticText.includes(`#${f}楼`) || dynText.includes(`#${f}楼`), `floor #${f} must remain covered after direct hide + swipe`);
+    }
+  });
 });

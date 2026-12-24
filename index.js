@@ -907,7 +907,7 @@ export function createArcLedgerController({
     return {
       budgetPreset: settings.budgetPreset === 'custom' ? 'standard' : settings.budgetPreset,
       budgetTokens,
-      recentWindow: Number(settings.recentWindow) || 12,
+      recentWindow: Number.isFinite(Number(settings.recentWindow)) ? Math.max(0, Math.floor(Number(settings.recentWindow))) : 12,
       mvuDedup,
       mvuMirror: mvuDedup ? (ledger?.mvuMirror || null) : null,
       progressClocksEnabled: settings.progressClocksEnabled === true,
@@ -1119,17 +1119,20 @@ export function createArcLedgerController({
       return { hiddenCount: 0, restoredCount: 0 };
     }
     const keepRecent = Math.max(4, Math.min(100, Math.floor(Number(settings.keepRecentVisibleFloors) || 16)));
-    const lastArchived = Number.isInteger(ledger.lastArchivedFloor) ? ledger.lastArchivedFloor : -1;
     let maxHideFloor;
     if (Number.isFinite(maxHideFloorOverride)) {
       maxHideFloor = Math.floor(Number(maxHideFloorOverride));
     } else {
+      const staticOpts = getStaticCompileOptions(ledger);
       const plan = computeLedgerContextPlan(ledger, {
         chatLength: ctx.chat.length,
-        recentWindow: settings.recentWindow ?? 12,
+        recentWindow: staticOpts.recentWindow,
         autoHideArchivedFloors: true,
         keepRecentVisibleFloors: keepRecent,
       });
+      if (plan.needsStaticRefresh && plan.maxHideFloor >= 1) {
+        getOrRefreshStaticPrefix(ledger, { ...staticOpts, forceRefresh: true });
+      }
       maxHideFloor = plan.maxHideFloor;
     }
     let hiddenCount = 0;
@@ -1668,7 +1671,17 @@ export function createArcLedgerController({
     // Fast 0ms pass for non-normal generation types (quiet / impersonate / swipe / regenerate / continue)
     // Preserves cached subagentBriefing so swipe / regenerate / retry after 503 never loses recalled memories!
     if (type && type !== 'normal') {
-      const staticRes = getOrRefreshStaticPrefix(activeLedger, getStaticCompileOptions(activeLedger));
+      const fastStaticOpts = getStaticCompileOptions(activeLedger);
+      const fastPlan = computeLedgerContextPlan(activeLedger, {
+        chatLength: activeChat.length,
+        recentWindow: fastStaticOpts.recentWindow,
+        autoHideArchivedFloors: settings.autoHideArchivedFloors === true,
+        keepRecentVisibleFloors: settings.keepRecentVisibleFloors ?? 16,
+      });
+      const staticRes = getOrRefreshStaticPrefix(activeLedger, {
+        ...fastStaticOpts,
+        ...(fastPlan.needsStaticRefresh ? { forceRefresh: true } : {}),
+      });
       const dynRes = compileDynamicInjection({
         ledger: activeLedger,
         latestUserText,
@@ -1678,7 +1691,8 @@ export function createArcLedgerController({
         mvuMirror,
         chat: activeChat,
         options: {
-          recentWindow: settings.recentWindow ?? 12,
+          recentWindow: fastStaticOpts.recentWindow,
+          dynamicMinFloor: fastPlan.dynamicMinFloor,
           enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
           enableConsistencyLinter: settings.consistencyLinterEnabled !== false,
           enableVoiceAnchors: settings.voiceAnchorsEnabled !== false,
