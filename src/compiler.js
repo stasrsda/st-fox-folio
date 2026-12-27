@@ -1210,6 +1210,9 @@ const DIALOGUE_OPEN_QUOTE_RE = /[“「『"]/;
 
 const SPOKEN_QUOTE_PAIR_RE = /“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)"/g;
 const NON_PUNCT_LEN = (s) => String(s || '').replace(/[“”「」『』"'，。？！?!…—、,.;:\s]/g, '').length;
+const USER_SUBJECT_CLAUSE_RE = /(?:^|[，,；;。！？!?])(?:而|但|可|于是|这时|此时|随即|随后|只见)?\s*(你|我)(?![的之那这])/g;
+const OBJECT_PREPOSITION_BEFORE_RE = /(?:替|向|朝|冲|对|跟|和|与|给|把|被|让|叫|回|往|在|进|离|距|从|于|碰了|按着|看着|盯着|望着|迎上|撞进|挡在|挡在了|拍了拍|拍在|塞进|递给|抛给|丢给|问|拉着|拽着)\s*$/;
+const INLINE_TERM_MODIFIER_AFTER_RE = /^(?:的|之|字|二字|三字|四字|尖哨|暗号|手势|动作|规矩|名号|称呼|招牌)/;
 
 function stripZeroWidth(str) {
   return String(str || '').replace(STRIP_ZW_RE, '');
@@ -1220,42 +1223,59 @@ function stripZeroWidth(str) {
  * - Always strips zero-width chars and inline `<img>...</img>` avatar tags.
  * - Whenever paired quotation marks (`“...”` / `「...」` / `『...』` / `"..."`) are present,
  *   extracts ONLY the spoken dialogue inside the quotes, stripping surrounding actions and OOC directives.
- * - When `requireQuotes` is true (always enabled for `user`), unquoted narration / OOC messages return `''`.
+ * - When `requirePairedQuotes` is true (direct user input floors), only paired quotation marks are accepted
+ *   to block OOC directives & pure action messages.
+ * - When `allowUnclosedOpeningQuote` is true (AI-authored prose split across sentences), an unclosed
+ *   opening quote (`……，“台词前半句。`) cleanly extracts the dialogue after the opening quote.
  */
-function cleanAnchorDisplayText(rawText, { requireQuotes = false } = {}) {
+function cleanAnchorDisplayText(rawText, { requirePairedQuotes = false, allowUnclosedOpeningQuote = true } = {}) {
   const clean = stripZeroWidth(rawText).replace(IMG_TAG_STRIP_RE, '').trim();
   if (!clean) return '';
 
   // 1. Extract all complete quoted dialogue spans
   SPOKEN_QUOTE_PAIR_RE.lastIndex = 0;
   const spans = [];
+  let hadAnyCompletePair = false;
   let m;
   while ((m = SPOKEN_QUOTE_PAIR_RE.exec(clean)) !== null) {
+    hadAnyCompletePair = true;
     const inner = String(m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').trim();
-    if (inner) spans.push(inner);
+    if (!inner) continue;
+    // Skip short inline term/concept quotes like `吹出一串“两短一长”尖哨`
+    const afterMatch = clean.slice(m.index + m[0].length).trim();
+    const beforeChar = m.index > 0 ? clean[m.index - 1] : '';
+    const isSpokenBoundary = m.index === 0 || /[，,：:；;。！？!?\s—…]/.test(beforeChar);
+    if (!isSpokenBoundary && NON_PUNCT_LEN(inner) <= 5 && INLINE_TERM_MODIFIER_AFTER_RE.test(afterMatch)) {
+      continue;
+    }
+    spans.push(inner);
   }
-  if (spans.length > 0) {
+  if (hadAnyCompletePair) {
     const substantial = spans.filter(s => NON_PUNCT_LEN(s) >= 3);
-    const chosen = substantial.length > 0 ? substantial : [];
-    return chosen.join(' ').trim();
+    return substantial.join(' ').trim();
   }
 
-  // 2. For `user`, strictly require paired quotation marks to block OOC directives & action narration
-  if (requireQuotes) return '';
+  // 2. For direct user-input floors, strictly require paired quotation marks to block OOC & actions
+  if (requirePairedQuotes) return '';
 
-  // 3. For NPCs, handle split-sentence quotes (e.g. `……道：“台词前半句。` or `台词后半句。”`)
+  // 3. Handle split-sentence quotes in AI prose (e.g. `……，“台词前半句。` or `台词后半句。”`)
   const openIdx = clean.search(/[“「『]/);
-  if (openIdx >= 0) {
+  if (openIdx >= 0 && allowUnclosedOpeningQuote) {
     const tail = clean.slice(openIdx + 1).replace(/[”」』]+$/, '').trim();
     return NON_PUNCT_LEN(tail) >= 3 ? tail : '';
   }
   const closeIdx = clean.search(/[”」』]/);
-  if (closeIdx > 0) {
+  if (closeIdx > 0 && !requirePairedQuotes && allowUnclosedOpeningQuote) {
     const head = clean.slice(0, closeIdx).replace(/^[“「『]+/, '').trim();
     return NON_PUNCT_LEN(head) >= 3 ? head : '';
   }
 
   return clean;
+}
+
+function isDirectUserAuthoredQuote(quote, index) {
+  const spkRaw = stripZeroWidth(quote?.speaker || '').trim().toLowerCase();
+  return Boolean(spkRaw && index?.userNamesLower?.has(spkRaw));
 }
 
 function buildPeerMatchIndex(ledger, userName = '') {
@@ -1273,6 +1293,14 @@ function buildPeerMatchIndex(ledger, userName = '') {
   addUserName(userName);
   addUserName(userPeer?.name);
   for (const a of Array.isArray(userPeer?.aliases) ? userPeer.aliases : []) addUserName(a);
+
+  const userTerms = [userName, userPeer?.name, ...(Array.isArray(userPeer?.aliases) ? userPeer.aliases : [])]
+    .map(t => stripZeroWidth(t).trim())
+    .filter(t => t.length >= 2)
+    .sort((a, b) => b.length - a.length);
+  if (userTerms.length > 0) {
+    peerTerms.push({ id: 'user', terms: [...new Set(userTerms)] });
+  }
 
   for (const p of Object.values(ledger?.peers || {})) {
     if (!p || !p.id || p.status === 'merged' || p.id === 'user') continue;
@@ -1298,7 +1326,7 @@ function resolveQuoteSpeakerPeerId(ledger, quote, index) {
   }
 
   // Fallback for multi-character / RPG cards where floorItem.speaker is the card name
-  // (e.g. "残明余烬1.9"): attribute spoken dialogue to the peer named right before the quote.
+  // (e.g. "残明余烬1.9" or "福瑞大世界"): attribute spoken dialogue to the grammatical subject before the quote.
   const clean = stripZeroWidth(quote?.text || '').trim();
   if (!clean) return null;
 
@@ -1315,18 +1343,46 @@ function resolveQuoteSpeakerPeerId(ledger, quote, index) {
   if (afterQuote.length < 4) return null; // Filter out short onomatopoeia like “啪”/“呼”
 
   const prefix = clean.slice(0, qIdx);
+  // Check if the sentence explicitly opens with 3rd-person pronoun 他/她 (an NPC, not user)
+  const startsWithThirdPersonPronoun = /^(?:而|但|可|于是|这时|此时|随即|随后)?\s*[他她它](?![的之])/.test(prefix);
+
   let best = null;
+  const consider = (id, pos, len, bonus = 0) => {
+    const score = pos * 100 + len + bonus;
+    if (!best || score > best.score) best = { id, score };
+  };
+
   for (const pt of index.peerTerms) {
     for (const term of pt.terms) {
-      const idx = prefix.lastIndexOf(term);
-      if (idx >= 0) {
-        const score = idx * 100 + term.length;
-        if (!best || score > best.score) {
-          best = { id: pt.id, score };
-        }
+      let searchFrom = 0;
+      while (searchFrom < prefix.length) {
+        const idx = prefix.indexOf(term, searchFrom);
+        if (idx < 0) break;
+        searchFrom = idx + term.length;
+        const before = prefix.slice(0, idx);
+        const after = prefix.slice(idx + term.length);
+        // Skip possessive ("白泽的...") or object-of-preposition ("朝鹿含光...", "替白泽...")
+        if (/^[的之]/.test(after) || OBJECT_PREPOSITION_BEFORE_RE.test(before)) continue;
+        const isSubjectStart = idx === 0 || /[，,；;。！？!?]\s*$/.test(before);
+        consider(pt.id, idx, term.length, isSubjectStart ? 40 : 0);
       }
     }
   }
+
+  // Also detect 2nd/1st-person protagonist subject ("你..." / "我...") in AI prose!
+  // Guard: if the sentence starts with 他/她 (an NPC speaking to 你), only accept 你/我 if it starts a new clause
+  // AND isn't preceded by a preposition.
+  USER_SUBJECT_CLAUSE_RE.lastIndex = 0;
+  let um;
+  while ((um = USER_SUBJECT_CLAUSE_RE.exec(prefix)) !== null) {
+    const pronounPos = um.index + um[0].lastIndexOf(um[1]);
+    if (startsWithThirdPersonPronoun && pronounPos > 0) continue;
+    const before = prefix.slice(0, pronounPos);
+    if (OBJECT_PREPOSITION_BEFORE_RE.test(before)) continue;
+    // Sentence-initial `你` is a very strong subject signal in Chinese 2nd-person RP
+    consider('user', pronounPos, 1, pronounPos <= 2 ? 60 : 15);
+  }
+
   return best ? best.id : null;
 }
 
@@ -1378,7 +1434,11 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
       const resolvedSpk = resolveQuoteSpeakerPeerId(ledger, q, matchIndex);
       if (!resolvedSpk) continue;
       if (!matchNames.has(resolvedSpk.toLowerCase())) continue;
-      const text = cleanAnchorDisplayText(q.text || '', { requireQuotes: canonicalTarget === 'user' });
+      const isDirectUser = canonicalTarget === 'user' && isDirectUserAuthoredQuote(q, matchIndex);
+      const text = cleanAnchorDisplayText(q.text || '', {
+        requirePairedQuotes: isDirectUser,
+        allowUnclosedOpeningQuote: !isDirectUser,
+      });
       if (text.length < 4) continue;
 
       const len = text.length;
@@ -1491,7 +1551,11 @@ export function listPeerVoiceCorpus(ledger, peerId, options = {}) {
       const resolvedSpk = resolveQuoteSpeakerPeerId(ledger, q, matchIndex);
       if (!resolvedSpk) continue;
       if (!matchNames.has(resolvedSpk.toLowerCase())) continue;
-      const text = cleanAnchorDisplayText(q.text || '', { requireQuotes: canonicalTarget === 'user' });
+      const isDirectUser = canonicalTarget === 'user' && isDirectUserAuthoredQuote(q, matchIndex);
+      const text = cleanAnchorDisplayText(q.text || '', {
+        requirePairedQuotes: isDirectUser,
+        allowUnclosedOpeningQuote: !isDirectUser,
+      });
       if (!text) continue;
 
       const floor = Number.isFinite(Number(q.floor ?? obs.sourceFloor))

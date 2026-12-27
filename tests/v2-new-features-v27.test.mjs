@@ -441,11 +441,13 @@ test('Voice Corpus & Anchors: strictly extract quoted speech for user, stripping
     const raw = JSON.parse(fs.readFileSync(newSavePath, 'utf8'));
     const saveLedger = raw.ledger || raw;
     const realCorpus = listPeerVoiceCorpus(saveLedger, 'user', { userName: '白泽' });
-    assert.ok(realCorpus.length > 0);
+    assert.ok(realCorpus.length >= 10, `expected protagonist quotes from both AI prose and user input, got ${realCorpus.length}`);
+    assert.ok(realCorpus.some((item) => item.floor % 2 === 0), 'expected protagonist spoken lines extracted from AI prose floors');
     for (const item of realCorpus) {
       assert.ok(!item.fullText.includes('接下来'), `OOC leaked into user voice corpus: ${item.fullText}`);
       assert.ok(!item.fullText.includes('白泽是一只'), `setup OOC leaked into user voice corpus: ${item.fullText}`);
       assert.ok(!item.fullText.includes('我带着猎物'), `unquoted action leaked into user voice corpus: ${item.fullText}`);
+      assert.ok(!item.fullText.includes('尖哨'), `inline term quote leaked into user voice corpus: ${item.fullText}`);
     }
   }
 });
