@@ -243,7 +243,44 @@ function formatCompactRelationIndexLine(ledger, rel) {
   return `- [关系:${fromLabel} -> ${toLabel}] ${parts.join(' | ')}`;
 }
 
-function formatActivePeerLine(peer, ledger = null) {
+function hasHighIntensityOpenKnot(ledger, peerId) {
+  if (!ledger || !peerId || !Array.isArray(ledger.relations)) return false;
+  return ledger.relations.some(rel =>
+    rel &&
+    (rel.fromId === peerId || rel.toId === peerId) &&
+    Array.isArray(rel.openKnots) &&
+    rel.openKnots.some(k => k && (k.status || 'open') === 'open' && k.intensity === 'high'),
+  );
+}
+
+function formatSpotlightMindsetSegment(peer, ledger = null, currentFloor = null) {
+  const raw = String(peer?.currentMindset || '').trim();
+  if (!raw) return '';
+  const isLocked = peer?.userLocked === true || (Array.isArray(peer?.lockedFields) && peer.lockedFields.includes('currentMindset'));
+  if (isLocked || !Number.isFinite(currentFloor)) {
+    return ` | 心境:${raw}`;
+  }
+  const mFloor = Number.isFinite(peer?.mindsetFloor)
+    ? peer.mindsetFloor
+    : (Number.isFinite(peer?.lastReflectedFloor)
+      ? peer.lastReflectedFloor
+      : (Number.isFinite(peer?.lastSeenFloor) ? peer.lastSeenFloor : null));
+  if (!Number.isFinite(mFloor)) {
+    return ` | 心境:${raw}`;
+  }
+  const age = Math.max(0, currentFloor - mFloor);
+  if (age <= 24 || hasHighIntensityOpenKnot(ledger, peer.id)) {
+    return ` | 心境:${raw}`;
+  }
+  if (age <= 48) {
+    return ` | 此前曾有心境(#${mFloor}楼·可能已缓和):${raw}`;
+  }
+  // Short-term mood older than 48 floors with no supporting high-intensity knot decays cleanly;
+  // stable long-term surfaceAttitude / innerAttitude / emotionalArc carry the relationship.
+  return '';
+}
+
+function formatActivePeerLine(peer, ledger = null, currentFloor = null) {
   const aliasText = Array.isArray(peer.aliases) && peer.aliases.length > 0
     ? ` (别名:${peer.aliases.slice(0, 6).join('/')})`
     : '';
@@ -255,7 +292,7 @@ function formatActivePeerLine(peer, ledger = null) {
     ? ` | 外貌体态:${String(peer.appearance).trim().slice(0, 240)}`
     : '';
   const summaryText = peer.summary ? ` | 简述:${peer.summary}` : '';
-  const mindsetText = peer.currentMindset ? ` | 心境:${peer.currentMindset}` : '';
+  const mindsetText = formatSpotlightMindsetSegment(peer, ledger, currentFloor);
   const blindNotes = extractBlindSpotNotes(peer, { maxNotes: 4, maxChars: 90 });
   const noteText = blindNotes.length > 0 ? ` | 认知盲区:${blindNotes.join('；')}` : '';
   return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${locText}${appearanceText}${summaryText}${mindsetText}${noteText}`;
@@ -1598,7 +1635,7 @@ function collectSpotlightPeers(ledger, presentPeers = [], latestUserText = '', c
   return out;
 }
 
-function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2, maxUserVoiceAnchors = 5, userName = '', mvuSets = null } = {}) {
+function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2, maxUserVoiceAnchors = 5, userName = '', currentFloor = null, mvuSets = null } = {}) {
   const lines = [];
   const userPeer = ledger?.peers?.user;
   const userAnchors = enableVoiceAnchors !== false
@@ -1606,7 +1643,7 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoice
     : [];
   if (userPeer || userAnchors.length > 0) {
     if (userPeer) {
-      lines.push(formatActivePeerLine({ ...userPeer, name: userPeer.name || userName || '主角', tier: 'core' }, ledger));
+      lines.push(formatActivePeerLine({ ...userPeer, name: userPeer.name || userName || '主角', tier: 'core' }, ledger, currentFloor));
     } else {
       lines.push(`- [主角] ${userName || '主角'}`);
     }
@@ -1628,7 +1665,7 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoice
     if (pid === 'user') continue;
     const p = ledger?.peers?.[pid];
     if (!p) continue;
-    lines.push(formatActivePeerLine(p, ledger));
+    lines.push(formatActivePeerLine(p, ledger, currentFloor));
     if (enableVoiceAnchors !== false) {
       const anchors = selectPeerVoiceAnchors(ledger, pid, { maxQuotes: maxVoiceAnchors, userName });
       if (anchors.length > 0) {
@@ -1720,6 +1757,7 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
     maxVoiceAnchors: options?.maxVoiceAnchors ?? 2,
     maxUserVoiceAnchors: options?.maxUserVoiceAnchors ?? 5,
     userName: options?.userName || '',
+    currentFloor,
     mvuSets: spotlightMvuSets,
   });
   const epistemicLines = buildEpistemicProjectionLines(safeLedger, spotlightPeerIds, subagentBriefing, options?.maxEpistemicLines ?? 8);

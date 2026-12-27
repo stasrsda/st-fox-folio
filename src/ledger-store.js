@@ -1741,6 +1741,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         interactionCount: 1,
         summary: sig.summary || '',
         currentMindset: sig.currentMindset || '',
+        mindsetFloor: sig.currentMindset ? floorNum : null,
         appearance: typeof sig.appearance === 'string' ? sig.appearance.trim() : '',
         appearanceHistory: [],
         epistemicNotes: normalizeEpistemicNotes(sig.epistemicNotes, floorNum),
@@ -1781,7 +1782,13 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       if (!patch.name) delete patch.name;
     }
     const prevName = typeof existing.name === 'string' ? existing.name.trim() : '';
+    const prevMindset = existing.currentMindset;
     applyUnlockedFields(existing, patch, ['name', 'role', 'tier', 'status', 'currentLocationId', 'summary', 'currentMindset']);
+    if (typeof patch.currentMindset === 'string' && patch.currentMindset.trim() && existing.currentMindset !== prevMindset) {
+      existing.mindsetFloor = floorNum;
+    } else if (typeof patch.currentMindset === 'string' && patch.currentMindset.trim() && existing.currentMindset === patch.currentMindset) {
+      existing.mindsetFloor = floorNum;
+    }
     if (prevName && prevName !== peerId && existing.name && existing.name !== prevName && !isFieldLocked(existing, 'aliases')) {
       existing.aliases = dedupeStrings([...(existing.aliases || []), prevName]).filter(a => a !== existing.name);
     }
@@ -2315,6 +2322,9 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
     }
 
     applyUnlockedFields(peer, patch, ['currentMindset', 'summary', 'tier', 'status']);
+    if (typeof patch.currentMindset === 'string' && patch.currentMindset.trim() && !isFieldLocked(peer, 'currentMindset')) {
+      peer.mindsetFloor = floorNum;
+    }
     if (!isFieldLocked(peer, 'epistemicNotes') && Array.isArray(ref.epistemicNotes)) {
       peer.epistemicNotes = mergeEpistemicNotes(peer.epistemicNotes, ref.epistemicNotes, floorNum);
     }
@@ -2529,6 +2539,9 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
     for (const f of ['appearance', 'summary', 'currentMindset', 'role', 'currentLocationId']) {
       if (!isFieldLocked(target, f) && (!target[f] || !String(target[f]).trim()) && source[f] && String(source[f]).trim()) {
         target[f] = source[f];
+        if (f === 'currentMindset' && Number.isFinite(source.mindsetFloor)) {
+          target.mindsetFloor = source.mindsetFloor;
+        }
       }
     }
     if (

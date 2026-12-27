@@ -705,3 +705,63 @@ test('Voice Anchors: retroactive multi-character card speaker attribution & User
   assert.ok(dyn.text.includes('青布长衫，后脑微伤'), 'must include user appearance in @D1');
   assert.ok(dyn.text.includes('大明律定得明白'), 'must include retroactively attributed NPC voice anchor in @D1');
 });
+
+test('Dual-track mood decay & Reflector anti-bias: stale currentMindset softens/decays in @D1 unless backed by high-intensity knot', async () => {
+  const { buildReflectorSystemPrompt } = await import('../src/write-agents.js');
+  const reflPrompt = buildReflectorSystemPrompt();
+  assert.ok(reflPrompt.includes('证伪'), 'Reflector prompt must include anti-echo-chamber falsification guidance');
+  assert.ok(reflPrompt.includes('短期即时心境') && reflPrompt.includes('长期关系定性'), 'Reflector prompt must separate short-term mood and long-term sentiment');
+
+  const ledger = createEmptyLedger({ ledgerId: 'lg_mood_decay', boundChatId: 'chat_mood_decay' });
+  applyObserverDelta(ledger, 10, {
+    frame: 'present',
+    peerSignals: [
+      { id: 'peer_a', name: '林小婉', tier: 'core', currentMindset: '因打翻茶盏一时懊恼' },
+      { id: 'peer_b', name: '沈墨', tier: 'core', currentMindset: '因遭背叛杀意未消' },
+    ],
+    relations: [
+      { fromId: 'peer_a', toId: 'user', label: '表妹', surfaceAttitude: '亲近爱笑', innerAttitude: '信赖依赖' },
+      {
+        fromId: 'peer_b',
+        toId: 'user',
+        label: '旧友',
+        surfaceAttitude: '冷淡疏离',
+        innerAttitude: '仍存恨意',
+        openKnots: [{ id: 'k_betray', desc: '当年失约导致满门被抄', intensity: 'high', status: 'open' }],
+      },
+    ],
+  });
+  assert.equal(ledger.peers.peer_a.mindsetFloor, 10);
+  assert.equal(ledger.peers.peer_b.mindsetFloor, 10);
+
+  // At floor 20 (age 10 <= 24): both show fresh currentMindset
+  const dFresh = compileDynamicInjection({
+    ledger,
+    latestUserText: '林小婉和沈墨都在吗？',
+    currentChatLength: 21,
+    mode: 'pure_wide_prefix',
+  });
+  assert.ok(dFresh.text.includes('心境:因打翻茶盏一时懊恼'));
+  assert.ok(dFresh.text.includes('心境:因遭背叛杀意未消'));
+
+  // At floor 45 (age 35 in 25..48): peer_a softens to 此前曾有心境, peer_b stays active due to high knot
+  const dMid = compileDynamicInjection({
+    ledger,
+    latestUserText: '林小婉和沈墨都在吗？',
+    currentChatLength: 46,
+    mode: 'pure_wide_prefix',
+  });
+  assert.ok(dMid.text.includes('此前曾有心境(#10楼·可能已缓和):因打翻茶盏一时懊恼'));
+  assert.ok(dMid.text.includes('心境:因遭背叛杀意未消'));
+
+  // At floor 70 (age 60 > 48): peer_a momentary mood decays completely while long-term attitude stays; peer_b still active
+  const dOld = compileDynamicInjection({
+    ledger,
+    latestUserText: '林小婉和沈墨都在吗？',
+    currentChatLength: 71,
+    mode: 'pure_wide_prefix',
+  });
+  assert.ok(!dOld.text.includes('因打翻茶盏一时懊恼'), 'stale momentary mood (>48 floors, no high knot) must decay out of @D1');
+  assert.ok(dOld.text.includes('亲近爱笑'), 'long-term attitude must remain intact');
+  assert.ok(dOld.text.includes('心境:因遭背叛杀意未消'), 'high-intensity knot must keep mindset active');
+});
