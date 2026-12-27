@@ -1208,12 +1208,54 @@ const IMG_TAG_SPEAKER_RE = /<img>\s*([^:<>\s]+)\s*:[^<]*<\/img>/i;
 const IMG_TAG_STRIP_RE = /<img>[^<]*<\/img>\s*/gi;
 const DIALOGUE_OPEN_QUOTE_RE = /[“「『"]/;
 
+const SPOKEN_QUOTE_PAIR_RE = /“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)"/g;
+const NON_PUNCT_LEN = (s) => String(s || '').replace(/[“”「」『』"'，。？！?!…—、,.;:\s]/g, '').length;
+
 function stripZeroWidth(str) {
   return String(str || '').replace(STRIP_ZW_RE, '');
 }
 
-function cleanAnchorDisplayText(rawText) {
-  return stripZeroWidth(rawText).replace(IMG_TAG_STRIP_RE, '').trim();
+/**
+ * Extracts clean spoken dialogue for Voice Anchors / Voice Corpus:
+ * - Always strips zero-width chars and inline `<img>...</img>` avatar tags.
+ * - Whenever paired quotation marks (`“...”` / `「...」` / `『...』` / `"..."`) are present,
+ *   extracts ONLY the spoken dialogue inside the quotes, stripping surrounding actions and OOC directives.
+ * - When `requireQuotes` is true (always enabled for `user`), unquoted narration / OOC messages return `''`.
+ */
+function cleanAnchorDisplayText(rawText, { requireQuotes = false } = {}) {
+  const clean = stripZeroWidth(rawText).replace(IMG_TAG_STRIP_RE, '').trim();
+  if (!clean) return '';
+
+  // 1. Extract all complete quoted dialogue spans
+  SPOKEN_QUOTE_PAIR_RE.lastIndex = 0;
+  const spans = [];
+  let m;
+  while ((m = SPOKEN_QUOTE_PAIR_RE.exec(clean)) !== null) {
+    const inner = String(m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').trim();
+    if (inner) spans.push(inner);
+  }
+  if (spans.length > 0) {
+    const substantial = spans.filter(s => NON_PUNCT_LEN(s) >= 3);
+    const chosen = substantial.length > 0 ? substantial : [];
+    return chosen.join(' ').trim();
+  }
+
+  // 2. For `user`, strictly require paired quotation marks to block OOC directives & action narration
+  if (requireQuotes) return '';
+
+  // 3. For NPCs, handle split-sentence quotes (e.g. `……道：“台词前半句。` or `台词后半句。”`)
+  const openIdx = clean.search(/[“「『]/);
+  if (openIdx >= 0) {
+    const tail = clean.slice(openIdx + 1).replace(/[”」』]+$/, '').trim();
+    return NON_PUNCT_LEN(tail) >= 3 ? tail : '';
+  }
+  const closeIdx = clean.search(/[”」』]/);
+  if (closeIdx > 0) {
+    const head = clean.slice(0, closeIdx).replace(/^[“「『]+/, '').trim();
+    return NON_PUNCT_LEN(head) >= 3 ? head : '';
+  }
+
+  return clean;
 }
 
 function buildPeerMatchIndex(ledger, userName = '') {
@@ -1333,11 +1375,11 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
     for (let qIdx = 0; qIdx < quotes.length; qIdx++) {
       const q = quotes[qIdx];
       if (!q || typeof q !== 'object' || q.verified === false) continue;
-      const text = cleanAnchorDisplayText(q.text || '');
-      if (text.length < 4) continue;
       const resolvedSpk = resolveQuoteSpeakerPeerId(ledger, q, matchIndex);
       if (!resolvedSpk) continue;
       if (!matchNames.has(resolvedSpk.toLowerCase())) continue;
+      const text = cleanAnchorDisplayText(q.text || '', { requireQuotes: canonicalTarget === 'user' });
+      if (text.length < 4) continue;
 
       const len = text.length;
       let lenBonus = 0;
@@ -1446,11 +1488,11 @@ export function listPeerVoiceCorpus(ledger, peerId, options = {}) {
     for (let qIdx = 0; qIdx < quotes.length; qIdx++) {
       const q = quotes[qIdx];
       if (!q || typeof q !== 'object' || q.verified === false) continue;
-      const text = cleanAnchorDisplayText(q.text || '');
-      if (!text) continue;
       const resolvedSpk = resolveQuoteSpeakerPeerId(ledger, q, matchIndex);
       if (!resolvedSpk) continue;
       if (!matchNames.has(resolvedSpk.toLowerCase())) continue;
+      const text = cleanAnchorDisplayText(q.text || '', { requireQuotes: canonicalTarget === 'user' });
+      if (!text) continue;
 
       const floor = Number.isFinite(Number(q.floor ?? obs.sourceFloor))
         ? Math.floor(Number(q.floor ?? obs.sourceFloor))

@@ -20,7 +20,12 @@ import {
   diagnoseAndRepairLedger,
 } from '../src/ledger-store.js';
 import { runObserverBatch } from '../src/write-agents.js';
-import { compileDynamicInjection, compileStaticPrefixSnapshot } from '../src/compiler.js';
+import {
+  compileDynamicInjection,
+  compileStaticPrefixSnapshot,
+  selectPeerVoiceAnchors,
+  listPeerVoiceCorpus,
+} from '../src/compiler.js';
 import { createReadTools } from '../src/read-tools.js';
 import { createArcLedgerController } from '../index.js';
 
@@ -394,5 +399,53 @@ test('Thread state machine: Observer receives activeThreads, upsert deduplicates
     assert.ok(saveLedger.threads.length < beforeCount, 'expected duplicate threads to be merged');
     const linenThread = saveLedger.threads.find((t) => t.title === '白桦林麻布与鹿毛盘问');
     assert.equal(linenThread?.status, 'resolved', 'merged duplicate should preserve resolved status');
+  }
+});
+
+test('Voice Corpus & Anchors: strictly extract quoted speech for user, stripping OOC instructions and action narration', () => {
+  const ledger = createEmptyLedger({ chatId: 'test-user-quotes' });
+  applyObserverDelta(ledger, 1, {
+    frame: 'present',
+    observations: [
+      {
+        id: 'obs_u_ooc',
+        visibility: 'spoken',
+        knownBy: ['user'],
+        fact: '主角交代背景并推进剧情',
+        verifiedQuotes: [
+          { speaker: '白泽', text: '白泽是一只白毛雄性狐族战士，正在进行成年礼试炼', floor: 1, verified: true },
+          { speaker: '白泽', text: '“我顺手救了一只母鹿，布条从他们那拿的”接下来继续成年礼剧情', floor: 13, verified: true },
+          { speaker: '白泽', text: '“这才下午，时间还早”我把手抚上了她的肩头', floor: 31, verified: true },
+          { speaker: '白泽', text: '我带着猎物回部落继续成年礼', floor: 11, verified: true },
+        ],
+      },
+    ],
+  });
+
+  const corpus = listPeerVoiceCorpus(ledger, 'user', { userName: '白泽' });
+  assert.equal(corpus.length, 2, `expected only 2 quoted spoken lines, got ${JSON.stringify(corpus)}`);
+  const texts = corpus.map((c) => c.fullText);
+  assert.ok(texts.includes('我顺手救了一只母鹿，布条从他们那拿的'));
+  assert.ok(texts.includes('这才下午，时间还早'));
+  for (const item of corpus) {
+    assert.ok(!item.fullText.includes('接下来继续'), 'OOC instruction must be stripped');
+    assert.ok(!item.fullText.includes('抚上了'), 'action narration must be stripped');
+  }
+
+  const anchors = selectPeerVoiceAnchors(ledger, 'user', { userName: '白泽' });
+  assert.equal(anchors.length, 2);
+
+  // Verify against user's real exported save if present
+  const newSavePath = 'd:\\微信聊天记录\\xwechat_files\\wxid_xalg7jvcog9n22_8d4e\\msg\\file\\2026-12\\foxfolio-ledger-1798376345356.json';
+  if (fs.existsSync(newSavePath)) {
+    const raw = JSON.parse(fs.readFileSync(newSavePath, 'utf8'));
+    const saveLedger = raw.ledger || raw;
+    const realCorpus = listPeerVoiceCorpus(saveLedger, 'user', { userName: '白泽' });
+    assert.ok(realCorpus.length > 0);
+    for (const item of realCorpus) {
+      assert.ok(!item.fullText.includes('接下来'), `OOC leaked into user voice corpus: ${item.fullText}`);
+      assert.ok(!item.fullText.includes('白泽是一只'), `setup OOC leaked into user voice corpus: ${item.fullText}`);
+      assert.ok(!item.fullText.includes('我带着猎物'), `unquoted action leaked into user voice corpus: ${item.fullText}`);
+    }
   }
 });
