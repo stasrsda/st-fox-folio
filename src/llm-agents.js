@@ -524,7 +524,7 @@ export function detectSafetyRefusal(text) {
  * Fetches sorted unique model IDs from an OpenAI-compatible GET <baseUrl>/models
  * or Google Gemini GET <baseUrl>/models?key=<apiKey> endpoint.
  */
-export async function fetchAvailableModels({ baseUrl, apiKey, provider, fetchImpl, signal } = {}) {
+export async function fetchAvailableModels({ baseUrl, apiKey, provider, subType, fetchImpl, signal } = {}) {
   const cleanedBase = String(baseUrl || '')
     .trim()
     .replace(/\/+$/, '')
@@ -536,6 +536,10 @@ export async function fetchAvailableModels({ baseUrl, apiKey, provider, fetchImp
   }
   const isGemini = provider === 'gemini' || /generativelanguage\.googleapis\.com/i.test(cleanedBase);
   let endpoint = cleanedBase.endsWith('/models') ? cleanedBase : `${cleanedBase}/models`;
+  if (subType && /siliconflow\.(cn|com)/i.test(cleanedBase) && !/[?&]sub_type=/i.test(endpoint)) {
+    const sep = endpoint.includes('?') ? '&' : '?';
+    endpoint = `${endpoint}${sep}sub_type=${encodeURIComponent(String(subType).trim())}`;
+  }
   const fetchFn = fetchImpl || globalThis.fetch;
   if (typeof fetchFn !== 'function') {
     throw new Error('当前运行环境缺少 fetch 实现');

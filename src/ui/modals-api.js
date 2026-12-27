@@ -533,7 +533,10 @@ export function openApiSlotModal({
                 <strong>本卡向量缓存（${vecCount} 条）</strong>
                 <small>${escapeHtml(metaDesc)}</small>
               </div>
-              <button type="button" class="arc-btn arc-btn-sm danger-ghost" id="arc-slot-clear-emb-btn" ${vecCount === 0 ? 'disabled' : ''}>🧹 清空向量</button>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+                <button type="button" class="arc-btn arc-btn-sm" id="arc-slot-rebuild-emb-btn">⚡ 提取向量</button>
+                <button type="button" class="arc-btn arc-btn-sm danger-ghost" id="arc-slot-clear-emb-btn" ${vecCount === 0 ? 'disabled' : ''}>🧹 清空向量</button>
+              </div>
             </div>
           `;
         })() : ''}
@@ -653,6 +656,7 @@ export function openApiSlotModal({
           baseUrl: formVals.baseUrl,
           apiKey: formVals.apiKey,
           model: formVals.model,
+          dimensions: null,
           strictHaltOnError: Boolean(formVals.strictHaltOnError),
           sendFloorTextInAudit: Boolean(formVals.sendFloorTextInAudit),
         },
@@ -667,6 +671,7 @@ export function openApiSlotModal({
           baseUrl: formVals.baseUrl,
           apiKey: formVals.apiKey,
           model: formVals.model,
+          dimensions: null,
           strictHaltOnError: Boolean(formVals.strictHaltOnError),
         },
       };
@@ -807,6 +812,49 @@ export function openApiSlotModal({
           } catch (err) {
             statusMsg = `❌ 清空异常：${err?.message || err}`;
           } finally {
+            sheet.setBody(buildBodyHtml());
+            bindBody();
+          }
+        });
+
+        body.querySelector('#arc-slot-rebuild-emb-btn')?.addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          readCurrentInputs(body);
+          if (!formVals.baseUrl || !formVals.apiKey) {
+            statusMsg = '⚠️ 请先填写完整的接口地址与 API 密钥，再提取向量';
+            const stEl = body.querySelector('#arc-slot-status');
+            if (stEl) {
+              stEl.textContent = statusMsg;
+              stEl.classList.remove('is-empty');
+            }
+            return;
+          }
+          const prevBeforeRebuild = controller.getSettings();
+          controller.updateSettings(buildPatch({ forProbeOnly: true }));
+          btn.disabled = true;
+          statusMsg = '⏳ 正在为本卡所有观察/篇章/伏笔提取向量，请稍候...';
+          const stEl = body.querySelector('#arc-slot-status');
+          if (stEl) {
+            stEl.textContent = statusMsg;
+            stEl.classList.remove('is-empty');
+          }
+          try {
+            const res = await controller.rebuildEmbeddingIndex?.();
+            if (res?.ok) {
+              statusMsg = `✅ 向量提取完成：${res.indexed}/${res.total} 条${res.model ? ` · ${res.model}` : ''}${res.dim ? ` (${res.dim}维)` : ''}`;
+              showToast(`向量提取完成（${res.indexed} 条）`, 'ok');
+            } else {
+              statusMsg = `❌ 提取失败：${res?.error || '未知错误'}`;
+            }
+          } catch (err) {
+            statusMsg = `❌ 提取异常：${err?.message || err}`;
+          } finally {
+            controller.updateSettings({
+              embeddingRecallConfig: {
+                ...controller.getSettings().embeddingRecallConfig,
+                enabled: Boolean(prevBeforeRebuild.embeddingRecallConfig?.enabled),
+              },
+            });
             sheet.setBody(buildBodyHtml());
             bindBody();
           }

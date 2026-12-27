@@ -3031,10 +3031,12 @@ export function createArcLedgerController({
     if (slot === 'embedding_recall') cfg = settings.embeddingRecallConfig;
     if (slot === 'reranker') cfg = settings.rerankerConfig;
     try {
+      const subType = slot === 'embedding_recall' ? 'embedding' : (slot === 'reranker' ? 'reranker' : '');
       const models = await fetchAvailableModels({
         baseUrl: cfg?.baseUrl,
         apiKey: cfg?.apiKey,
         provider: cfg?.provider,
+        subType,
         fetchImpl,
       });
       if (
@@ -3199,6 +3201,45 @@ export function createArcLedgerController({
       await persistLedger(activeLedger, { immediate: true, skipAutoRefresh: true });
       emitStatusChange();
       return { ok: true, cleared };
+    },
+    rebuildEmbeddingIndex: async ({ force = false } = {}) => {
+      if (!activeLedger) return { ok: false, indexed: 0, total: 0, error: '当前无活跃账本' };
+      const settings = getSettings();
+      const embCfg = { ...(settings.embeddingRecallConfig || {}), enabled: true };
+      if (!isApiConfigured(embCfg)) {
+        return { ok: false, indexed: 0, total: 0, error: '请先填写 Embedding 接口地址与密钥' };
+      }
+      const records = collectEmbeddingIndexRecords(activeLedger);
+      if (records.length === 0) {
+        return { ok: true, indexed: 0, total: 0, model: embCfg.model || '', dim: null };
+      }
+      const embeddingRecall = createEmbeddingRecall(embCfg, {
+        fetchImpl,
+        onError: diag => recordVisibleError(diag),
+      });
+      const existingStore = force ? {} : (activeLedger.embeddingIndex || {});
+      const nextStore = await embeddingRecall.indexRecords(records, {
+        existingStore,
+        isBackfill: true,
+      });
+      if (nextStore?.fallback) {
+        const msg = nextStore?.error?.message || '向量提取失败';
+        return { ok: false, indexed: 0, total: records.length, error: msg };
+      }
+      if (nextStore && typeof nextStore === 'object') {
+        activeLedger.embeddingIndex = nextStore;
+        activeLedger.updatedAt = Date.now();
+        await persistLedger(activeLedger, { immediate: true, skipAutoRefresh: true });
+        emitStatusChange();
+      }
+      const indexed = Object.keys(nextStore || {}).filter(k => k !== '_meta').length;
+      return {
+        ok: true,
+        indexed,
+        total: records.length,
+        model: nextStore?._meta?.model || embCfg.model || '',
+        dim: nextStore?._meta?.dim || null,
+      };
     },
     runKnotCleanup: async ({ onProgress } = {}) => {
       if (!activeLedger) return { ok: false, error: '当前无活跃账本' };
@@ -3368,7 +3409,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261227-1';
+  const UI_BUILD_ID = '20261227-2';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

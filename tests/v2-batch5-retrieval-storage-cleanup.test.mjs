@@ -98,6 +98,36 @@ describe('Batch 5: PPR Speed, Embedding/Reranker/Storage Hardening, & Regex Safe
     assert.equal(rebuilt.obs_new_floor.vec.length, 4);
     assert.equal(rebuilt._meta?.model, 'bge-m3');
     assert.equal(rebuilt._meta?.dim, 4);
+
+    // Self-heal HTTP 400 when legacy persisted `dimensions: 768` is sent to a model like SiliconFlow BAAI/bge-m3 that rejects `dimensions`
+    const bgeCalls = [];
+    const bgeSelfHeal = createEmbeddingRecall(
+      { enabled: true, provider: 'openai', baseUrl: 'https://api.siliconflow.cn/v1', apiKey: 'sk', model: 'BAAI/bge-m3', dimensions: 768 },
+      {
+        fetchImpl: async (_url, init) => {
+          const body = JSON.parse(init.body);
+          bgeCalls.push(body);
+          if (body.dimensions !== undefined) {
+            return new Response(JSON.stringify({ message: 'Model BAAI/bge-m3 does not support dimensions' }), { status: 400 });
+          }
+          const inputs = Array.isArray(body.input) ? body.input : [body.input];
+          return new Response(JSON.stringify({
+            data: inputs.map((_t, idx) => ({ index: idx, embedding: [0.5, 0.5, 0.5, 0.5] })),
+          }), { status: 200 });
+        },
+      },
+    );
+    const conn = await bgeSelfHeal.testConnection();
+    assert.equal(conn.ok, true, 'must auto-retry without dimensions on HTTP 400 and succeed');
+    assert.equal(conn.dimensions, 4);
+    assert.equal(bgeCalls.length, 2);
+    assert.equal(bgeCalls[0].dimensions, 768);
+    assert.equal(bgeCalls[1].dimensions, undefined);
+    // Subsequent batch remembers server rejected dimensions and does not hit 400 again
+    const bgeStore = await bgeSelfHeal.indexRecords([{ id: 'obs_bge', text: '测试 BGE-M3 向量提取' }], { existingStore: {} });
+    assert.equal(bgeCalls.length, 3);
+    assert.equal(bgeCalls[2].dimensions, undefined);
+    assert.equal(bgeStore.obs_bge.vec.length, 4);
   });
 
   it('3. Reranker handles AbortSignal cleanly without TypeError, and search_ledger does not clobber Cross-Encoder with Decision Router (Review Focus #3)', async () => {

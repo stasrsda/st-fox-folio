@@ -34,7 +34,7 @@ export const DEFAULT_EMBEDDING_RECALL_CONFIG = Object.freeze({
 
 const GEMINI_DEFAULT_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const OPENAI_DEFAULT_BASE = 'https://api.openai.com/v1';
-const EMBED_BATCH_SIZE = 50;
+const EMBED_BATCH_SIZE = 32;
 
 function attachNonEnumerableMeta(target, meta) {
   for (const [key, value] of Object.entries(meta)) {
@@ -110,7 +110,7 @@ function buildEmbeddingRequest(cfg, texts) {
       input: texts.length === 1 ? texts[0] : texts,
     };
     if (dimensions !== undefined) body.dimensions = dimensions;
-    return { provider, endpoint, headers, body };
+    return { provider, endpoint, headers, body, hasDimensions: dimensions !== undefined };
   }
 
   const rawBase = String(cfg.baseUrl || '').trim() || GEMINI_DEFAULT_BASE;
@@ -128,7 +128,7 @@ function buildEmbeddingRequest(cfg, texts) {
       content: { parts: [{ text: texts[0] }] },
     };
     if (dimensions !== undefined) body.outputDimensionality = dimensions;
-    return { provider, endpoint, headers, body };
+    return { provider, endpoint, headers, body, hasDimensions: dimensions !== undefined };
   }
 
   const endpoint = cleanBase.endsWith(':batchEmbedContents')
@@ -144,7 +144,7 @@ function buildEmbeddingRequest(cfg, texts) {
       return req;
     }),
   };
-  return { provider, endpoint, headers, body };
+  return { provider, endpoint, headers, body, hasDimensions: dimensions !== undefined };
 }
 
 function parseEmbeddingVectors(provider, data, expectedCount, status, rawText) {
@@ -227,10 +227,12 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
   };
 
   const isEnabled = () => Boolean(cfg.enabled);
+  let dimensionsRejectedByServer = false;
 
   async function embedBatch(texts, { isBackfill = false, signal, buildFallback }) {
-    const req = buildEmbeddingRequest(cfg, texts);
-    const httpRes = await executeSlotJsonRequest({
+    const effectiveCfg = dimensionsRejectedByServer ? { ...cfg, dimensions: null } : cfg;
+    let req = buildEmbeddingRequest(effectiveCfg, texts);
+    let httpRes = await executeSlotJsonRequest({
       slot: 'embedding_recall',
       endpoint: req.endpoint,
       headers: req.headers,
@@ -241,6 +243,25 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
       fetchImpl,
       signal,
     });
+
+    // Self-heal HTTP 400 when a legacy/unsupported `dimensions` parameter is sent
+    // (e.g. SiliconFlow `BAAI/bge-m3` rejects `dimensions: 768` with HTTP 400).
+    const failedHttpStatus = httpRes.status || httpRes.diagnostic?.status || httpRes.diagnostic?.httpStatus || 0;
+    if (!httpRes.ok && !httpRes.aborted && failedHttpStatus === 400 && req.hasDimensions) {
+      dimensionsRejectedByServer = true;
+      req = buildEmbeddingRequest({ ...cfg, dimensions: null }, texts);
+      httpRes = await executeSlotJsonRequest({
+        slot: 'embedding_recall',
+        endpoint: req.endpoint,
+        headers: req.headers,
+        body: req.body,
+        timeoutMs: cfg.timeoutMs,
+        isBackfill,
+        backoffBaseMs,
+        fetchImpl,
+        signal,
+      });
+    }
 
     if (!httpRes.ok) {
       if (httpRes.aborted) {
