@@ -100,6 +100,54 @@ describe('Observer (Review Focus #3a & Ruling 5)', () => {
     assert.equal(hallucinatedQuote.verified, false);
   });
 
+  it('resolves structured quoteRefs ({ ref, speaker }) to verbatim text with AI-attributed speaker even on pronoun lines in multi-character cards', async () => {
+    const ledger = createEmptyLedger({ ledgerId: 'lg_struct_ref', boundChatId: 'chat_struct_ref' });
+    const chat = [
+      { is_user: true, name: '白泽', mes: '这笔账怎么算？' },
+      { is_user: false, name: '残明余烬1.9', mes: '她冷笑一声，抬眼扫过众人：“这笔账，我迟早要算清楚。”' },
+    ];
+    const apiConfig = {
+      channel: 'direct',
+      baseUrl: 'http://mock.local/v1',
+      apiKey: 'k',
+      model: 'mock-obs',
+      customTransport: async () => ({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                floor: 1,
+                frame: 'present',
+                peerSignals: [{ id: 'p_su', name: '苏晚棠', tier: 'core' }],
+                observations: [
+                  {
+                    id: 'obs_pronoun',
+                    frame: 'present',
+                    category: 'conflict',
+                    visibility: 'spoken',
+                    knownBy: ['user', 'p_su'],
+                    fact: '苏晚棠冷笑表态迟早要算清这笔账。',
+                    quoteRefs: [{ ref: 'M0.S1', speaker: 'p_su' }],
+                  },
+                ],
+              }),
+            },
+            finish_reason: 'stop',
+          },
+        ],
+      }),
+    };
+
+    const res = await runObserverBatch({ ledger, chat, floors: [1], apiConfig });
+    assert.deepEqual(res.processedFloors, [1]);
+    const obs = ledger.observations.find(o => o.id === 'obs_pronoun');
+    assert.ok(obs);
+    assert.equal(obs.verifiedQuotes.length, 1);
+    assert.equal(obs.verifiedQuotes[0].verified, true);
+    assert.equal(obs.verifiedQuotes[0].speaker, 'p_su');
+    assert.ok(obs.verifiedQuotes[0].text.includes('这笔账，我迟早要算清楚'));
+  });
+
   it('blocks non-present (dream) floor outputs from mutating worldState or customTables', async () => {
     const ledger = createEmptyLedger({ ledgerId: 'lg_dream', boundChatId: 'chat_dream' });
     upsertCustomTableSchema(ledger, {
