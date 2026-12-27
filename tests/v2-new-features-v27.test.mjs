@@ -443,11 +443,52 @@ test('Voice Corpus & Anchors: strictly extract quoted speech for user, stripping
     const realCorpus = listPeerVoiceCorpus(saveLedger, 'user', { userName: '白泽' });
     assert.ok(realCorpus.length >= 10, `expected protagonist quotes from both AI prose and user input, got ${realCorpus.length}`);
     assert.ok(realCorpus.some((item) => item.floor % 2 === 0), 'expected protagonist spoken lines extracted from AI prose floors');
+    assert.ok(realCorpus.some((item) => item.fullText.includes('劈断过一根肋骨')), '#28 protagonist speech to 狐苍 should belong to user');
+    assert.ok(realCorpus.some((item) => item.fullText.includes('现在认账了没')), '#20 protagonist speech to 狐霜 should belong to user');
     for (const item of realCorpus) {
       assert.ok(!item.fullText.includes('接下来'), `OOC leaked into user voice corpus: ${item.fullText}`);
       assert.ok(!item.fullText.includes('白泽是一只'), `setup OOC leaked into user voice corpus: ${item.fullText}`);
       assert.ok(!item.fullText.includes('我带着猎物'), `unquoted action leaked into user voice corpus: ${item.fullText}`);
       assert.ok(!item.fullText.includes('尖哨'), `inline term quote leaked into user voice corpus: ${item.fullText}`);
     }
+    const huCangCorpus = listPeerVoiceCorpus(saveLedger, 'hu_cang', { userName: '白泽' });
+    assert.ok(huCangCorpus.every((item) => !item.fullText.includes('劈断过一根肋骨')), 'protagonist line must not be attributed to 狐苍');
+    const huShuangCorpus = listPeerVoiceCorpus(saveLedger, 'hu_shuang', { userName: '白泽' });
+    assert.ok(huShuangCorpus.every((item) => !item.fullText.includes('现在认账了没')), 'protagonist line must not be attributed to 狐霜');
   }
+});
+
+test('Voice Corpus Attribution: subject-first beats object/attributive mentions and excludes vocative addressees', () => {
+  const ledger = createEmptyLedger({ chatId: 'test-speaker-subject' });
+  applyObserverDelta(ledger, 1, {
+    frame: 'present',
+    peerSignals: [
+      { id: 'hu_lie', name: '狐烈', tier: 'core' },
+      { id: 'hu_cang', name: '狐苍', tier: 'core' },
+    ],
+    observations: [
+      {
+        id: 'obs_subj_1',
+        visibility: 'spoken',
+        knownBy: ['user', 'hu_lie', 'hu_cang'],
+        fact: '主角把面包递给狐烈并向狐苍禀报',
+        verifiedQuotes: [
+          { speaker: '大世界卡', text: '我把面包递给狐烈说：“吃这个，别饿着。”', floor: 1, verified: true },
+          { speaker: '大世界卡', text: '你转过身，正色面向青石阶上的狐苍，高声请命，“父亲，东坡残豺刚被劈断肋骨。”', floor: 2, verified: true },
+          { speaker: '大世界卡', text: '她凑近你耳边低声笑道：“白泽，你这人真怪。”', floor: 3, verified: true },
+        ],
+      },
+    ],
+  });
+
+  const userCorpus = listPeerVoiceCorpus(ledger, 'user', { userName: '白泽' });
+  const huLieCorpus = listPeerVoiceCorpus(ledger, 'hu_lie', { userName: '白泽' });
+  const huCangCorpus = listPeerVoiceCorpus(ledger, 'hu_cang', { userName: '白泽' });
+
+  assert.equal(userCorpus.length, 2, `expected 2 user quotes, got ${JSON.stringify(userCorpus)}`);
+  assert.ok(userCorpus.some((q) => q.fullText.includes('吃这个')));
+  assert.ok(userCorpus.some((q) => q.fullText.includes('东坡残豺')));
+  assert.ok(userCorpus.every((q) => !q.fullText.includes('你这人真怪')), 'vocative addressee 白泽 must not be attributed as speaker');
+  assert.equal(huLieCorpus.length, 0, 'object 狐烈 in 递给狐烈 must not steal user quote');
+  assert.equal(huCangCorpus.length, 0, 'attributive 青石阶上的狐苍 must not steal user quote');
 });

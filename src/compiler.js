@@ -1211,7 +1211,8 @@ const DIALOGUE_OPEN_QUOTE_RE = /[“「『"]/;
 const SPOKEN_QUOTE_PAIR_RE = /“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)"/g;
 const NON_PUNCT_LEN = (s) => String(s || '').replace(/[“”「」『』"'，。？！?!…—、,.;:\s]/g, '').length;
 const USER_SUBJECT_CLAUSE_RE = /(?:^|[，,；;。！？!?])(?:而|但|可|于是|这时|此时|随即|随后|只见)?\s*(你|我)(?![的之那这])/g;
-const OBJECT_PREPOSITION_BEFORE_RE = /(?:替|向|朝|冲|对|跟|和|与|给|把|被|让|叫|回|往|在|进|离|距|从|于|碰了|按着|看着|盯着|望着|迎上|撞进|挡在|挡在了|拍了拍|拍在|塞进|递给|抛给|丢给|问|拉着|拽着)\s*$/;
+const OBJECT_PREPOSITION_BEFORE_RE = /(?:的|之|替|向|朝|冲|对|跟|和|与|给|把|被|让|叫|回|往|在|进|离|距|从|于|面向|看向|望向|瞥向|瞥了眼|递给|交予|交给|抛给|丢给|塞给|塞进|碰了|按着|看着|盯着|望着|迎上|撞进|挡在|挡在了|拍了拍|拍在|问|拉着|拽着|哄着|抱着|搂着|扶着)\s*$/;
+const CLAUSE_START_BEFORE_RE = /(?:^|[，,；;。！？!?])(?:而|但|可|于是|这时|此时|随即|随后|只见|紧接着|片刻后)?\s*$/;
 const INLINE_TERM_MODIFIER_AFTER_RE = /^(?:的|之|字|二字|三字|四字|尖哨|暗号|手势|动作|规矩|名号|称呼|招牌)/;
 
 function stripZeroWidth(str) {
@@ -1343,15 +1344,35 @@ function resolveQuoteSpeakerPeerId(ledger, quote, index) {
   if (afterQuote.length < 4) return null; // Filter out short onomatopoeia like “啪”/“呼”
 
   const prefix = clean.slice(0, qIdx);
+  const quotedOpening = clean.slice(qIdx + 1).trim();
   // Check if the sentence explicitly opens with 3rd-person pronoun 他/她 (an NPC, not user)
   const startsWithThirdPersonPronoun = /^(?:而|但|可|于是|这时|此时|随即|随后)?\s*[他她它](?![的之])/.test(prefix);
 
+  // Vocative anti-self-attribution: if the dialogue opens with "<Name>，/！/？", that person is the addressee, not the speaker.
+  const vocativeExcludedIds = new Set();
+  for (const pt of index.peerTerms) {
+    for (const term of pt.terms) {
+      if (quotedOpening.startsWith(term)) {
+        const nextCh = quotedOpening.slice(term.length, term.length + 1);
+        if (nextCh && /[，,！!？?：:、\s]/.test(nextCh)) {
+          vocativeExcludedIds.add(pt.id);
+          break;
+        }
+      }
+    }
+  }
+
   let best = null;
-  const consider = (id, pos, len, bonus = 0) => {
-    const score = pos * 100 + len + bonus;
+  const consider = (id, priority, pos, len) => {
+    if (vocativeExcludedIds.has(id)) return;
+    const score = priority * 10000 + pos * 10 + len;
     if (!best || score > best.score) best = { id, score };
   };
 
+  // Subject-first attribution:
+  // Priority 3: Sentence-initial subject (e.g. `你转过身，面向青石阶上的狐苍，“...”` -> `你` wins!)
+  // Priority 2: Explicit new-clause subject right after punctuation (e.g. `……，狐苍沉声道：“...”`)
+  // Priority 1: Non-object fallback mention (only if no explicit subject exists)
   for (const pt of index.peerTerms) {
     for (const term of pt.terms) {
       let searchFrom = 0;
@@ -1361,17 +1382,22 @@ function resolveQuoteSpeakerPeerId(ledger, quote, index) {
         searchFrom = idx + term.length;
         const before = prefix.slice(0, idx);
         const after = prefix.slice(idx + term.length);
-        // Skip possessive ("白泽的...") or object-of-preposition ("朝鹿含光...", "替白泽...")
+        // Skip possessive ("白泽的...") or attributive/object ("青石阶上的狐苍", "递给狐烈", "瞧着你的狐霜")
         if (/^[的之]/.test(after) || OBJECT_PREPOSITION_BEFORE_RE.test(before)) continue;
-        const isSubjectStart = idx === 0 || /[，,；;。！？!?]\s*$/.test(before);
-        consider(pt.id, idx, term.length, isSubjectStart ? 40 : 0);
+        const isSentenceStart = /^(?:而|但|可|于是|这时|此时|随即|随后|只见)?\s*$/.test(before);
+        const isClauseStart = !isSentenceStart && CLAUSE_START_BEFORE_RE.test(before);
+        if (isSentenceStart) {
+          consider(pt.id, 3, idx, term.length);
+        } else if (isClauseStart) {
+          consider(pt.id, 2, idx, term.length);
+        } else {
+          consider(pt.id, 1, idx, term.length);
+        }
       }
     }
   }
 
   // Also detect 2nd/1st-person protagonist subject ("你..." / "我...") in AI prose!
-  // Guard: if the sentence starts with 他/她 (an NPC speaking to 你), only accept 你/我 if it starts a new clause
-  // AND isn't preceded by a preposition.
   USER_SUBJECT_CLAUSE_RE.lastIndex = 0;
   let um;
   while ((um = USER_SUBJECT_CLAUSE_RE.exec(prefix)) !== null) {
@@ -1379,8 +1405,8 @@ function resolveQuoteSpeakerPeerId(ledger, quote, index) {
     if (startsWithThirdPersonPronoun && pronounPos > 0) continue;
     const before = prefix.slice(0, pronounPos);
     if (OBJECT_PREPOSITION_BEFORE_RE.test(before)) continue;
-    // Sentence-initial `你` is a very strong subject signal in Chinese 2nd-person RP
-    consider('user', pronounPos, 1, pronounPos <= 2 ? 60 : 15);
+    const isSentenceStart = /^(?:而|但|可|于是|这时|此时|随即|随后|只见)?\s*$/.test(before);
+    consider('user', isSentenceStart ? 3 : 2, pronounPos, 1);
   }
 
   return best ? best.id : null;
