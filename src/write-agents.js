@@ -373,7 +373,7 @@ export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksE
     '2. 严格区分叙述框架 frame：present（当前主线现实）、dream（梦境）、flashback（回忆/闪回）、hypothetical（假设/推演）、ooc（场外）。非 present 楼层严禁输出 worldUpdates 或 customTableOps。',
     '3. 严格标注信息边界 visibility（spoken | private_to_subset | inner_only）与 knownBy（确切知晓该事实的角色 ID 列表，含 "user"）。【公开/私密拆分】若同一楼既有公开言行又有私密意图、暗中动作或内心独白，必须拆成两条独立 observation（公开的标 spoken，私密/内心标 private_to_subset 或 inner_only），严禁混在同一条里共用 knownBy。若未在 knownBy 中的角色对该事实持有误信/传闻/推断，请填写可选字段 beliefOverrides（{ "<peerId>": { "content": "该角色误以为/听到的版本", "sourceType": "rumor_false|hearsay|inferred|distorted" } }）；若已获真相的知情角色另听闻冲突传闻，请填写可选字段 conflictRumors（{ "<peerId>": [{ "content": "冲突传闻内容", "sourceType": "hearsay|rumor_false" }] }）。【回头更新旧档】请对照输入中的 relatedExistingObservations：若本楼新事实推翻/更新了某条旧观察，必须用其精确 id 填写 supersedesObsIds（["obs_旧ID"]）；若某角色此前的误信/假传闻在本楼被澄清，必须填写 resolvesBeliefs（[{ "obsId": "obs_旧ID", "peerIds": ["peer_id"] }]）。',
     '4. 档案白话硬规范：fact、心境、态度、心结必须用平实客观的史官/档案短语，只记录具体言行、筹码与立场（例：「因账目亏空戒备，暂观望」「当面答应协作，要求三日后立字据」）。',
-    '5. observations[] 每项必填字段：{ "id": "obs_<楼层>_<序号>", "category": "event|conflict|promise|secret|state", "frame": "present", "visibility": "spoken|private_to_subset|inner_only", "knownBy": ["user", ...], "fact": "必填，一句完整客观事实摘要（严禁留空或改用其他字段名）", "quoteRefs": [{ "ref": "M0.S1", "speaker": "peer_id或user" }] }；可选字段："salience": 0.0~1.0（情感/剧情冲击度，日常 0.2~0.4，里程碑 0.85~1.0）、"causedBy": ["obs_源头ID"]、"supersedesObsIds": ["obs_旧ID"]。短用户消息（1~2句）最多提炼 1 条观察。peerSignals[] 每项用 "id"（复用 knownPeers 或 "user"）、"name"、可选 "role" / "status"（active|dormant|deceased）/ "currentLocationId" / "currentMindset" / "goals"（最多2条核心诉求）/ "redLines"（最多2条不可退让底线）/ "appearance"（仅在初见缺外貌或换装受伤演变时输出，无变化省略）。relations[] 每项用 { "fromId", "toId", "label", "surfaceAttitude", "innerAttitude" }；threads[] 每项用 { "id", "type": "plot|promise|mystery", "title", "detail", "status": "open|armed|resolved", "involvedPeers": [], "knownBy": [] }；customTableOps[] 每项用 { "op": "upsert|delete", "tableId", "row": { ... } }。剧情中新出现且有正式姓名/明确身份的人物可收录（默认 tier: "transient"），无名龙套不建档。',
+    '5. observations[] 每项必填字段：{ "id": "obs_<楼层>_<序号>", "category": "event|conflict|promise|secret|state", "frame": "present", "visibility": "spoken|private_to_subset|inner_only", "knownBy": ["user", ...], "fact": "必填，一句完整客观事实摘要（严禁留空或改用其他字段名）", "quoteRefs": [{ "ref": "M0.S1", "speaker": "peer_id或user" }] }；可选字段："salience": 0.0~1.0（情感/剧情冲击度，日常 0.2~0.4，里程碑 0.85~1.0）、"causedBy": ["obs_源头ID"]、"supersedesObsIds": ["obs_旧ID"]。短用户消息（1~2句）最多提炼 1 条观察。peerSignals[] 每项用 "id"（复用 knownPeers 或 "user"）、"name"、可选 "role" / "status"（active|dormant|deceased）/ "currentLocationId" / "currentMindset" / "goals"（最多2条核心诉求）/ "redLines"（最多2条不可退让底线）/ "appearance"（仅在初见缺外貌或换装受伤演变时输出，无变化省略）。relations[] 每项用 { "fromId", "toId", "label", "surfaceAttitude", "innerAttitude" }；threads[] 每项用 { "id", "type": "plot|promise|mystery", "title", "detail", "status": "open|armed|resolved|dropped", "involvedPeers": [], "knownBy": [] }——【事件状态机铁律】必须先核对输入中的 activeThreads：① 若本楼推进、解决、收尾或作废了已有线程，必须复用其精确 id 更新 detail 或把 status 改为 "resolved"/"dropped"，严禁换新 id 另起重复条；② 仅对尚未完结的悬念/约定/持续任务新建 open 线程，本楼已尘埃落定的过去事件只记入 observations，不要建 open 线程。customTableOps[] 每项用 { "op": "upsert|delete", "tableId", "row": { ... } }。剧情中新出现且有正式姓名/明确身份的人物可收录（默认 tier: "transient"），无名龙套不建档。',
     '6. 世界演化与建表规范：worldUpdates 可包含 sceneState（{ "storyTime", "location", "presentPeers": [], "atmosphere", "ongoingActivity" }）、locations、factions、items（优先复用 knownLocations / knownFactions / knownItems 中的已有 id，状态变更如损毁/遗失/解散请填 status）以及 canonicalOverrides[]（仅不可逆重大既定现实变化：{ "subject", "category": "death|faction|location|status|rule", "summary" }）。更新 customTableOps 时遵循 customTableSchemas 的 updateRule 与 columns[].key，复用 existingKeys，未变列省略。涉及 "user" 的 relations 务必填写简短明确的身份关系标签 "label"。',
   ];
   if (progressClocksEnabled) {
@@ -649,11 +649,27 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
     }
   }
 
+  const activeThreads = Array.isArray(ledger?.threads)
+    ? sortByMentionAndRecency(
+      ledger.threads.filter(t => t && t.id && t.status !== 'resolved' && t.status !== 'dropped'),
+      t => [t.title, t.id, ...(Array.isArray(t.triggerCues) ? t.triggerCues : [])].filter(Boolean),
+    )
+      .slice(0, 30)
+      .map(t => ({
+        id: t.id,
+        title: t.title || '',
+        status: t.status || 'open',
+        updatedFloor: t.updatedFloor ?? t.createdFloor ?? null,
+        ...(t.detail ? { detail: String(t.detail).slice(0, 100) } : {}),
+      }))
+    : [];
+
   return JSON.stringify({
     floors: batchItems.map(item => item.floor),
     annotatedText,
     knownPeers,
     presentPeers: ledger?.worldState?.sceneState?.presentPeers || [],
+    ...(activeThreads.length > 0 ? { activeThreads } : {}),
     ...(knownLocations.length > 0 ? { knownLocations } : {}),
     ...(knownFactions.length > 0 ? { knownFactions } : {}),
     ...(knownItems.length > 0 ? { knownItems } : {}),

@@ -15,9 +15,11 @@ import {
 import { cleanFloorText } from '../src/regex-cleaner.js';
 import {
   createEmptyLedger,
+  applyObserverDelta,
   compactOldEpochsIntoSaga,
   diagnoseAndRepairLedger,
 } from '../src/ledger-store.js';
+import { runObserverBatch } from '../src/write-agents.js';
 import { compileDynamicInjection, compileStaticPrefixSnapshot } from '../src/compiler.js';
 import { createReadTools } from '../src/read-tools.js';
 import { createArcLedgerController } from '../index.js';
@@ -334,4 +336,63 @@ test('#6 Tab 2 Chronicle & Epistemic Perspective Switcher static verification', 
   assert.ok(tabMemorySrc.includes('编年史'));
   assert.ok(tabMemorySrc.includes('误信视角'));
   assert.ok(tabMemorySrc.includes('盲区'));
+});
+
+test('Thread state machine: Observer receives activeThreads, upsert deduplicates by title, and diagnoseAndRepairLedger merges duplicate threads', async () => {
+  const ledger = createEmptyLedger({ chatId: 'test-threads' });
+  applyObserverDelta(ledger, 12, {
+    frame: 'present',
+    threads: [{ id: 'th_orig_1', title: '白桦林麻布与鹿毛盘问', status: 'open', knownBy: ['user'] }],
+  });
+  // Floor 14: AI emits same title with a different/omitted ID and status='resolved'
+  applyObserverDelta(ledger, 14, {
+    frame: 'present',
+    threads: [{ id: 'th_new_2', title: '白桦林麻布与鹿毛盘问', status: 'resolved', knownBy: ['user'] }],
+  });
+  assert.equal(ledger.threads.length, 1, 'duplicate title should merge into existing thread');
+  assert.equal(ledger.threads[0].id, 'th_orig_1');
+  assert.equal(ledger.threads[0].status, 'resolved');
+  assert.equal(ledger.threads[0].resolvedFloor, 14);
+
+  // Add another active thread and verify Observer prompt receives activeThreads
+  applyObserverDelta(ledger, 16, {
+    frame: 'present',
+    threads: [{ id: 'thr_hunt', title: '十日后大秋猎备战', status: 'open', knownBy: ['user'] }],
+  });
+  let capturedUserPrompt = '';
+  const chat = Array.from({ length: 19 }, (_, i) => ({
+    is_user: i % 2 === 1,
+    mes: i === 18 ? '族长宣布十日后大秋猎正式开始。' : `第${i}楼正文内容。`,
+  }));
+  await runObserverBatch({
+    ledger,
+    chat,
+    floors: [18],
+    apiConfig: {
+      customTransport: async ({ userPrompt }) => {
+        capturedUserPrompt = userPrompt;
+        return JSON.stringify({
+          frame: 'present',
+          observations: [{ id: 'obs_18_1', fact: '族长宣布大秋猎开始', visibility: 'spoken', knownBy: ['user'] }],
+          threads: [{ id: 'thr_hunt', title: '十日后大秋猎备战', status: 'resolved' }],
+        });
+      },
+    },
+  });
+  const parsedPrompt = JSON.parse(capturedUserPrompt);
+  assert.ok(Array.isArray(parsedPrompt.activeThreads));
+  assert.ok(parsedPrompt.activeThreads.some((t) => t.id === 'thr_hunt'));
+
+  // Real user save deduplication check (if present on disk)
+  const newSavePath = 'd:\\微信聊天记录\\xwechat_files\\wxid_xalg7jvcog9n22_8d4e\\msg\\file\\2026-12\\foxfolio-ledger-1798376345356.json';
+  if (fs.existsSync(newSavePath)) {
+    const raw = JSON.parse(fs.readFileSync(newSavePath, 'utf8'));
+    const saveLedger = raw.ledger || raw;
+    const beforeCount = saveLedger.threads.length;
+    const rep = diagnoseAndRepairLedger(saveLedger);
+    assert.equal(rep.ok, true);
+    assert.ok(saveLedger.threads.length < beforeCount, 'expected duplicate threads to be merged');
+    const linenThread = saveLedger.threads.find((t) => t.title === '白桦林麻布与鹿毛盘问');
+    assert.equal(linenThread?.status, 'resolved', 'merged duplicate should preserve resolved status');
+  }
 });

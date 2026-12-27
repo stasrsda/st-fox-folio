@@ -648,10 +648,73 @@ function upsertRelationInternal(ledger, rawRel, floorNum, deltaPeerIdMap = null)
   }
 }
 
+function normalizeThreadTitleKey(title) {
+  return String(title || '')
+    .toLowerCase()
+    .replace(/[\s\-_·•—–,，。、：:；;！？!?（）()【】\[\]「」『』“”"'`]+/g, '')
+    .trim();
+}
+
+function buildCharBigrams(str) {
+  const s = normalizeThreadTitleKey(str);
+  if (!s) return new Set();
+  if (s.length <= 2) return new Set([s]);
+  const out = new Set();
+  for (let i = 0; i < s.length - 1; i++) {
+    out.add(s.slice(i, i + 2));
+  }
+  return out;
+}
+
+function threadTitleSimilarity(titleA, titleB) {
+  const a = normalizeThreadTitleKey(titleA);
+  const b = normalizeThreadTitleKey(titleB);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const biA = buildCharBigrams(a);
+  const biB = buildCharBigrams(b);
+  if (biA.size === 0 || biB.size === 0) return 0;
+  let overlap = 0;
+  for (const bg of biA) {
+    if (biB.has(bg)) overlap++;
+  }
+  return (2 * overlap) / (biA.size + biB.size);
+}
+
+function findMatchingThread(threads, rawThread) {
+  const list = Array.isArray(threads) ? threads : [];
+  const rawId = String(rawThread?.id || '').trim();
+  if (rawId) {
+    const byId = list.find(t => t && t.id === rawId);
+    if (byId) return byId;
+  }
+  const titleKey = normalizeThreadTitleKey(rawThread?.title);
+  if (!titleKey) return null;
+
+  // 1. Exact normalized title match (prefer open/armed/dormant so closing updates hit the open one)
+  const exactMatches = list.filter(t => t && normalizeThreadTitleKey(t.title) === titleKey);
+  if (exactMatches.length > 0) {
+    return exactMatches.find(t => t.status !== 'resolved' && t.status !== 'dropped') || exactMatches[0];
+  }
+
+  // 2. High bigram Dice similarity (>= 0.72) against existing active threads
+  let best = null;
+  let bestScore = 0;
+  for (const t of list) {
+    if (!t || t.status === 'resolved' || t.status === 'dropped') continue;
+    const sim = threadTitleSimilarity(t.title, rawThread.title);
+    if (sim >= 0.72 && sim > bestScore) {
+      bestScore = sim;
+      best = t;
+    }
+  }
+  return best;
+}
+
 function upsertThreadInternal(ledger, rawThread, floorNum, deltaPeerIdMap = null) {
   if (!rawThread || typeof rawThread !== 'object') return;
-  const id = rawThread.id || generateShortUid('th');
-  const existing = ledger.threads.find(t => t.id === id);
+  const existing = findMatchingThread(ledger.threads, rawThread);
+  const id = existing?.id || rawThread.id || generateShortUid('th');
 
   if (!existing) {
     ledger.threads.push({
@@ -690,7 +753,7 @@ function upsertThreadInternal(ledger, rawThread, floorNum, deltaPeerIdMap = null
   if (!isFieldLocked(existing, 'triggerCues') && Array.isArray(rawThread.triggerCues)) {
     existing.triggerCues = dedupeStrings([...(existing.triggerCues || []), ...rawThread.triggerCues]);
   }
-  if (rawThread.status === 'resolved' && !isFieldLocked(existing, 'status')) {
+  if (normalizedPatch.status === 'resolved' && !isFieldLocked(existing, 'status')) {
     existing.resolvedFloor = rawThread.resolvedFloor !== undefined ? rawThread.resolvedFloor : floorNum;
   }
   if (Number.isFinite(floorNum)) {
@@ -3301,6 +3364,47 @@ export function diagnoseAndRepairLedger(ledger) {
   if (Number.isFinite(ledger.lastReflectorFloor) && ledger.lastReflectorFloor > maxFloor) {
     ledger.lastReflectorFloor = maxFloor;
     repairs.push(`修正越界反思水位线 lastReflectorFloor → #${maxFloor}楼`);
+  }
+
+  // 6. Deduplicate duplicate threads (exact normalized title or Dice >= 0.78)
+  if (ledger.threads.length > 1) {
+    const kept = [];
+    let mergedThreads = 0;
+    for (const th of ledger.threads) {
+      if (!th || typeof th !== 'object') continue;
+      const dup = kept.find(k =>
+        (k.id && th.id && k.id === th.id) ||
+        threadTitleSimilarity(k.title, th.title) >= 0.78
+      );
+      if (!dup) {
+        kept.push(th);
+        continue;
+      }
+      mergedThreads++;
+      // If either copy is closed, preserve closed status so resolved events don't stay zombie-open
+      const dupClosed = dup.status === 'resolved' || dup.status === 'dropped';
+      const thClosed = th.status === 'resolved' || th.status === 'dropped';
+      if (!dupClosed && thClosed && !dup.userLocked) {
+        dup.status = th.status;
+        if (th.resolvedFloor !== undefined) dup.resolvedFloor = th.resolvedFloor;
+      }
+      if (th.detail && (!dup.detail || String(th.detail).length > String(dup.detail).length)) {
+        dup.detail = th.detail;
+      }
+      dup.involvedPeers = dedupeStrings([...(dup.involvedPeers || []), ...(th.involvedPeers || [])]);
+      dup.knownBy = dedupeStrings([...(dup.knownBy || []), ...(th.knownBy || [])]);
+      dup.triggerCues = dedupeStrings([...(dup.triggerCues || []), ...(th.triggerCues || [])]);
+      if (Number.isFinite(th.createdFloor) && (!Number.isFinite(dup.createdFloor) || th.createdFloor < dup.createdFloor)) {
+        dup.createdFloor = th.createdFloor;
+      }
+      if (Number.isFinite(th.updatedFloor) && (!Number.isFinite(dup.updatedFloor) || th.updatedFloor > dup.updatedFloor)) {
+        dup.updatedFloor = th.updatedFloor;
+      }
+    }
+    if (mergedThreads > 0) {
+      ledger.threads = kept;
+      repairs.push(`合并去重 ${mergedThreads} 条重复事件线程`);
+    }
   }
 
   if (repairs.length > 0) {
