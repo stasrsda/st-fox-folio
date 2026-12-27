@@ -5,6 +5,8 @@
  * or malformed HTML never wipe subsequent dialogue.
  */
 
+import { applyBlockRulesToText } from './block-classifier.js';
+
 const DISTORTED_TAG_NAMES = '(?:(?:ta|tw)_[A-Za-z0-9_-]{1,40}|bbs_start|img|thinking|think|thought|cot|UpdateVariable)';
 const DISTORTED_TAG_RE = new RegExp(
   `(?:&(?:amp;)*(?:lt|#0*60|#x0*3c);|＜)(\\/?${DISTORTED_TAG_NAMES}(?:\\s[^<>\\r\\n]{0,200})?)(?:&(?:amp;)*(?:gt|#0*62|#x0*3e);|＞|>)`,
@@ -333,6 +335,21 @@ export function cleanFloorText(rawText, options = {}) {
     }
   }
 
+  // Layer 1.5: Semantic block rules (collapsible <details>, frontend HTML cards, timestamps, avatars, fake-MVU panels, inner blocks)
+  let extractedBlocks = null;
+  if (Array.isArray(options?.blockRules) && options.blockRules.length > 0) {
+    const blkRes = applyBlockRulesToText(text, options.blockRules);
+    text = blkRes.text;
+    for (const tag of blkRes.appliedRules) strippedSet.add(`block:${tag}`);
+    if (blkRes.meta.length > 0 || blkRes.statePanels.length > 0 || blkRes.innerBlocks.length > 0) {
+      extractedBlocks = {
+        meta: blkRes.meta,
+        statePanels: blkRes.statePanels,
+        innerBlocks: blkRes.innerBlocks,
+      };
+    }
+  }
+
   // Layer 2: Auto-borrowed safe pure-strip/unwrap regex scripts from host preset & character card
   if (options?.autoBorrowHostStripRegex !== false && Array.isArray(options?.hostStripScripts) && options.hostStripScripts.length > 0) {
     const targetPlacement = options.isUser ? 1 : 2;
@@ -392,6 +409,7 @@ export function cleanFloorText(rawText, options = {}) {
     text,
     usedNativeRegex,
     strippedTags: Array.from(strippedSet),
+    ...(extractedBlocks ? { extractedBlocks } : {}),
   };
 }
 
@@ -443,6 +461,7 @@ export function cleanChatRange(chat, startFloor, endFloor, options = {}) {
       isUser,
       text: cleaned.text,
       rawLength: rawText.length,
+      ...(cleaned.extractedBlocks ? { extractedBlocks: cleaned.extractedBlocks } : {}),
     });
   }
 

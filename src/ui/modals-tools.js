@@ -9,6 +9,7 @@
  * Pure Vanilla ES Module (Node-safe for exported constants).
  */
 
+import { BLOCK_ROLE_LABELS } from '../block-classifier.js';
 import {
   UI_THEMES,
   escapeHtml,
@@ -168,6 +169,7 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
       setBool('#arc-cfg-halt-subagent', 'haltOnSubagentError');
       setBool('#arc-cfg-voice-anchors', 'voiceAnchorsEnabled');
       setBool('#arc-cfg-consistency', 'consistencyLinterEnabled');
+      setBool('#arc-cfg-anti-slop', 'antiSlopEnabled');
       setBool('#arc-cfg-raw-recall', 'rawFloorRecallEnabled');
       setBool('#arc-cfg-auto-check-update', 'autoCheckUpdate');
       setBool('#arc-cfg-auto-install-update', 'autoInstallUpdate');
@@ -300,7 +302,30 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
             </div>
             <pre id="arc-regex-preview" class="arc-pre" style="margin-top:6px;max-height:120px;overflow:auto;display:none;"></pre>
           </div>
-        </details>
+          <div class="arc-card" style="padding:10px 12px;margin-top:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+            <strong style="font-size:12px;">🧩 正文语义区块分类（折叠块 / 头像 / 时间戳 / 假MVU / 内心独白）</strong>
+            <button type="button" class="arc-btn arc-btn-sm" id="arc-scan-blocks-btn">🤖 AI 扫描分类当前正文</button>
+          </div>
+          <div id="arc-block-rules-list">
+            ${(() => {
+              const rules = controller.getActiveLedger?.()?.blockRules || [];
+              if (rules.length === 0) {
+                return '<div class="arc-muted" style="font-size:11px;">暂未识别到自定义折叠块/前端块；点右上角可自动扫描当前聊天并由 AI 分类，之后随时手动纠错。</div>';
+              }
+              return rules.map(r => `
+                <div style="display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;">
+                  <span class="arc-kv-chip" style="flex:1;min-width:140px;" title="${escapeHtml(r.sample || '')}"><b>${escapeHtml(r.key)}</b>${r.userLocked ? ' 🔒' : ''}</span>
+                  <select class="arc-select" data-block-rule-key="${escapeHtml(r.key)}" style="max-width:210px;padding:4px 6px;font-size:11px;">
+                    ${Object.entries(BLOCK_ROLE_LABELS).map(([roleKey, roleLabel]) => `<option value="${roleKey}" ${r.role === roleKey ? 'selected' : ''}>${escapeHtml(roleLabel)}</option>`).join('')}
+                  </select>
+                  <button type="button" class="arc-icon-btn danger" data-del-block-rule="${escapeHtml(r.key)}" title="删除此区块规则">✕</button>
+                </div>
+              `).join('');
+            })()}
+          </div>
+        </div>
+      </details>
       </div>
     ` : `
       <div class="arc-form-grid">
@@ -350,6 +375,10 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
         <div class="arc-sheet-row">
           <div class="arc-sheet-row-info"><strong>@D1 角色原声锚点 (Voice Anchors)</strong><small>自动抽取角色代表台词维持文风与口吻稳定</small></div>
           ${renderSwitch({ id: 'arc-cfg-voice-anchors', checked: draft.voiceAnchorsEnabled !== false, ariaLabel: '启用原声锚点' })}
+        </div>
+        <div class="arc-sheet-row">
+          <div class="arc-sheet-row-info"><strong>@D1 正向节奏防复读 (Anti-Slop)</strong><small>0ms 扫描近 6 楼重复动作/句式，仅注入零原词正向建议（无粉红大象）</small></div>
+          ${renderSwitch({ id: 'arc-cfg-anti-slop', checked: draft.antiSlopEnabled !== false, ariaLabel: '启用正向防复读' })}
         </div>
         <div class="arc-sheet-row">
           <div class="arc-sheet-row-info"><strong>防吃设定一致性校验</strong><small>发消息前本地检测已故/已毁/失踪等冲突提醒</small></div>
@@ -425,6 +454,46 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
             }
           }
         });
+        sheet.bodyEl?.querySelector('#arc-scan-blocks-btn')?.addEventListener('click', async e => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          const orig = btn.textContent;
+          btn.textContent = '⏳ 扫描分类中...';
+          try {
+            const res = await controller.scanAndClassifyBlocks?.();
+            if (res?.ok) {
+              showToast(`✅ 扫描完成：识别 ${res.scannedCount} 类区块，当前生效 ${res.rules.length} 条规则`, 'ok');
+              sheet.setBody(buildBody());
+              bindBody();
+            } else {
+              showToast(`⚠️ ${res?.error || '扫描失败'}`, 'warn');
+            }
+          } catch (err) {
+            showToast(`❌ 扫描异常：${err?.message || err}`, 'error');
+          } finally {
+            btn.disabled = false;
+            btn.textContent = orig;
+          }
+        });
+        sheet.bodyEl?.querySelectorAll('[data-block-rule-key]').forEach(sel => {
+          sel.addEventListener('change', async () => {
+            const key = sel.dataset.blockRuleKey;
+            const role = sel.value;
+            await controller.updateBlockRule?.(key, role);
+            showToast(`🔒 已锁定「${key}」分类`, 'ok');
+            sheet.setBody(buildBody());
+            bindBody();
+          });
+        });
+        sheet.bodyEl?.querySelectorAll('[data-del-block-rule]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const key = btn.dataset.delBlockRule;
+            await controller.deleteBlockRule?.(key);
+            showToast(`🗑️ 已删除区块规则「${key}」`, 'info');
+            sheet.setBody(buildBody());
+            bindBody();
+          });
+        });
         sheet.bodyEl?.querySelector('#arc-regex-clean-ledger-btn')?.addEventListener('click', async e => {
           readVisibleInputs(sheet.bodyEl);
           const btn = e.currentTarget;
@@ -491,6 +560,7 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
           haltOnSubagentError: draft.haltOnSubagentError,
           voiceAnchorsEnabled: draft.voiceAnchorsEnabled,
           consistencyLinterEnabled: draft.consistencyLinterEnabled,
+          antiSlopEnabled: draft.antiSlopEnabled,
           rawFloorRecallEnabled: draft.rawFloorRecallEnabled,
           autoCheckUpdate: draft.autoCheckUpdate,
           autoInstallUpdate: draft.autoInstallUpdate,
@@ -909,18 +979,21 @@ export function openMaintenanceModal({
         <button type="button" class="arc-btn" id="arc-unhide-all-floors">👁️ 恢复隐藏楼 (${hiddenCount})</button>
       </div>
 
-      <div class="arc-section-heading">数据导出、更新与自检</div>
+      <div class="arc-section-heading">数据导出、恢复、体检与更新</div>
       <div class="arc-action-grid">
         <button type="button" class="arc-btn" id="arc-export-ledger-dl">💾 下载全量账本 JSON</button>
         <button type="button" class="arc-btn" id="arc-export-ledger-copy">📋 复制全量账本 JSON</button>
+        <button type="button" class="arc-btn" id="arc-import-ledger-btn">📥 导入恢复账本 JSON</button>
+        <button type="button" class="arc-btn" id="arc-health-repair-btn">🩺 账本一键体检修复</button>
         <button type="button" class="arc-btn" id="arc-check-update-btn">🔄 检查 / 安装更新</button>
-        <button type="button" class="arc-btn" id="arc-run-host-check">🩺 宿主环境自检</button>
+        <button type="button" class="arc-btn" id="arc-run-host-check">🔍 宿主环境自检</button>
       </div>
+      <input type="file" id="arc-import-ledger-file" accept=".json,application/json" style="display:none;"/>
       ${hostCheckText ? `<pre class="arc-pre" style="margin-top:8px;">${escapeHtml(hostCheckText)}</pre>` : ''}
 
-      <div class="arc-section-heading arc-danger-heading">⚠️ 危险区：砍头重填（从指定楼层截断并重记）</div>
+      <div class="arc-section-heading arc-danger-heading">⚠️ 危险区：截断回退（从指定楼层截断）</div>
       <div class="arc-danger-box">
-        <p class="arc-muted" style="margin:0 0 8px;">从起始楼层起截断该楼及之后的观察、线程与快照（P0 锁定字段和更早楼层安全保留），随后自动补档重填。</p>
+        <p class="arc-muted" style="margin:0 0 8px;">从起始楼层起截断该楼及之后的观察、线程与快照（P0 锁定字段和更早楼层安全保留）。仅截断回退，不自动触发补档；如需重填请手动点「立即补档」。</p>
         <div class="arc-input-group">
           <input class="arc-input" type="number" id="arc-refill-floor" min="0" value="0" aria-label="回退起始楼层" style="max-width:110px;"/>
           <button type="button" class="arc-btn danger" id="arc-do-refill">✂️ 截断回退</button>
@@ -1015,6 +1088,60 @@ export function openMaintenanceModal({
       showToast(ok ? '✅ 已复制全量可读账本 JSON 到剪贴板' : '❌ 复制失败', ok ? 'ok' : 'error');
     });
 
+    sheet.bodyEl?.querySelector('#arc-import-ledger-btn')?.addEventListener('click', () => {
+      sheet.bodyEl?.querySelector('#arc-import-ledger-file')?.click();
+    });
+
+    sheet.bodyEl?.querySelector('#arc-import-ledger-file')?.addEventListener('change', async (ev) => {
+      const file = ev.target?.files?.[0];
+      if (!file) return;
+      if (!confirm(`确认导入「${file.name}」覆盖当前对话账本？（导入前会自动做健康体检修复）`)) {
+        ev.target.value = '';
+        return;
+      }
+      setBusyMsg('⏳ 正在导入并校验账本...');
+      try {
+        const text = await file.text();
+        const res = await controller.importFullLedger?.(text);
+        if (res?.ok) {
+          statusMsg = `✅ 导入成功：${res.obsCount} 条观察 / ${res.peerCount} 位角色` +
+            (res.report?.repairedCount ? `（同时自动修复 ${res.report.repairedCount} 项结构问题）` : '');
+          onMutated?.();
+        } else {
+          statusMsg = `❌ 导入失败：${res?.error || '未知错误'}`;
+        }
+      } catch (err) {
+        statusMsg = `❌ 导入异常：${err?.message || err}`;
+      }
+      renderContent(sheet);
+    });
+
+    sheet.bodyEl?.querySelector('#arc-health-repair-btn')?.addEventListener('click', async () => {
+      setBusyMsg('⏳ 正在执行账本一键体检修复...');
+      try {
+        const res = await controller.runLedgerHealthRepair?.();
+        if (res?.ok) {
+          const rep = res.report || {};
+          const count = Number(rep.repairedCount || 0);
+          statusMsg = count > 0
+            ? `✅ 体检完成并自动修复 ${count} 项问题`
+            : '✅ 体检通过，账本结构健康，无需修复';
+          const lines = [];
+          if (rep.repairs?.length) lines.push('【自动修复项】', ...rep.repairs.map((x) => `- ${x}`));
+          if (rep.warnings?.length) lines.push('【提醒项】', ...rep.warnings.map((x) => `- ${x}`));
+          hostCheckText = lines.length
+            ? lines.join('\n')
+            : '【账本健康体检报告】\n0 项异常（观察/关系/心结/篇章/角色索引全部正常）';
+          onMutated?.();
+        } else {
+          statusMsg = `❌ 体检失败：${res?.error || '未知错误'}`;
+        }
+      } catch (err) {
+        statusMsg = `❌ 体检异常：${err?.message || err}`;
+      }
+      renderContent(sheet);
+    });
+
     sheet.bodyEl?.querySelector('#arc-check-update-btn')?.addEventListener('click', async () => {
       setBusyMsg('⏳ 正在检查 GitHub 最新版本...');
       try {
@@ -1055,14 +1182,14 @@ export function openMaintenanceModal({
     sheet.bodyEl?.querySelector('#arc-do-refill')?.addEventListener('click', async () => {
       const floorInput = sheet.bodyEl?.querySelector('#arc-refill-floor');
       const startFloor = Math.max(0, Math.floor(Number(floorInput?.value) || 0));
-      if (!confirm(`确认从第 #${startFloor} 楼起截断账本并重新填表？（更早楼层与 P0 锁定项会保留）`)) return;
-      setBusyMsg(`⏳ 正在从第 #${startFloor} 楼砍头重填...`);
+      if (!confirm(`确认从第 #${startFloor} 楼起截断回退？（更早楼层与 P0 锁定项会保留，不自动补档）`)) return;
+      setBusyMsg(`⏳ 正在从第 #${startFloor} 楼截断回退...`);
       try {
         await controller.triggerTruncateRefill(startFloor);
         statusMsg = `✅ 已从第 #${startFloor} 楼截断回退（如需重填请手动点「立即补档」）`;
         onMutated?.();
       } catch (err) {
-        statusMsg = `❌ 砍头重填失败：${err?.message || err}`;
+        statusMsg = `❌ 截断回退失败：${err?.message || err}`;
       }
       renderContent(sheet);
     });
@@ -1071,7 +1198,7 @@ export function openMaintenanceModal({
   return openSheetDialog({
     id: 'arc-maintenance-modal',
     title: '🛠️ 手动维护与危险区',
-    subtitle: '补档调度、全量账本导出、插件更新与砍头重填',
+    subtitle: '补档调度、全量账本导出导入、体检修复与截断回退',
     footerHtml: `<button type="button" class="arc-btn primary" id="arc-maint-close">完成</button>`,
     onMount: (sheet) => {
       renderContent(sheet);

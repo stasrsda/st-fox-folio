@@ -1029,6 +1029,7 @@ export function createEmptyLedger({ ledgerId, boundChatId } = {}) {
     floorIndex: {},
     observations: [],
     epochs: [],
+    sagas: [],
     peers: {},
     relations: [],
     threads: [],
@@ -1764,6 +1765,8 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         summary: sig.summary || '',
         currentMindset: sig.currentMindset || '',
         mindsetFloor: sig.currentMindset ? floorNum : null,
+        goals: dedupeStrings(Array.isArray(sig.goals) ? sig.goals : (typeof sig.goals === 'string' && sig.goals.trim() ? [sig.goals] : [])).slice(0, 2),
+        redLines: dedupeStrings(Array.isArray(sig.redLines) ? sig.redLines : (typeof sig.redLines === 'string' && sig.redLines.trim() ? [sig.redLines] : [])).slice(0, 2),
         appearance: typeof sig.appearance === 'string' ? sig.appearance.trim() : '',
         appearanceHistory: [],
         epistemicNotes: normalizeEpistemicNotes(sig.epistemicNotes, floorNum),
@@ -1806,6 +1809,14 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     const prevName = typeof existing.name === 'string' ? existing.name.trim() : '';
     const prevMindset = existing.currentMindset;
     applyUnlockedFields(existing, patch, ['name', 'role', 'tier', 'status', 'currentLocationId', 'summary', 'currentMindset']);
+    if (!isFieldLocked(existing, 'goals') && Array.isArray(sig.goals)) {
+      const nextGoals = dedupeStrings(sig.goals).slice(0, 2);
+      if (nextGoals.length > 0) existing.goals = nextGoals;
+    }
+    if (!isFieldLocked(existing, 'redLines') && Array.isArray(sig.redLines)) {
+      const nextRed = dedupeStrings(sig.redLines).slice(0, 2);
+      if (nextRed.length > 0) existing.redLines = nextRed;
+    }
     if (typeof patch.currentMindset === 'string' && patch.currentMindset.trim() && existing.currentMindset !== prevMindset) {
       existing.mindsetFloor = floorNum;
     } else if (typeof patch.currentMindset === 'string' && patch.currentMindset.trim() && existing.currentMindset === patch.currentMindset) {
@@ -2240,6 +2251,43 @@ export function applyPeerLifecycleTransitions(ledger, currentFloor, dormancyThre
   return { promotedPeers, dormantPeers };
 }
 
+export function compactOldEpochsIntoSaga(ledger, { minActiveEpochs = 12, foldCount = 6 } = {}) {
+  if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.epochs)) {
+    return { createdSagaId: null, foldedEpochIds: [] };
+  }
+  if (!Array.isArray(ledger.sagas)) ledger.sagas = [];
+  const activeEpochs = ledger.epochs
+    .filter(ep => ep && typeof ep === 'object' && !ep.foldedIntoSagaId)
+    .sort((a, b) => (a.startFloor ?? 0) - (b.startFloor ?? 0));
+  if (activeEpochs.length <= minActiveEpochs) {
+    return { createdSagaId: null, foldedEpochIds: [] };
+  }
+  const toFold = activeEpochs.slice(0, Math.max(2, Math.min(foldCount, activeEpochs.length - 4)));
+  const startFloor = Math.min(...toFold.map(e => e.startFloor ?? 0));
+  const endFloor = Math.max(...toFold.map(e => e.endFloor ?? 0));
+  const sagaId = generateShortUid('saga');
+  const foldedEpochIds = toFold.map(e => e.id).filter(Boolean);
+  const titleParts = toFold.map(e => e.title).filter(Boolean);
+  const summaryParts = toFold.map(e => `${e.title || `#${e.startFloor}~${e.endFloor}楼`}：${String(e.summary || '').slice(0, 80)}`).filter(Boolean);
+  const keyTurns = dedupeStrings(toFold.flatMap(e => Array.isArray(e.keyTurns) ? e.keyTurns : [])).slice(0, 8);
+  const consequences = dedupeStrings(toFold.flatMap(e => Array.isArray(e.consequences) ? e.consequences : [])).slice(0, 6);
+
+  for (const ep of toFold) {
+    ep.foldedIntoSagaId = sagaId;
+  }
+  ledger.sagas.push({
+    id: sagaId,
+    startFloor,
+    endFloor,
+    title: `大卷（#${startFloor}~${endFloor}楼 · ${titleParts.slice(0, 2).join(' / ')}${titleParts.length > 2 ? ' 等' : ''}）`,
+    summary: summaryParts.join('；').slice(0, 520),
+    keyTurns,
+    consequences,
+    foldedEpochIds,
+  });
+  return { createdSagaId: sagaId, foldedEpochIds };
+}
+
 export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSessionToken } = {}) {
   if (expectedSessionToken && ledger?.sessionToken && expectedSessionToken !== ledger.sessionToken) {
     return { applied: false, reason: 'stale_session_token' };
@@ -2303,6 +2351,8 @@ export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSess
     userLocked: Boolean(epoch.userLocked),
   });
 
+  compactOldEpochsIntoSaga(ledger, { minActiveEpochs: 12, foldCount: 6 });
+
   ledger.staticPrefixSnapshot = null;
   ledger.updatedAt = Date.now();
 
@@ -2347,6 +2397,12 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
     }
 
     applyUnlockedFields(peer, patch, ['currentMindset', 'summary', 'tier', 'status']);
+    if (!isFieldLocked(peer, 'goals') && Array.isArray(ref.goals)) {
+      peer.goals = dedupeStrings(ref.goals).slice(0, 2);
+    }
+    if (!isFieldLocked(peer, 'redLines') && Array.isArray(ref.redLines)) {
+      peer.redLines = dedupeStrings(ref.redLines).slice(0, 2);
+    }
     if (typeof patch.currentMindset === 'string' && patch.currentMindset.trim() && !isFieldLocked(peer, 'currentMindset')) {
       peer.mindsetFloor = floorNum;
     }
@@ -3158,4 +3214,98 @@ export function deleteObservationQuote(ledger, obsId, target = {}) {
   ledger.staticPrefixSnapshot = null;
   ledger.updatedAt = Date.now();
   return { deleted: true, removedQuote: removedQuote || null };
+}
+
+/**
+ * 0ms deterministic ledger health diagnostics & safe auto-repair.
+ * Repairs dangling mergedInto pointers, broken supersededBy links, missing relation IDs,
+ * orphan embeddingIndex vectors, out-of-range lastReflectorFloor, and missing sagas array.
+ */
+export function diagnoseAndRepairLedger(ledger) {
+  if (!ledger || typeof ledger !== 'object') {
+    return { ok: false, repairedCount: 0, repairs: [], warnings: ['无有效账本对象'] };
+  }
+  const repairs = [];
+  const warnings = [];
+
+  if (!Array.isArray(ledger.observations)) ledger.observations = [];
+  if (!Array.isArray(ledger.epochs)) ledger.epochs = [];
+  if (!Array.isArray(ledger.sagas)) ledger.sagas = [];
+  if (!Array.isArray(ledger.relations)) ledger.relations = [];
+  if (!Array.isArray(ledger.threads)) ledger.threads = [];
+  if (!ledger.peers || typeof ledger.peers !== 'object') ledger.peers = {};
+
+  // 1. Dangling mergedInto pointers & duplicate active peer names
+  const activeByName = new Map();
+  let fixedMerged = 0;
+  for (const [pid, peer] of Object.entries(ledger.peers)) {
+    if (!peer || typeof peer !== 'object') continue;
+    if (peer.status === 'merged' && peer.mergedInto) {
+      if (!ledger.peers[peer.mergedInto] || peer.mergedInto === pid) {
+        peer.status = 'active';
+        peer.mergedInto = null;
+        fixedMerged++;
+      }
+    } else if (peer.status !== 'merged' && peer.name) {
+      const k = String(peer.name).trim().toLowerCase();
+      if (k) {
+        if (!activeByName.has(k)) activeByName.set(k, []);
+        activeByName.get(k).push(pid);
+      }
+    }
+  }
+  if (fixedMerged > 0) repairs.push(`修复 ${fixedMerged} 条悬空合并指向 (mergedInto)`);
+  for (const [name, ids] of activeByName.entries()) {
+    if (ids.length > 1) warnings.push(`发现重复同名活跃角色「${name}」(${ids.join(', ')})，可在人物页点「🔀 合并」`);
+  }
+
+  // 2. Broken supersededBy references on observations
+  const obsIds = new Set(ledger.observations.map(o => o?.id).filter(Boolean));
+  let fixedSuperseded = 0;
+  for (const obs of ledger.observations) {
+    if (obs && obs.supersededBy && !/^floor_\d+$/.test(String(obs.supersededBy)) && !obsIds.has(obs.supersededBy)) {
+      delete obs.supersededBy;
+      delete obs.supersededFloor;
+      fixedSuperseded++;
+    }
+  }
+  if (fixedSuperseded > 0) repairs.push(`修复 ${fixedSuperseded} 条断链 supersededBy 标记`);
+
+  // 3. Relations missing IDs
+  let fixedRelIds = 0;
+  for (const rel of ledger.relations) {
+    if (rel && typeof rel === 'object' && !rel.id) {
+      rel.id = generateShortUid('rel');
+      fixedRelIds++;
+    }
+  }
+  if (fixedRelIds > 0) repairs.push(`为 ${fixedRelIds} 条手动关系补全唯一 ID`);
+
+  // 4. Orphan embeddingIndex entries
+  if (ledger.embeddingIndex && typeof ledger.embeddingIndex === 'object') {
+    const validIds = new Set(obsIds);
+    for (const ep of ledger.epochs) if (ep?.id) validIds.add(ep.id);
+    for (const th of ledger.threads) if (th?.id) validIds.add(th.id);
+    let prunedVecs = 0;
+    for (const k of Object.keys(ledger.embeddingIndex)) {
+      if (k !== '_meta' && !validIds.has(k)) {
+        delete ledger.embeddingIndex[k];
+        prunedVecs++;
+      }
+    }
+    if (prunedVecs > 0) repairs.push(`清理 ${prunedVecs} 条孤儿向量缓存`);
+  }
+
+  // 5. Out-of-range lastReflectorFloor
+  const maxFloor = Number.isFinite(ledger.lastArchivedFloor) ? ledger.lastArchivedFloor : -1;
+  if (Number.isFinite(ledger.lastReflectorFloor) && ledger.lastReflectorFloor > maxFloor) {
+    ledger.lastReflectorFloor = maxFloor;
+    repairs.push(`修正越界反思水位线 lastReflectorFloor → #${maxFloor}楼`);
+  }
+
+  if (repairs.length > 0) {
+    ledger.staticPrefixSnapshot = null;
+    ledger.updatedAt = Date.now();
+  }
+  return { ok: true, repairedCount: repairs.length, repairs, warnings };
 }

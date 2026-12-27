@@ -8,6 +8,8 @@
 
 import { cleanChatRange, cleanFloorText, loadNativeRegexEngine, stripLeakedMarkupTags, collectSafeHostStripScripts } from './src/regex-cleaner.js';
 import { createDiagnosticLogger } from './src/diag-logger.js';
+import { lintGeneratedReply } from './src/consistency-linter.js';
+import { scanMarkupBlocks, classifyScannedBlocks, mergeBlockRules } from './src/block-classifier.js';
 import { computeLedgerContextPlan } from './src/context-plan.js';
 import { buildRelationGraphView } from './src/relation-graph.js';
 import { createStorageAdapter } from './src/storage-adapter.js';
@@ -24,6 +26,7 @@ import {
   upsertCustomTableRow,
   applyPeerLifecycleTransitions,
   deleteObservationQuote,
+  diagnoseAndRepairLedger,
 } from './src/ledger-store.js';
 import { detectMVUEnvironment, computeMvuDeltas } from './src/mvu-bridge.js';
 import { callSecondaryLLM, fetchAvailableModels, setLlmDebugHook } from './src/llm-agents.js';
@@ -144,6 +147,7 @@ function createDefaultSettingsV2() {
     rawFloorRecallMaxFloors: 2,
     rawFloorRecallMaxChars: 18000,
     consistencyLinterEnabled: true,
+    antiSlopEnabled: true,
     voiceAnchorsEnabled: true,
     apiConfig: {
       channel: 'direct', // 'direct' | 'profile'
@@ -340,6 +344,7 @@ export function createArcLedgerController({
     updateInfo: null, // { checkedAt, isUpToDate, hasUpdate, justUpdated, currentCommitHash, currentBranchName, remoteUrl, extensionName, error }
     recallInFlight: false,
     lastErrorSummary: null,
+    postDriftAlerts: [],
   };
 
   let lastCompiledSnapshot = {
@@ -626,6 +631,7 @@ export function createArcLedgerController({
       useNativeRegex: Boolean(settings.useNativeRegex),
       nativeRegex: settings.useNativeRegex ? nativeRegexEngine : null,
       autoBorrowHostStripRegex: borrow,
+      blockRules: Array.isArray(activeLedger?.blockRules) ? activeLedger.blockRules : [],
       hostStripScripts: borrow ? collectSafeHostStripScripts(getContext()) : [],
       enableFallbackStrip: settings.enableFallbackStrip !== false,
       customStripPatterns: Array.isArray(settings.customRegexPatterns) ? settings.customRegexPatterns : [],
@@ -1742,6 +1748,7 @@ export function createArcLedgerController({
           dynamicMinFloor: fastPlan.dynamicMinFloor,
           enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
           enableConsistencyLinter: settings.consistencyLinterEnabled !== false,
+          enableAntiSlop: settings.antiSlopEnabled !== false,
           enableVoiceAnchors: settings.voiceAnchorsEnabled !== false,
           rawRecallMaxFloors: settings.rawFloorRecallMaxFloors ?? 2,
           rawRecallMaxChars: settings.rawFloorRecallMaxChars ?? 18000,
@@ -1992,6 +1999,7 @@ export function createArcLedgerController({
         dynamicMinFloor: contextPlan.dynamicMinFloor,
         enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
         enableConsistencyLinter: settings.consistencyLinterEnabled !== false,
+          enableAntiSlop: settings.antiSlopEnabled !== false,
         enableVoiceAnchors: settings.voiceAnchorsEnabled !== false,
         rawRecallMaxFloors: settings.rawFloorRecallMaxFloors ?? 2,
         rawRecallMaxChars: settings.rawFloorRecallMaxChars ?? 18000,
@@ -3176,6 +3184,17 @@ export function createArcLedgerController({
       if (runtimeStatus.sleeping || !activeLedger) return null;
     }
     await refreshMvuMirror(ctx, activeLedger);
+    const latestMsg = ctx.chat[ctx.chat.length - 1];
+    if (latestMsg && !latestMsg.is_user && settings.consistencyLinterEnabled !== false) {
+      const rawReply = String(latestMsg.mes ?? (Array.isArray(latestMsg.swipes) ? latestMsg.swipes[latestMsg.swipe_id ?? 0] : '') ?? '');
+      const driftAlerts = lintGeneratedReply({ ledger: activeLedger, replyText: rawReply, currentFloor: ctx.chat.length - 1 });
+      runtimeStatus.postDriftAlerts = driftAlerts;
+      if (driftAlerts.length > 0) {
+        diagLogger.log('turn', 'post_generation_drift_alert', { floor: ctx.chat.length - 1, alerts: driftAlerts.map(a => a.message) }, { level: 'warn' });
+      }
+    } else {
+      runtimeStatus.postDriftAlerts = [];
+    }
     const water = await syncWaterlineNow();
     if (!water) return null;
     maybeScheduleAutoArchive(ctx, ctx.chat, water);
@@ -3205,6 +3224,43 @@ export function createArcLedgerController({
     getVisibleErrors,
     clearVisibleErrors,
     dismissDirtyBanner,
+    dismissPostDriftAlerts: () => { runtimeStatus.postDriftAlerts = []; emitStatusChange(); },
+    scanAndClassifyBlocks: async () => {
+      const ctx = getContext();
+      if (!activeLedger || !ctx || !Array.isArray(ctx.chat)) return { ok: false, rules: [], error: '当前无活跃对话' };
+      const sampleTexts = ctx.chat.slice(-20).map(m => String(m?.mes ?? (Array.isArray(m?.swipes) ? m.swipes[m.swipe_id ?? 0] : '') ?? '')).filter(Boolean);
+      const scanned = scanMarkupBlocks(sampleTexts);
+      const apiCfg = getEffectiveApiConfig('write');
+      const nextRules = await classifyScannedBlocks({
+        scannedBlocks: scanned,
+        existingRules: activeLedger.blockRules || [],
+        apiConfig: isApiConfigured(apiCfg) ? apiCfg : null,
+      });
+      activeLedger.blockRules = nextRules;
+      activeLedger.staticPrefixSnapshot = null;
+      activeLedger.updatedAt = Date.now();
+      await persistLedger(activeLedger, { immediate: true });
+      emitStatusChange();
+      return { ok: true, scannedCount: scanned.length, rules: nextRules };
+    },
+    updateBlockRule: async (key, role) => {
+      if (!activeLedger || !key) return { ok: false };
+      activeLedger.blockRules = mergeBlockRules(activeLedger.blockRules || [], [{ key, role, fromUser: true }]);
+      activeLedger.staticPrefixSnapshot = null;
+      activeLedger.updatedAt = Date.now();
+      await persistLedger(activeLedger, { immediate: true });
+      emitStatusChange();
+      return { ok: true, rules: activeLedger.blockRules };
+    },
+    deleteBlockRule: async (key) => {
+      if (!activeLedger || !key) return { ok: false };
+      activeLedger.blockRules = (activeLedger.blockRules || []).filter(r => r && r.key !== key);
+      activeLedger.staticPrefixSnapshot = null;
+      activeLedger.updatedAt = Date.now();
+      await persistLedger(activeLedger, { immediate: true });
+      emitStatusChange();
+      return { ok: true, rules: activeLedger.blockRules };
+    },
     getLastCompiledSnapshot,
     onChatChanged,
     onGenerateInterceptor,
@@ -3433,6 +3489,46 @@ export function createArcLedgerController({
         ledger: clone,
       };
     },
+    importFullLedger: async (rawPayload) => {
+      try {
+        const parsed = typeof rawPayload === 'string' ? JSON.parse(rawPayload) : rawPayload;
+        const candidate = parsed?.ledger && typeof parsed.ledger === 'object' ? parsed.ledger : parsed;
+        if (!candidate || typeof candidate !== 'object' || (!Array.isArray(candidate.observations) && !candidate.peers)) {
+          return { ok: false, error: '无效的账本 JSON 结构（缺少 observations 或 peers）' };
+        }
+        const imported = JSON.parse(JSON.stringify(candidate));
+        if (activeLedger?.ledgerId) imported.ledgerId = activeLedger.ledgerId;
+        if (activeLedger?.boundChatId) imported.boundChatId = activeLedger.boundChatId;
+        imported.staticPrefixSnapshot = null;
+        imported.updatedAt = Date.now();
+        const report = diagnoseAndRepairLedger(imported);
+        activeLedger = imported;
+        lastRecallCache = null;
+        await persistLedger(activeLedger, { force: true });
+        await refreshStaticPrefix();
+        emitStatusChange();
+        return {
+          ok: true,
+          report,
+          obsCount: Array.isArray(activeLedger.observations) ? activeLedger.observations.length : 0,
+          peerCount: Object.keys(activeLedger.peers || {}).length,
+        };
+      } catch (err) {
+        return { ok: false, error: err?.message || String(err) };
+      }
+    },
+    runLedgerHealthRepair: async () => {
+      if (!activeLedger) return { ok: false, error: '当前无活跃账本' };
+      const report = diagnoseAndRepairLedger(activeLedger);
+      if ((report.repairedCount || 0) > 0) {
+        activeLedger.staticPrefixSnapshot = null;
+        activeLedger.updatedAt = Date.now();
+        await persistLedger(activeLedger, { force: true });
+        await refreshStaticPrefix();
+      }
+      emitStatusChange();
+      return { ok: true, report };
+    },
     abortCurrentRecall,
     resolveConflict,
     purgeLegacyMetadata,
@@ -3458,7 +3554,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261227-6';
+  const UI_BUILD_ID = '20261227-7';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -3467,6 +3563,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     'assets/ui-banner-ivory.jpg',
     'assets/ui-banner-midnight.jpg',
     'assets/ui-banner-sakura.jpg',
+    'src/anti-slop.js',
+    'src/block-classifier.js',
     'src/compiler.js',
     'src/consistency-linter.js',
     'src/context-plan.js',

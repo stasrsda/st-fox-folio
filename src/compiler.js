@@ -26,6 +26,7 @@ import {
 import { cleanFloorText } from './regex-cleaner.js';
 import { recordObservationRecalls } from './ledger-store.js';
 import { runConsistencyLinter } from './consistency-linter.js';
+import { detectRecentRepetition } from './anti-slop.js';
 
 export const BUDGET_PRESETS = Object.freeze({
   light: 6000,
@@ -293,8 +294,10 @@ function formatActivePeerLine(peer, ledger = null, currentFloor = null) {
     ? ` | 外貌体态:${String(peer.appearance).trim().slice(0, 240)}`
     : '';
   const summaryText = peer.summary ? ` | 简述:${peer.summary}` : '';
+  const goalsText = Array.isArray(peer.goals) && peer.goals.length > 0 ? ` | 核心诉求:${peer.goals.slice(0, 2).join('；')}` : '';
+  const redLinesText = Array.isArray(peer.redLines) && peer.redLines.length > 0 ? ` | 底线忌讳:${peer.redLines.slice(0, 2).join('；')}` : '';
   const mindsetText = formatSpotlightMindsetSegment(peer, ledger, currentFloor);
-  return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${locText}${appearanceText}${summaryText}${mindsetText}`;
+  return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${locText}${appearanceText}${summaryText}${goalsText}${redLinesText}${mindsetText}`;
 }
 
 function formatRelationLine(ledger, rel, { includeSharedHabits = true, surfaceOnly = false } = {}) {
@@ -533,8 +536,20 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     candidates.push({ priority: 0, subPriority: 0, orderIndex: orderSeq++, section: 'overrides', text });
   }
 
-  // Priority 1: Epochs skeleton
-  const epochs = Array.isArray(safeLedger.epochs) ? [...safeLedger.epochs] : [];
+  // Priority 1: Sagas (folded macro-volumes) + active unfolded Epochs skeleton
+  const sagas = Array.isArray(safeLedger.sagas) ? [...safeLedger.sagas] : [];
+  sagas.sort((a, b) => (a?.startFloor ?? 0) - (b?.startFloor ?? 0));
+  for (const sg of sagas) {
+    if (!sg || typeof sg !== 'object') continue;
+    const extras = [
+      Array.isArray(sg.keyTurns) && sg.keyTurns.length > 0 ? `关键转折:${sg.keyTurns.join('、')}` : '',
+      Array.isArray(sg.consequences) && sg.consequences.length > 0 ? `后续影响:${sg.consequences.join('、')}` : '',
+    ].filter(Boolean).join(' | ');
+    const text = `- [大卷:${sg.id || 'saga'}|#${sg.startFloor ?? 0}~${sg.endFloor ?? 0}楼] ${sg.title || '大卷'}：${sg.summary || ''}${extras ? ` (${extras})` : ''}`;
+    candidates.push({ priority: 1, subPriority: 0, orderIndex: orderSeq++, section: 'epochs', text });
+  }
+
+  const epochs = (Array.isArray(safeLedger.epochs) ? [...safeLedger.epochs] : []).filter(ep => ep && !ep.foldedIntoSagaId);
   epochs.sort((a, b) => (a?.startFloor ?? 0) - (b?.startFloor ?? 0));
   for (const ep of epochs) {
     if (!ep || typeof ep !== 'object') continue;
@@ -543,7 +558,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
       Array.isArray(ep.consequences) && ep.consequences.length > 0 ? `后续影响:${ep.consequences.join('、')}` : '',
     ].filter(Boolean).join(' | ');
     const text = `- [${ep.id || 'ep'}|#${ep.startFloor ?? 0}~${ep.endFloor ?? 0}楼] ${ep.title || '篇章'}：${ep.summary || ''}${extras ? ` (${extras})` : ''}`;
-    candidates.push({ priority: 1, subPriority: 0, orderIndex: orderSeq++, section: 'epochs', text });
+    candidates.push({ priority: 1, subPriority: 1, orderIndex: orderSeq++, section: 'epochs', text });
   }
 
   // Priority 2 (pinned) / Priority 4 (out-of-window public active observations; ranked below core peers & world tables)
@@ -1799,6 +1814,27 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
   if (consistencyWarnings.length > 0) {
     sections.push(`【防吃设定校验】\n${consistencyWarnings.map(w => `- ${w.message}`).join('\n')}`);
   }
+  let antiSlopResult = null;
+  if (options?.enableAntiSlop === true && Array.isArray(chat) && chat.length > 0) {
+    const recentRowsForSlop = [];
+    const startIdx = Math.max(0, chat.length - 12);
+    for (let i = startIdx; i < chat.length; i++) {
+      const m = chat[i];
+      if (!m || m.is_user || (m.is_system === true && m.extra?.foxfolioAutoHidden !== true)) continue;
+      const rawText = String(m.mes ?? (Array.isArray(m.swipes) ? m.swipes[m.swipe_id ?? 0] : '') ?? '');
+      const cleaned = cleanFloorText(rawText, {
+        ...(options?.cleanerOptions || {}),
+        isUser: false,
+        nativeRegex: options?.nativeRegex || null,
+      });
+      recentRowsForSlop.push({ floor: i, isUser: false, text: cleaned.text });
+    }
+    antiSlopResult = detectRecentRepetition(recentRowsForSlop);
+    if (antiSlopResult.detected && antiSlopResult.positiveHint) {
+      sections.push(antiSlopResult.positiveHint);
+    }
+  }
+
   if (briefingLines.length > 0) {
     sections.push(`【克制情绪与伏笔简报】\n（${ANTI_RECITATION_INSTRUCTION}）\n${briefingLines.join('\n')}`);
   }

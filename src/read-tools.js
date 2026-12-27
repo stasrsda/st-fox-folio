@@ -71,6 +71,11 @@ export const READ_TOOL_DEFINITIONS = Object.freeze([
             type: 'string',
             description: 'Optional observation frame filter (present, flashback, dream, hypothetical, ooc)',
           },
+          floorRange: {
+            type: 'array',
+            items: { type: 'integer', minimum: 0 },
+            description: 'Optional [startFloor, endFloor] inclusive floor range filter for timeline retrieval',
+          },
           types: {
             type: 'array',
             items: {
@@ -270,7 +275,24 @@ function observationMatchesFilters(ledger, obs, { includeArchived, includeSupers
   return true;
 }
 
-function formatObservationHit(obs, score, sources) {
+function formatObservationHit(obs, score, sources, causalIndex = null) {
+  let causalLinks;
+  if (causalIndex && obs?.id) {
+    const parents = (Array.isArray(obs.causedBy) ? obs.causedBy : [])
+      .map(id => causalIndex.byId.get(id))
+      .filter(Boolean)
+      .slice(0, 3)
+      .map(p => ({ id: p.id, floor: p.sourceFloor ?? null, fact: String(p.fact || '').slice(0, 90) }));
+    const children = (causalIndex.childrenById.get(obs.id) || [])
+      .slice(0, 3)
+      .map(c => ({ id: c.id, floor: c.sourceFloor ?? null, fact: String(c.fact || '').slice(0, 90) }));
+    if (parents.length > 0 || children.length > 0) {
+      causalLinks = {
+        ...(parents.length > 0 ? { causedBy: parents } : {}),
+        ...(children.length > 0 ? { ledTo: children } : {}),
+      };
+    }
+  }
   return {
     type: 'observation',
     id: obs.id,
@@ -290,6 +312,7 @@ function formatObservationHit(obs, score, sources) {
     archived: Boolean(obs.archived),
     ...(obs.supersededBy ? { supersededBy: obs.supersededBy, supersededFloor: obs.supersededFloor ?? null } : {}),
     ...(obs.epochId ? { epochId: obs.epochId } : {}),
+    ...(causalLinks ? { causalLinks } : {}),
   };
 }
 
@@ -346,14 +369,35 @@ function formatCustomTableRowHit(tableId, schema, pkValue, row, score, sources) 
 }
 
 function buildSearchRecords(ledger, options) {
-  const { includeArchived, includeSuperseded, peerMatchSet, category, frame, enabledTypes } = options;
+  const { includeArchived, includeSuperseded, peerMatchSet, category, frame, floorRange, enabledTypes } = options;
   const eligibleRecords = new Map();
   const hasObsOnlyFilter = Boolean(category || frame);
+  const allObsList = Array.isArray(ledger?.observations) ? ledger.observations : [];
+  const causalIndex = { byId: new Map(), childrenById: new Map() };
+  for (const o of allObsList) {
+    if (o && typeof o === 'object' && o.id) causalIndex.byId.set(o.id, o);
+  }
+  for (const o of allObsList) {
+    if (!o || typeof o !== 'object' || !o.id || !Array.isArray(o.causedBy)) continue;
+    for (const parentId of o.causedBy) {
+      if (!parentId || !causalIndex.byId.has(parentId)) continue;
+      if (!causalIndex.childrenById.has(parentId)) causalIndex.childrenById.set(parentId, []);
+      causalIndex.childrenById.get(parentId).push(o);
+    }
+  }
+  const hasFloorRange = Array.isArray(floorRange) && floorRange.length >= 2 &&
+    Number.isFinite(Number(floorRange[0])) && Number.isFinite(Number(floorRange[1]));
+  const rangeStart = hasFloorRange ? Math.min(Number(floorRange[0]), Number(floorRange[1])) : null;
+  const rangeEnd = hasFloorRange ? Math.max(Number(floorRange[0]), Number(floorRange[1])) : null;
 
   if (enabledTypes.has('observations')) {
-    for (const obs of ledger?.observations || []) {
+    for (const obs of allObsList) {
       if (!observationMatchesFilters(ledger, obs, { includeArchived, includeSuperseded, peerMatchSet, category, frame })) {
         continue;
+      }
+      if (hasFloorRange) {
+        const sf = Number(obs.sourceFloor);
+        if (!Number.isFinite(sf) || sf < rangeStart || sf > rangeEnd) continue;
       }
       const claimTexts = (obs.claims || []).map(c => (typeof c === 'string' ? c : (c?.claim || c?.text || c?.statement || ''))).join(' ');
       const quoteTexts = (obs.verifiedQuotes || []).map(q => q?.text || '').join(' ');
@@ -369,7 +413,7 @@ function buildSearchRecords(ledger, options) {
         recency: obs.sourceFloor ?? 0,
         text,
         keywords,
-        format: (score, sources) => formatObservationHit(obs, score, sources),
+        format: (score, sources) => formatObservationHit(obs, score, sources, causalIndex),
       });
     }
   }
@@ -635,12 +679,14 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
     : ALL_SEARCH_TYPES;
   const enabledTypes = new Set(requestedTypes);
 
+  const floorRange = Array.isArray(args?.floorRange) && args.floorRange.length >= 2 ? args.floorRange : null;
   const eligibleRecords = buildSearchRecords(ledger, {
     includeArchived,
     includeSuperseded,
     peerMatchSet,
     category,
     frame,
+    floorRange,
     enabledTypes,
   });
 
@@ -1095,6 +1141,14 @@ function executeInspectEntitiesAndTables(ledger, args, { mvuMirror }) {
     relations,
     tables,
     missingTableIds,
+    ...(args?.includeWorldEvolution === true || (rawPeerIds.length === 0 && rawTableIds.length === 0)
+      ? {
+        worldEvolution: {
+          canonicalOverrides: deepClone((ledger?.worldState?.canonicalOverrides || []).filter(o => o && o.active !== false)),
+          progressClocks: deepClone(ledger?.worldState?.progressClocks || []),
+        },
+      }
+      : {}),
     ...(includeMvu ? { mvuMirror: deepClone(mvuMirror ?? ledger?.mvuMirror ?? null) } : {}),
   };
 

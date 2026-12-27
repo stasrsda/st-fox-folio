@@ -245,6 +245,7 @@ export function renderMemoryTab({
   const obsList = Array.isArray(ledger.observations) ? ledger.observations : [];
   const threadsList = Array.isArray(ledger.threads) ? ledger.threads : [];
   const epochsList = Array.isArray(ledger.epochs) ? ledger.epochs : [];
+  const sagasList = Array.isArray(ledger.sagas) ? ledger.sagas : [];
   const openThreadCount = threadsList.filter(t => ['open', 'armed'].includes(normThreadStatus(t.status))).length;
 
   const segHtml = `
@@ -257,13 +258,19 @@ export function renderMemoryTab({
         options: [
           { value: 'observations', label: '观察流', badge: String(obsList.length) },
           { value: 'threads', label: '伏笔线索', badge: openThreadCount > 0 ? String(openThreadCount) : String(threadsList.length) },
-          { value: 'epochs', label: '阶段篇章', badge: String(epochsList.length) },
+          { value: 'epochs', label: '阶段篇章', badge: String(epochsList.length + sagasList.length) },
+          { value: 'chronicle', label: '📜 编年史', badge: '' },
         ],
       })}
     </div>
   `;
 
   let bodyHtml = '';
+
+  container.querySelector('#arc-chronicle-pov')?.addEventListener('change', (e) => {
+    uiState.chroniclePov = e.target.value || 'ALL';
+    onRefresh?.({ preserveScroll: true });
+  });
 
   if (subTab === 'observations') {
     const qFloor = String(uiState.obsFloorFilter || '').trim();
@@ -416,6 +423,80 @@ export function renderMemoryTab({
           </div>`
       }
     `;
+  } else if (subTab === 'chronicle') {
+    const povPeerId = uiState.chroniclePov || 'ALL';
+    const activePeers = Object.values(ledger.peers || {}).filter(p => p && p.id !== 'user' && p.status !== 'merged');
+    const overrides = (ledger.worldState?.canonicalOverrides || []).filter(o => o && o.active !== false);
+    const milestones = obsList
+      .filter(o => o && !o.supersededBy && (o.pinned || (Number(o.salience) || 0) >= 0.75 || o.category === 'secret' || o.category === 'conflict'))
+      .sort((a, b) => (a.sourceFloor ?? 0) - (b.sourceFloor ?? 0));
+
+    const timelineItems = [];
+    for (const sg of sagasList) {
+      timelineItems.push({ floor: sg.startFloor ?? 0, kind: 'saga', title: sg.title, text: sg.summary, badge: '大卷', tone: 'accent' });
+    }
+    for (const ep of epochsList.filter(e => e && !e.foldedIntoSagaId)) {
+      timelineItems.push({ floor: ep.startFloor ?? 0, kind: 'epoch', title: `${ep.title} (#${ep.startFloor}~${ep.endFloor}楼)`, text: ep.summary, badge: '篇章', tone: 'ok' });
+    }
+    for (const ov of overrides) {
+      timelineItems.push({ floor: ov.sourceFloor ?? 0, kind: 'override', title: ov.subject || '世界既定现实', text: ov.summary, badge: '不可逆变故', tone: 'danger' });
+    }
+    for (const m of milestones) {
+      if (povPeerId === 'ALL') {
+        timelineItems.push({
+          floor: m.sourceFloor ?? 0,
+          kind: 'milestone',
+          title: m.pinned ? '置顶里程碑' : (OBS_CAT_ZH[m.category] || '关键事件'),
+          text: m.fact,
+          badge: m.pinned ? '📌 置顶' : `显著度 ${Number(m.salience || 0).toFixed(2)}`,
+          tone: m.pinned ? 'ok' : 'accent',
+          meta: `知情：${(m.knownBy || []).map(pid => displayPeerName(ledger, ctx, pid)).join('、') || '全员'}`,
+        });
+      } else {
+        const kb = Array.isArray(m.knownBy) ? m.knownBy : [];
+        const ov = m.beliefOverrides && Object.prototype.hasOwnProperty.call(m.beliefOverrides, povPeerId)
+          ? m.beliefOverrides[povPeerId]
+          : null;
+        if (kb.includes(povPeerId)) {
+          timelineItems.push({ floor: m.sourceFloor ?? 0, kind: 'known', title: '亲历 / 已知', text: m.fact, badge: '✅ 已知', tone: 'ok' });
+        } else if (ov?.content) {
+          timelineItems.push({ floor: m.sourceFloor ?? 0, kind: 'belief', title: '当前主观认知（误信）', text: ov.content, badge: '🌫️ 误信视角', tone: 'warn' });
+        } else {
+          timelineItems.push({ floor: m.sourceFloor ?? 0, kind: 'blind', title: '处于该信息之外（盲区）', text: m.fact, badge: '🙈 盲区', tone: 'muted' });
+        }
+      }
+    }
+    timelineItems.sort((a, b) => (a.floor ?? 0) - (b.floor ?? 0));
+
+    bodyHtml = `
+      <div class="arc-filter-bar">
+        <label style="display:flex;align-items:center;gap:8px;width:100%;">
+          <span style="font-size:12px;white-space:nowrap;">👁️ 叙事视角：</span>
+          <select class="arc-select" id="arc-chronicle-pov" style="flex:1;">
+            <option value="ALL" ${povPeerId === 'ALL' ? 'selected' : ''}>🌐 全局上帝视角（大卷 · 篇章 · 里程碑 · 重大变故）</option>
+            ${activePeers.map(p => `<option value="${escapeHtml(p.id)}" ${povPeerId === p.id ? 'selected' : ''}>👤 ${escapeHtml(p.name)} 视角（检验反全知：已知 / 误信 / 盲区）</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      ${timelineItems.length === 0
+        ? `<div class="arc-empty-card">暂无编年史节点（随着剧情推进，篇章、世界重大变故与高显著度里程碑会自动汇入此处）</div>`
+        : `<div class="arc-card-stack">
+            ${timelineItems.map(it => `
+              <article class="arc-record-card">
+                <div class="arc-record-head">
+                  <div class="arc-pill-row">
+                    ${renderPill(`#${it.floor}楼`, 'muted')}
+                    ${renderPill(it.badge, it.tone)}
+                    <strong>${escapeHtml(it.title)}</strong>
+                  </div>
+                </div>
+                <p class="arc-record-fact">${escapeHtml(it.text || '')}</p>
+                ${it.meta ? `<div class="arc-record-meta"><span>${escapeHtml(it.meta)}</span></div>` : ''}
+              </article>
+            `).join('')}
+          </div>`
+      }
+    `;
   } else {
     bodyHtml = `
       <div class="arc-inline-bar">
@@ -451,6 +532,11 @@ export function renderMemoryTab({
       uiState.memorySubTab = btn.dataset.memSeg || 'observations';
       onRefresh?.({ preserveScroll: false });
     });
+  });
+
+  container.querySelector('#arc-chronicle-pov')?.addEventListener('change', (e) => {
+    uiState.chroniclePov = e.target.value || 'ALL';
+    onRefresh?.({ preserveScroll: true });
   });
 
   if (subTab === 'observations') {

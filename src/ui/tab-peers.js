@@ -407,6 +407,17 @@ export function openPeerDossierModal({ peerId, controller, ctx = null, ledger = 
         <textarea class="arc-textarea" id="arc-dos-summary" rows="2">${escapeHtml(peer.summary || '')}</textarea>
       </label>
 
+      <div class="arc-form-grid">
+        <label class="arc-field">
+          <span>核心诉求 (goals · 每行一条，最多2条)</span>
+          <textarea class="arc-textarea" id="arc-dos-goals" rows="2" placeholder="角色眼下最想做成/保住的事...">${escapeHtml((Array.isArray(peer.goals) ? peer.goals : []).join('\n'))}</textarea>
+        </label>
+        <label class="arc-field">
+          <span>不可让步底线 (redLines · 每行一条，最多2条)</span>
+          <textarea class="arc-textarea" id="arc-dos-redlines" rows="2" placeholder="角色绝不妥协的底线或忌讳...">${escapeHtml((Array.isArray(peer.redLines) ? peer.redLines : []).join('\n'))}</textarea>
+        </label>
+      </div>
+
       <label class="arc-field">
         <span>外貌 / 衣着 / 体态特征 (appearance)</span>
         <textarea class="arc-textarea" id="arc-dos-appearance" rows="3" placeholder="由写档观察员自动摘录或手动填写...">${escapeHtml(peer.appearance || '')}</textarea>
@@ -526,6 +537,8 @@ export function openPeerDossierModal({ peerId, controller, ctx = null, ledger = 
         peer.role = b.querySelector('#arc-dos-role')?.value?.trim() || '';
         peer.currentMindset = b.querySelector('#arc-dos-mindset')?.value?.trim() || '';
         peer.summary = b.querySelector('#arc-dos-summary')?.value?.trim() || '';
+        peer.goals = (b.querySelector('#arc-dos-goals')?.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 2);
+        peer.redLines = (b.querySelector('#arc-dos-redlines')?.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 2);
         peer.appearance = b.querySelector('#arc-dos-appearance')?.value?.trim() || '';
 
         const wantLock = Boolean(b.querySelector('#arc-dos-lock')?.checked);

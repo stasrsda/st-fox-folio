@@ -588,12 +588,16 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
     : [];
 
   const mvuContext = {};
-  if (mvuDeltasByFloor) {
-    for (const item of batchItems) {
+  const extractedStructuredBlocksByFloor = {};
+  for (const item of batchItems) {
+    if (mvuDeltasByFloor) {
       const delta = mvuDeltasByFloor instanceof Map
         ? mvuDeltasByFloor.get(item.floor)
         : mvuDeltasByFloor[item.floor];
       if (delta !== undefined) mvuContext[item.floor] = delta;
+    }
+    if (item?.extractedBlocks) {
+      extractedStructuredBlocksByFloor[item.floor] = item.extractedBlocks;
     }
   }
 
@@ -659,6 +663,7 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
     ...(activeClocks.length > 0 ? { activeClocks } : {}),
     ...(matchedWorldbookEntries ? { matchedWorldbookEntries } : {}),
     ...(Object.keys(mvuContext).length > 0 ? { mvuDeltasByFloor: mvuContext } : {}),
+    ...(Object.keys(extractedStructuredBlocksByFloor).length > 0 ? { extractedStructuredBlocksByFloor } : {}),
   });
 }
 
@@ -1127,6 +1132,7 @@ export async function runObserverBatch({
       rawText: row.text,
       cleanText: normalizeTextForCompare(row.text),
       fingerprint: computeFingerprint(row.text),
+      ...(row.extractedBlocks ? { extractedBlocks: row.extractedBlocks } : {}),
     });
   }
 

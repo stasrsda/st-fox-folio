@@ -77,6 +77,15 @@ function renderGlobalBanners({ controller, status, ctx }) {
     `);
   }
 
+  if (Array.isArray(status.postDriftAlerts) && status.postDriftAlerts.length > 0) {
+    banners.push(`
+      <div class="arc-banner warn">
+        <span>🛡️ ${escapeHtml(status.postDriftAlerts.map(a => a.message).join('；'))}</span>
+        <button type="button" class="arc-btn arc-btn-xs" id="arc-dismiss-drift">知道了</button>
+      </div>
+    `);
+  }
+
   if (status.hasDeleteUndo) {
     banners.push(`
       <div class="arc-banner info">
@@ -298,6 +307,11 @@ export async function openWorkbenchModal({
         controller.dismissDirtyBanner();
         renderAll({ preserveScroll: true });
       });
+      bannersEl.querySelector('#arc-dismiss-drift')?.addEventListener('click', () => {
+        controller.dismissPostDriftAlerts?.();
+        onRefresh?.();
+      });
+
       bannersEl.querySelector('#arc-undo-delete')?.addEventListener('click', async () => {
         await controller.undoLastDeleteTruncate();
         showToast('↩️ 已恢复截断前账本', 'ok');
