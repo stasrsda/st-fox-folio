@@ -2072,6 +2072,7 @@ export function createArcLedgerController({
     const expectedChatId = ctx.chatId;
     const ledgerRef = activeLedger;
     const chatSnapshot = Array.isArray(ctx.chat) ? ctx.chat.slice() : [];
+    await autoClassifyNewBlocksFromChat(chatSnapshot, ledgerRef);
     const cleanedRows = cleanChatRange(chatSnapshot, 0, chatSnapshot.length - 1, buildCleanerOptions());
     const { skipLatestFloor } = getArchiveOptions();
     const water = syncWaterlineWithChat(ledgerRef, cleanedRows, { skipLatestFloor });
@@ -2442,6 +2443,30 @@ export function createArcLedgerController({
     return { recommended: 'ready', chatLen, pendingCount, tableCount, archivedFloor, abnormalPending };
   }
 
+  async function autoClassifyNewBlocksFromChat(chatRows, ledgerRef, { signal = null } = {}) {
+    if (!ledgerRef || !Array.isArray(chatRows) || chatRows.length === 0) return [];
+    const sampleTexts = chatRows
+      .slice(-20)
+      .map(m => String(m?.mes ?? (Array.isArray(m?.swipes) ? m.swipes[m.swipe_id ?? 0] : '') ?? ''))
+      .filter(Boolean);
+    if (sampleTexts.length === 0) return ledgerRef.blockRules || [];
+    const scanned = scanMarkupBlocks(sampleTexts);
+    if (scanned.length === 0) return ledgerRef.blockRules || [];
+    const existingKeys = new Set((ledgerRef.blockRules || []).map(r => r?.key).filter(Boolean));
+    const unseen = scanned.filter(b => !existingKeys.has(b.key));
+    if (unseen.length === 0) return ledgerRef.blockRules || [];
+    const apiCfg = getEffectiveApiConfig('write');
+    const nextRules = await classifyScannedBlocks({
+      scannedBlocks: unseen,
+      existingRules: ledgerRef.blockRules || [],
+      apiConfig: isApiConfigured(apiCfg) ? apiCfg : null,
+      signal,
+    });
+    ledgerRef.blockRules = nextRules;
+    ledgerRef.updatedAt = Date.now();
+    return nextRules;
+  }
+
   async function runOneClickSetup({ mode = 'auto', batchSize = 20, onProgress = null } = {}) {
     if (runtimeStatus.oneClickRunning || backfillRunning) {
       return { ok: false, error: '已有初始化或补档任务在运行中，请稍候。' };
@@ -2510,6 +2535,12 @@ export function createArcLedgerController({
         autoRefreshStaticPrefix: true,
       });
       await syncWaterlineNow();
+      if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
+      try {
+        await autoClassifyNewBlocksFromChat(Array.isArray(ctx.chat) ? ctx.chat : [], ledgerRef);
+      } catch {
+        // Non-fatal: block classification failure never blocks setup
+      }
       if (isStale()) return { ok: false, stale: true, error: '聊天已切换，一键流程已取消。' };
 
       // Step 2: Bootstrap card schemas & initial seeds if missing
