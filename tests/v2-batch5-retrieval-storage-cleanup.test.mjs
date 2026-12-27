@@ -85,6 +85,19 @@ describe('Batch 5: PPR Speed, Embedding/Reranker/Storage Hardening, & Regex Safe
     const hits = await emb.searchTopK('正向相关', store2, { topK: 5 });
     assert.equal(hits.length, 1);
     assert.equal(hits[0].id, 'obs_keep');
+
+    // Legacy pre-20261224-10 store WITHOUT _meta (e.g. old Qwen 8-dim vectors) auto-rebuilds when a new floor archives with BGE 4-dim!
+    const legacyQwenStore = {
+      obs_keep: { vec: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], textHash: store2.obs_keep.textHash },
+    };
+    const rebuilt = await emb.indexRecords(
+      [{ id: 'obs_keep', text: '正向相关事件' }, { id: 'obs_new_floor', text: '新归档楼层事件' }],
+      { existingStore: legacyQwenStore },
+    );
+    assert.equal(rebuilt.obs_keep.vec.length, 4, 'legacy 8-dim vector must be auto-rebuilt to 4-dim when BGE returns 4-dim');
+    assert.equal(rebuilt.obs_new_floor.vec.length, 4);
+    assert.equal(rebuilt._meta?.model, 'bge-m3');
+    assert.equal(rebuilt._meta?.dim, 4);
   });
 
   it('3. Reranker handles AbortSignal cleanly without TypeError, and search_ledger does not clobber Cross-Encoder with Decision Router (Review Focus #3)', async () => {

@@ -517,6 +517,27 @@ export function openApiSlotModal({
           </div>
         ` : ''}
 
+        ${slotId === 'embedding' ? (() => {
+          const activeLedger = controller.getActiveLedger?.();
+          const embStore = activeLedger?.embeddingIndex && typeof activeLedger.embeddingIndex === 'object'
+            ? activeLedger.embeddingIndex
+            : {};
+          const vecCount = Object.keys(embStore).filter(k => k !== '_meta').length;
+          const meta = embStore._meta;
+          const metaDesc = meta?.model
+            ? `${meta.model}${meta.dim ? ` · ${meta.dim}维` : ''}`
+            : (vecCount > 0 ? '旧版未标记模型（下次归档将自动重建）' : '尚未建立向量缓存');
+          return `
+            <div class="arc-sheet-row">
+              <div class="arc-sheet-row-info">
+                <strong>本卡向量缓存（${vecCount} 条）</strong>
+                <small>${escapeHtml(metaDesc)}</small>
+              </div>
+              <button type="button" class="arc-btn arc-btn-sm danger-ghost" id="arc-slot-clear-emb-btn" ${vecCount === 0 ? 'disabled' : ''}>🧹 清空向量</button>
+            </div>
+          `;
+        })() : ''}
+
         ${slotId === 'decision' ? `
           <div class="arc-sheet-row">
             <div class="arc-sheet-row-info">
@@ -770,6 +791,25 @@ export function openApiSlotModal({
           formVals.model = picked;
           const mInput = body.querySelector('#arc-slot-model');
           if (mInput) mInput.value = picked;
+        });
+
+        body.querySelector('#arc-slot-clear-emb-btn')?.addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          try {
+            const res = await controller.clearEmbeddingIndex?.();
+            if (res?.ok) {
+              statusMsg = `🧹 已清空本卡 ${res.cleared} 条向量缓存，下次归档或补档将按当前模型重建`;
+              showToast(`已清空 ${res.cleared} 条向量缓存`, 'ok');
+            } else {
+              statusMsg = `❌ 清空失败：${res?.error || '未知错误'}`;
+            }
+          } catch (err) {
+            statusMsg = `❌ 清空异常：${err?.message || err}`;
+          } finally {
+            sheet.setBody(buildBodyHtml());
+            bindBody();
+          }
         });
 
         body.querySelector('#arc-slot-fetch-models')?.addEventListener('click', async (e) => {

@@ -3188,6 +3188,18 @@ export function createArcLedgerController({
     runBackfill,
     runManualReflector,
     runManualEpochCompaction,
+    clearEmbeddingIndex: async () => {
+      if (!activeLedger) return { ok: false, cleared: 0, error: '当前无活跃账本' };
+      const prevIdx = activeLedger.embeddingIndex && typeof activeLedger.embeddingIndex === 'object'
+        ? activeLedger.embeddingIndex
+        : {};
+      const cleared = Object.keys(prevIdx).filter(k => k !== '_meta').length;
+      activeLedger.embeddingIndex = {};
+      activeLedger.updatedAt = Date.now();
+      await persistLedger(activeLedger, { immediate: true, skipAutoRefresh: true });
+      emitStatusChange();
+      return { ok: true, cleared };
+    },
     runKnotCleanup: async ({ onProgress } = {}) => {
       if (!activeLedger) return { ok: false, error: '当前无活跃账本' };
       const apiCfg = [getEffectiveApiConfig('reflect'), getEffectiveApiConfig('write'), getEffectiveApiConfig('read')]
@@ -3356,7 +3368,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261224-10';
+  const UI_BUILD_ID = '20261227-1';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

@@ -319,6 +319,7 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
 
       // Build GC-clean store containing only active record IDs
       const store = {};
+      const keptRecordsById = new Map();
       const pending = [];
       let detectedDim = Number.isFinite(prevMeta?.dim) ? prevMeta.dim : null;
 
@@ -332,6 +333,7 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
         const existing = prevStore[id];
         if (existing && existing.textHash === textHash && isValidVector(existing.vec)) {
           store[id] = existing;
+          keptRecordsById.set(id, { id, text, textHash });
           if (!detectedDim) detectedDim = existing.vec.length;
           continue;
         }
@@ -343,15 +345,16 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
         return store;
       }
 
-      for (let i = 0; i < pending.length; i += EMBED_BATCH_SIZE) {
+      for (let i = 0; i < pending.length;) {
         const chunk = pending.slice(i, i + EMBED_BATCH_SIZE);
+        i += chunk.length;
         const batchRes = await embedBatch(
           chunk.map(item => item.text),
           {
             isBackfill,
             signal,
             buildFallback: (diag, extra) =>
-              attachNonEnumerableMeta(cloneExistingStore(prevStore), {
+              attachNonEnumerableMeta(cloneExistingStore(existingStore), {
                 fallback: true,
                 error: diag,
                 aborted: extra?.aborted,
@@ -363,7 +366,22 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
         }
         chunk.forEach((item, idx) => {
           const vec = batchRes.vectors[idx];
-          if (Array.isArray(vec) && vec.length > 0 && !detectedDim) detectedDim = vec.length;
+          if (Array.isArray(vec) && vec.length > 0) {
+            if (detectedDim && vec.length !== detectedDim) {
+              // Dimension changed at runtime (e.g. legacy Qwen -> BGE): drop incompatible kept vectors & queue rebuild
+              for (const k of Object.keys(store)) {
+                if (k !== '_meta' && store[k]?.vec?.length !== vec.length) {
+                  delete store[k];
+                  const keptRec = keptRecordsById.get(k);
+                  if (keptRec) {
+                    pending.push(keptRec);
+                    keptRecordsById.delete(k);
+                  }
+                }
+              }
+            }
+            detectedDim = vec.length;
+          }
           store[item.id] = {
             vec,
             textHash: item.textHash,
