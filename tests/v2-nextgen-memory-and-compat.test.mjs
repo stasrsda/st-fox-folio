@@ -701,7 +701,7 @@ test('Voice Anchors: retroactive multi-character card speaker attribution & User
     mode: 'pure_wide_prefix',
     options: { userName: '白泽', enableVoiceAnchors: true },
   });
-  assert.ok(dyn.text.includes('主角原声锚点(防抢话OOC参考)：'), 'must inject user voice anchors in @D1');
+  assert.ok(dyn.text.includes('主角过往语态示例：'), 'must inject user voice anchors in @D1');
   assert.ok(dyn.text.includes('青布长衫，后脑微伤'), 'must include user appearance in @D1');
   assert.ok(dyn.text.includes('大明律定得明白'), 'must include retroactively attributed NPC voice anchor in @D1');
 });

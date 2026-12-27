@@ -330,6 +330,7 @@ function normalizeKnots(rawKnots, floorNum) {
       sinceFloor: k.sinceFloor !== undefined ? k.sinceFloor : floorNum,
       status: st,
       ...((k.resolvedFloor !== undefined || st === 'resolved') ? { resolvedFloor: k.resolvedFloor !== undefined ? k.resolvedFloor : floorNum } : {}),
+      ...(typeof k.resolvedReason === 'string' && k.resolvedReason.trim() ? { resolvedReason: k.resolvedReason.trim() } : {}),
       userLocked: Boolean(k.userLocked),
     });
   }
@@ -1525,6 +1526,20 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
   }
 
   recomputeLastArchivedFloor(ledger, cutoff - 1);
+  if (Number.isFinite(ledger.lastReflectorFloor) && ledger.lastReflectorFloor >= cutoff) {
+    ledger.lastReflectorFloor = Math.max(-1, cutoff - 1);
+  }
+  if (ledger.embeddingIndex && typeof ledger.embeddingIndex === 'object' && !Array.isArray(ledger.embeddingIndex)) {
+    const survivingIds = new Set();
+    for (const o of ledger.observations || []) if (o?.id) survivingIds.add(o.id);
+    for (const e of ledger.epochs || []) if (e?.id) survivingIds.add(e.id);
+    for (const t of ledger.threads || []) if (t?.id) survivingIds.add(t.id);
+    for (const k of Object.keys(ledger.embeddingIndex)) {
+      if (k !== '_meta' && !survivingIds.has(k)) {
+        delete ledger.embeddingIndex[k];
+      }
+    }
+  }
   ledger.staticPrefixSnapshot = null;
   ledger.updatedAt = Date.now();
 
@@ -1551,13 +1566,20 @@ export function restoreLastDeleteUndo(ledger) {
   return true;
 }
 
-export function syncWaterlineWithChat(ledger, cleanedChatRows = [], { skipLatestFloor = true } = {}) {
+export function syncWaterlineWithChat(ledger, cleanedChatRows = [], { skipLatestFloor = true, chatLength: explicitChatLength = null } = {}) {
   const rows = Array.isArray(cleanedChatRows) ? cleanedChatRows : [];
   const validFloors = rows
     .map(r => Math.floor(Number(r?.floor)))
     .filter(f => Number.isFinite(f) && f >= 0);
   const maxRowFloor = validFloors.length > 0 ? Math.max(...validFloors) : -1;
-  const chatLength = validFloors.length === 0 ? 0 : Math.max(validFloors.length, maxRowFloor + 1);
+  const inferredLength = validFloors.length === 0 ? 0 : Math.max(validFloors.length, maxRowFloor + 1);
+  const chatLength =
+    explicitChatLength !== null &&
+    explicitChatLength !== undefined &&
+    Number.isFinite(Number(explicitChatLength)) &&
+    Number(explicitChatLength) >= 0
+      ? Math.floor(Number(explicitChatLength))
+      : inferredLength;
   const eligibleFloor = getEligibleArchiveFloor(chatLength, { skipLatestFloor });
 
   const indexedFloors = Object.keys(ledger.floorIndex || {}).map(Number).filter(Number.isFinite);
@@ -1981,9 +2003,12 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
 
   // 2b. Bi-Temporal Supersedes & Misbelief Resolution
   if (allowWorldAndTables) {
-    if (Array.isArray(safeDelta.supersedes)) {
+    const rootSupersedes = Array.isArray(safeDelta.supersedes)
+    ? safeDelta.supersedes
+    : (Array.isArray(safeDelta.supersedesObsIds) ? safeDelta.supersedesObsIds : []);
+  if (rootSupersedes.length > 0) {
       const fallbackNewId = firstObsId || `floor_${floorNum}`;
-      for (const item of safeDelta.supersedes) {
+      for (const item of rootSupersedes) {
         if (typeof item === 'string' && item.trim()) {
           pendingSupersedes.push({ oldId: item.trim(), newId: fallbackNewId });
         } else if (item && typeof item === 'object') {
@@ -2385,8 +2410,15 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
     if (!promotedPeers.includes(pid)) promotedPeers.push(pid);
   }
 
-  // 7. Reflector cycle invalidates frozen static prefix snapshot
-  ledger.staticPrefixSnapshot = null;
+  // 7. Reflector cycle invalidates frozen static prefix snapshot only when domain state actually changed
+  const hasDomainMutation =
+    (Array.isArray(update?.peerReflections) && update.peerReflections.length > 0) ||
+    (Array.isArray(update?.relationUpdates) && update.relationUpdates.length > 0) ||
+    (Array.isArray(update?.threadUpdates) && update.threadUpdates.length > 0) ||
+    Boolean(update?.epoch);
+  if (hasDomainMutation) {
+    ledger.staticPrefixSnapshot = null;
+  }
   ledger.updatedAt = Date.now();
 
   return {

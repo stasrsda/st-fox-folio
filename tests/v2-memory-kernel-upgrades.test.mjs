@@ -181,8 +181,8 @@ describe('20261224-5 Memory Kernel Upgrades', () => {
       mode: 'hybrid_subagent',
     });
 
-    assert.match(compiled.text, /\[盲区\|#5楼\] 阿福\(peer_xiaosi\) 尚不知晓：.*知情者:.*苏婉.*对阿福\(peer_xiaosi\)需隐瞒\/打掩护/);
-    assert.match(compiled.text, /\[误信\|#5楼\] 阿福\(peer_xiaosi\) 误以为：主角只是落魄书生.*知情者:.*苏婉.*对阿福\(peer_xiaosi\)需维持信息差或岔开/);
+    assert.ok(!compiled.text.includes('严禁读心'), '@D1 must not emit pink-elephant 严禁读心');
+    assert.ok(compiled.text.includes('当前主观认知：') && compiled.text.includes('主角只是落魄书生'), '@D1 must emit positive subjective belief under spotlight peer');
   });
 
   it('4. applyObserverDelta extracts entityIds (even for same-floor worldUpdates) and HippoRAG 2 bipartite PPR bridges observations sharing an entity', () => {

@@ -334,7 +334,7 @@ describe('Selective knownBy-Gated Raw-Floor Story Injection (@D1)', () => {
     assert.equal(userSecretExcerpts.length, 1, 'user-known floor must be eligible');
     assert.equal(userSecretExcerpts[0].floor, 8);
     assert.ok(
-      userSecretExcerpts[0].epistemicWarning.includes('⚠️ 仅[user]知晓，[苏清寒]不知情，禁止提前获知'),
+      userSecretExcerpts[0].epistemicWarning.includes('⚠️ 仅[user]知晓，[苏清寒]处于该信息之外，请依其已知视角互动'),
       `expected explicit epistemic warning, got: ${userSecretExcerpts[0].epistemicWarning}`,
     );
     assert.ok(
@@ -352,7 +352,7 @@ describe('Selective knownBy-Gated Raw-Floor Story Injection (@D1)', () => {
     });
     assert.equal(dyn.rawExcerptCount, 1);
     assert.deepEqual(dyn.rawExcerptFloors, [8]);
-    assert.ok(dyn.text.includes('⚠️ 仅[user]知晓，[苏清寒]不知情，禁止提前获知'));
+    assert.ok(dyn.text.includes('⚠️ 仅[user]知晓，[苏清寒]处于该信息之外，请依其已知视角互动'));
     assert.ok(dyn.text.includes('赤铜密函与一枚锈迹斑斑的青铜钥匙'));
   });
 
@@ -714,7 +714,7 @@ describe('Selective knownBy-Gated Raw-Floor Story Injection (@D1)', () => {
     const f11 = excerpts.find(e => e.floor === 11);
     assert.ok(f11, 'floor 11 should still be eligible because intersection includes user');
     assert.ok(
-      f11.epistemicWarning.includes('⚠️ 仅[user]知晓，[苏清寒]不知情，禁止提前获知'),
+      f11.epistemicWarning.includes('⚠️ 仅[user]知晓，[苏清寒]处于该信息之外，请依其已知视角互动'),
       `expected intersection warning for p_su, got: ${f11.epistemicWarning}`,
     );
     assert.ok(

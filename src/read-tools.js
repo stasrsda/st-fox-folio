@@ -21,7 +21,7 @@ const DEFAULT_SEARCH_LIMIT = 12;
 const MAX_SEARCH_LIMIT = 30;
 const DEFAULT_MAX_TABLE_ROWS = 15;
 const MAX_TABLE_ROWS = 50;
-const ALL_SEARCH_TYPES = Object.freeze(['observations', 'threads', 'relations', 'customTables']);
+const ALL_SEARCH_TYPES = Object.freeze(['observations', 'epochs', 'threads', 'relations', 'customTables']);
 const ROW_META_KEYS = new Set(['sourceFloor', 'lockedFields', 'fieldLockFloors', 'userLocked', 'updatedAt']);
 
 export const READ_TOOL_DEFINITIONS = Object.freeze([
@@ -75,7 +75,7 @@ export const READ_TOOL_DEFINITIONS = Object.freeze([
             type: 'array',
             items: {
               type: 'string',
-              enum: ['observations', 'threads', 'relations', 'customTables'],
+              enum: ['observations', 'epochs', 'threads', 'relations', 'customTables'],
             },
             description: 'Optional subset of ledger record types to search',
           },
@@ -83,7 +83,7 @@ export const READ_TOOL_DEFINITIONS = Object.freeze([
             type: 'integer',
             minimum: 1,
             maximum: MAX_SEARCH_LIMIT,
-            description: 'Maximum number of hits to return (default 15, max 50)',
+            description: 'Maximum number of hits to return (default 12, max 30)',
           },
         },
         required: ['query'],
@@ -374,6 +374,37 @@ function buildSearchRecords(ledger, options) {
     }
   }
 
+  if (enabledTypes.has('epochs') && !hasObsOnlyFilter) {
+    for (const ep of ledger?.epochs || []) {
+      if (!ep || typeof ep !== 'object' || !ep.id) continue;
+      const text = [
+        ep.title || '',
+        ep.summary || '',
+        ...(Array.isArray(ep.keyTurns) ? ep.keyTurns : []),
+        ...(Array.isArray(ep.consequences) ? ep.consequences : []),
+      ].filter(Boolean).join(' ');
+      const keywords = [ep.id, ep.title || '', ...(Array.isArray(ep.keyTurns) ? ep.keyTurns : [])].filter(Boolean);
+      eligibleRecords.set(ep.id, {
+        id: ep.id,
+        recency: ep.endFloor ?? ep.startFloor ?? 0,
+        text,
+        keywords,
+        format: (score, sources) => ({
+          type: 'epoch',
+          id: ep.id,
+          startFloor: ep.startFloor ?? 0,
+          endFloor: ep.endFloor ?? 0,
+          title: ep.title || '',
+          summary: ep.summary || '',
+          keyTurns: Array.isArray(ep.keyTurns) ? ep.keyTurns : [],
+          consequences: Array.isArray(ep.consequences) ? ep.consequences : [],
+          score: Number(score.toFixed(4)),
+          sources,
+        }),
+      });
+    }
+  }
+
   if (enabledTypes.has('threads') && !hasObsOnlyFilter) {
     for (const th of ledger?.threads || []) {
       if (!th || typeof th !== 'object') continue;
@@ -588,7 +619,7 @@ function executeListMemoryIndex(ledger, chat) {
   };
 }
 
-async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter, reranker }) {
+async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter, reranker, signal }) {
   const query = typeof args?.query === 'string' ? args.query.trim() : '';
   const includeArchived = args?.includeArchived === true;
   const includeSuperseded = args?.includeSuperseded === true;
@@ -690,7 +721,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
     isPopulatedVectorStore(ledger?.embeddingIndex)
   ) {
     try {
-      const rawSemantic = await embeddingRecall.searchTopK(query, ledger.embeddingIndex, { topK: Math.max(limit * 2, 20) });
+      const rawSemantic = await embeddingRecall.searchTopK(query, ledger.embeddingIndex, { topK: Math.max(limit * 2, 20), signal });
       const semanticHits = Array.isArray(rawSemantic)
         ? rawSemantic
         : (Array.isArray(rawSemantic?.hits) ? rawSemantic.hits : []);
@@ -781,6 +812,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
         query,
         candidates: topPool,
         topN: limit,
+        signal,
       });
       if (ceRes && ceRes.applied && Array.isArray(ceRes.rankedIds) && ceRes.rankedIds.length > 0) {
         const byId = new Map(sortedCandidates.map(c => [c.id, c]));
@@ -824,10 +856,14 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
     typeof decisionRouter.rerankArchived === 'function'
   ) {
     try {
-      const snapshot = sortedCandidates.slice(0, MAX_SEARCH_LIMIT).map(c => c.rec.format(c.score, c.sources));
+      const snapshot = sortedCandidates.slice(0, MAX_SEARCH_LIMIT).map(c => ({
+        id: c.id,
+        text: c.rec.text,
+      }));
       const rerankRes = await decisionRouter.rerankArchived({
         queryText: query,
         candidates: snapshot,
+        signal,
       });
       const reranked = applyRerankResult(sortedCandidates, rerankRes);
       sortedCandidates = reranked.candidates;
@@ -1137,12 +1173,12 @@ export function createReadTools({
 
   const handlers = {
     list_memory_index: async () => executeListMemoryIndex(safeLedger, safeChat),
-    search_ledger: async args => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter, reranker }),
+    search_ledger: async (args, callOpts = {}) => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter, reranker, signal: callOpts.signal }),
     read_raw_floors: async args => executeReadRawFloors(safeChat, args, { nativeRegex, cleanerOptions }),
     inspect_entities_and_tables: async args => executeInspectEntitiesAndTables(safeLedger, args, { mvuMirror }),
   };
 
-  async function executeTool(name, rawArgs = {}) {
+  async function executeTool(name, rawArgs = {}, callOpts = {}) {
     const t0 = performance.now();
     const parsed = normalizeToolArgs(rawArgs);
     const traceArgs = parsed.ok ? parsed.args : rawArgs;
@@ -1176,7 +1212,7 @@ export function createReadTools({
     }
 
     try {
-      const { result, summary } = await handler(parsed.args);
+      const { result, summary } = await handler(parsed.args, callOpts);
       const durationMs = Math.max(0, Number((performance.now() - t0).toFixed(3)));
       emitTrace(onToolCall, {
         tool: name,

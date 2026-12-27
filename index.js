@@ -662,6 +662,13 @@ export function createArcLedgerController({
     }
   }
 
+  function abortAllInFlightWrites() {
+    for (const ctrl of inFlightWriteControllers) {
+      try { ctrl.abort(); } catch { /* ignore */ }
+    }
+    inFlightWriteControllers.clear();
+  }
+
   function abortAllInFlightOperations() {
     if (autoRefreshTimer) {
       clearTimeout(autoRefreshTimer);
@@ -1006,12 +1013,13 @@ export function createArcLedgerController({
         loaded = null;
       }
       // 2. Direct native /api/worldinfo/get fallback
-      if (!loaded && typeof fetchImpl === 'function') {
+      const doFetch = fetchImpl || globalThis?.fetch;
+      if (!loaded && typeof doFetch === 'function') {
         try {
           const headers = typeof ctx.getRequestHeaders === 'function'
             ? ctx.getRequestHeaders()
             : { 'Content-Type': 'application/json' };
-          const resp = await fetchImpl('/api/worldinfo/get', {
+          const resp = await doFetch('/api/worldinfo/get', {
             method: 'POST',
             headers,
             body: JSON.stringify({ name: bName }),
@@ -1539,8 +1547,10 @@ export function createArcLedgerController({
     runtimeStatus.pendingFloors = [];
     runtimeStatus.conflictState = null;
     lastMvuStatData = null;
+    lastCompiledSnapshot = { staticText: '', dynamicText: '', staticTokens: 0, dynamicTokens: 0, checkpointFloor: -1, updatedAt: 0 };
 
     const ctx = getContext();
+    if (ctx) clearInjectedPrompts(ctx);
     if (!ctx) {
       activeLedger = createEmptyLedger();
       activeChatId = null;
@@ -1596,9 +1606,11 @@ export function createArcLedgerController({
     activeLedger = loadedLedger;
     if (sanitizeLoadedLedger(activeLedger)) {
       await persistLedger(activeLedger, { immediate: true });
+      if (mySeq !== chatChangeSeq) return activeLedger;
     }
     runtimeStatus.hasDeleteUndo = Boolean(activeLedger.undoBuffer?.snapshot);
     await refreshMvuMirror(ctx, activeLedger);
+    if (mySeq !== chatChangeSeq) return activeLedger;
 
     syncMode3Tools(ctx, activeLedger);
     const hasLedgerContent =
@@ -1633,7 +1645,7 @@ export function createArcLedgerController({
     if (!ctx) return;
     if (checkAndApplyGroupSleep(ctx)) return;
 
-    if (!activeLedger || (ctx.chatId && activeChatId && ctx.chatId !== activeChatId)) {
+    if (!activeLedger || (ctx.chatId && ctx.chatId !== activeChatId)) {
       await onChatChanged();
       if (runtimeStatus.sleeping) return;
     }
@@ -1715,7 +1727,6 @@ export function createArcLedgerController({
       });
       const staticRes = getOrRefreshStaticPrefix(activeLedger, {
         ...fastStaticOpts,
-        ...(fastPlan.needsStaticRefresh ? { forceRefresh: true } : {}),
       });
       const dynRes = compileDynamicInjection({
         ledger: activeLedger,
@@ -1752,14 +1763,18 @@ export function createArcLedgerController({
 
     // Step 1: Sync waterline (respects skipLatestFloor setting)
     const { skipLatestFloor } = getArchiveOptions();
-    const water = syncWaterlineWithChat(activeLedger, cleanedRows, { skipLatestFloor });
+    const water = syncWaterlineWithChat(activeLedger, cleanedRows, { skipLatestFloor, chatLength: activeChat.length });
     runtimeStatus.dirtyFloors = water.dirtyFloors || [];
     runtimeStatus.pendingFloors = water.pendingFloors || [];
     if (water.dirtyFloors.length === 0) {
       runtimeStatus.dirtyBannerIgnored = false;
     }
     if (water.truncated) {
+      abortAllInFlightWrites();
+      activeLedger.sessionToken = generateShortUid('sess');
+      clearRecallCache();
       runtimeStatus.hasDeleteUndo = Boolean(activeLedger.undoBuffer?.snapshot);
+      await persistLedger(activeLedger, { immediate: true });
     }
 
     // Step 2: Schedule non-blocking async Observer if autoArchiveEnabled & pending >= archiveEveryNFloors
@@ -1810,8 +1825,10 @@ export function createArcLedgerController({
         let routerTriggered = false;
         const gateReasons = [];
 
+        currentRecallController = new AbortController();
         if (decisionRouter.isEnabled() && settings.subagentGateMode === 'auto') {
           const routingRes = await decisionRouter.evaluateTurnRouting({
+            signal: currentRecallController.signal,
             contextText: latestUserText,
             candidates: (activeLedger.threads || [])
               .filter(t => t.status === 'open' || t.status === 'armed')
@@ -1858,7 +1875,9 @@ export function createArcLedgerController({
           runtimeStatus.recallInFlight = true;
           emitStatusChange();
 
-          currentRecallController = new AbortController();
+          if (!currentRecallController || currentRecallController.signal.aborted) {
+            currentRecallController = new AbortController();
+          }
           const subRes = await runMemorySubagent({
             ledger: activeLedger,
             chat: activeChat,
@@ -3129,7 +3148,7 @@ export function createArcLedgerController({
     }
     await ensureNativeRegex();
     const cleaned = cleanChatRange(ctx.chat, 0, ctx.chat.length - 1, buildCleanerOptions());
-    const water = syncWaterlineWithChat(activeLedger, cleaned, { skipLatestFloor: getArchiveOptions().skipLatestFloor });
+    const water = syncWaterlineWithChat(activeLedger, cleaned, { skipLatestFloor: getArchiveOptions().skipLatestFloor, chatLength: ctx.chat.length });
     runtimeStatus.dirtyFloors = water.dirtyFloors || [];
     runtimeStatus.pendingFloors = water.pendingFloors || [];
     if (runtimeStatus.dirtyFloors.length === 0) {
@@ -3137,6 +3156,9 @@ export function createArcLedgerController({
     }
     runtimeStatus.hasDeleteUndo = Boolean(activeLedger.undoBuffer?.snapshot);
     if (water.truncated) {
+      abortAllInFlightWrites();
+      activeLedger.sessionToken = generateShortUid('sess');
+      clearRecallCache();
       await persistLedger(activeLedger, { immediate: true });
     }
     emitStatusChange();
@@ -3149,7 +3171,7 @@ export function createArcLedgerController({
     if (!settings.enabled || !ctx || ctx.groupId || !Array.isArray(ctx.chat) || ctx.chat.length === 0) {
       return null;
     }
-    if (!activeLedger) {
+    if (!activeLedger || (ctx.chatId && ctx.chatId !== activeChatId)) {
       await onChatChanged();
       if (runtimeStatus.sleeping || !activeLedger) return null;
     }
@@ -3204,55 +3226,80 @@ export function createArcLedgerController({
       emitStatusChange();
       return { ok: true, cleared };
     },
-    rebuildEmbeddingIndex: async ({ force = false } = {}) => {
-      if (!activeLedger) return { ok: false, indexed: 0, total: 0, error: '当前无活跃账本' };
+    rebuildEmbeddingIndex: async ({ force = false, configOverride = null } = {}) => {
+      const ledgerRef = activeLedger;
+      if (!ledgerRef) return { ok: false, indexed: 0, total: 0, error: '当前无活跃账本' };
+      const expectedSessionToken = ledgerRef.sessionToken;
       const settings = getSettings();
-      const embCfg = { ...(settings.embeddingRecallConfig || {}), enabled: true };
+      const embCfg = { ...(settings.embeddingRecallConfig || {}), ...(configOverride && typeof configOverride === 'object' ? configOverride : {}), enabled: true };
       if (!isApiConfigured(embCfg)) {
         return { ok: false, indexed: 0, total: 0, error: '请先填写 Embedding 接口地址与密钥' };
       }
-      const records = collectEmbeddingIndexRecords(activeLedger);
+      const records = collectEmbeddingIndexRecords(ledgerRef);
       if (records.length === 0) {
         return { ok: true, indexed: 0, total: 0, model: embCfg.model || '', dim: null };
       }
-      const embeddingRecall = createEmbeddingRecall(embCfg, {
-        fetchImpl,
-        onError: diag => recordVisibleError(diag),
-      });
-      const existingStore = force ? {} : (activeLedger.embeddingIndex || {});
-      const nextStore = await embeddingRecall.indexRecords(records, {
-        existingStore,
-        isBackfill: true,
-      });
-      if (nextStore?.fallback) {
-        const msg = nextStore?.error?.message || '向量提取失败';
-        return { ok: false, indexed: 0, total: records.length, error: msg };
+      const ctrl = new AbortController();
+      inFlightWriteControllers.add(ctrl);
+      try {
+        const embeddingRecall = createEmbeddingRecall(embCfg, {
+          fetchImpl,
+          onError: diag => recordVisibleError(diag),
+        });
+        const existingStore = force ? {} : (ledgerRef.embeddingIndex || {});
+        const nextStore = await embeddingRecall.indexRecords(records, {
+          existingStore,
+          isBackfill: true,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted || ledgerRef !== activeLedger || ledgerRef.sessionToken !== expectedSessionToken) {
+          return { ok: false, aborted: true, indexed: 0, total: records.length, error: '会话已切换或任务已中止' };
+        }
+        if (nextStore?.fallback) {
+          const msg = nextStore?.error?.message || '向量提取失败';
+          return { ok: false, indexed: 0, total: records.length, error: msg };
+        }
+        if (nextStore && typeof nextStore === 'object') {
+          ledgerRef.embeddingIndex = nextStore;
+          ledgerRef.updatedAt = Date.now();
+          await persistLedger(ledgerRef, { immediate: true, skipAutoRefresh: true });
+          emitStatusChange();
+        }
+        const indexed = Object.keys(nextStore || {}).filter(k => k !== '_meta').length;
+        return {
+          ok: true,
+          indexed,
+          total: records.length,
+          model: nextStore?._meta?.model || embCfg.model || '',
+          dim: nextStore?._meta?.dim || null,
+        };
+      } finally {
+        inFlightWriteControllers.delete(ctrl);
       }
-      if (nextStore && typeof nextStore === 'object') {
-        activeLedger.embeddingIndex = nextStore;
-        activeLedger.updatedAt = Date.now();
-        await persistLedger(activeLedger, { immediate: true, skipAutoRefresh: true });
-        emitStatusChange();
-      }
-      const indexed = Object.keys(nextStore || {}).filter(k => k !== '_meta').length;
-      return {
-        ok: true,
-        indexed,
-        total: records.length,
-        model: nextStore?._meta?.model || embCfg.model || '',
-        dim: nextStore?._meta?.dim || null,
-      };
     },
     runKnotCleanup: async ({ onProgress } = {}) => {
-      if (!activeLedger) return { ok: false, error: '当前无活跃账本' };
+      const ledgerRef = activeLedger;
+      if (!ledgerRef) return { ok: false, error: '当前无活跃账本' };
+      const expectedSessionToken = ledgerRef.sessionToken;
       const apiCfg = [getEffectiveApiConfig('reflect'), getEffectiveApiConfig('write'), getEffectiveApiConfig('read')]
         .find(cfg => isApiConfigured(cfg));
       if (!apiCfg) return { ok: false, error: '请先配置至少一个可用的模型 API' };
-      const res = await runKnotCleanupBatch({ ledger: activeLedger, apiConfig: apiCfg, onProgress });
-      if (res.resolved > 0 || res.merged > 0 || res.dropped > 0) {
-        await persistLedger(activeLedger);
+      const ctrl = new AbortController();
+      inFlightWriteControllers.add(ctrl);
+      try {
+        const res = await runKnotCleanupBatch({ ledger: ledgerRef, apiConfig: apiCfg, expectedSessionToken, signal: ctrl.signal, onProgress });
+        if (ctrl.signal.aborted || ledgerRef !== activeLedger || ledgerRef.sessionToken !== expectedSessionToken) {
+          return { ok: false, aborted: true, error: '会话已切换或任务已中止' };
+        }
+        if (res.resolved > 0 || res.merged > 0 || res.dropped > 0) {
+          ledgerRef.staticPrefixSnapshot = null;
+          ledgerRef.updatedAt = Date.now();
+          await persistLedger(ledgerRef);
+        }
+        return res;
+      } finally {
+        inFlightWriteControllers.delete(ctrl);
       }
-      return res;
     },
     pauseBackfill,
     resumeBackfill,
@@ -3389,7 +3436,7 @@ export function createArcLedgerController({
     abortCurrentRecall,
     resolveConflict,
     purgeLegacyMetadata,
-    saveActiveLedger: (opts = {}) => persistLedger(activeLedger, opts),
+    saveActiveLedger: (opts = {}) => { if (activeLedger && opts?.skipStaticInvalidation !== true) { activeLedger.staticPrefixSnapshot = null; activeLedger.updatedAt = Date.now(); } return persistLedger(activeLedger, opts); },
     testSlotConnection,
     fetchSlotModels,
     runHostSelfCheck,
@@ -3411,7 +3458,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261227-5';
+  const UI_BUILD_ID = '20261227-6';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

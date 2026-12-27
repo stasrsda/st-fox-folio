@@ -817,6 +817,18 @@ export function openApiSlotModal({
           }
         });
 
+  const snapshotLiveSlotSettings = () => {
+    const s = controller.getSettings();
+    const clone = (o) => (o && typeof o === 'object' ? JSON.parse(JSON.stringify(o)) : {});
+    if (slotId === 'main') return { apiConfig: clone(s.apiConfig) };
+    if (slotId === 'observer') return { autoArchiveEnabled: s.autoArchiveEnabled !== false, observerApiConfig: clone(s.observerApiConfig) };
+    if (slotId === 'reflector') return { reflectorEnabled: s.reflectorEnabled !== false, reflectorApiConfig: clone(s.reflectorApiConfig) };
+    if (slotId === 'epoch') return { epochCompactionEnabled: s.epochCompactionEnabled !== false, epochApiConfig: clone(s.epochApiConfig) };
+    if (slotId === 'decision') return { decisionRouterConfig: clone(s.decisionRouterConfig) };
+    if (slotId === 'embedding') return { embeddingRecallConfig: clone(s.embeddingRecallConfig) };
+    return { rerankerConfig: clone(s.rerankerConfig) };
+  };
+
         body.querySelector('#arc-slot-rebuild-emb-btn')?.addEventListener('click', async (e) => {
           const btn = e.currentTarget;
           readCurrentInputs(body);
@@ -829,7 +841,7 @@ export function openApiSlotModal({
             }
             return;
           }
-          const prevBeforeRebuild = controller.getSettings();
+          const prevSlotSnapshot = snapshotLiveSlotSettings();
           controller.updateSettings(buildPatch({ forProbeOnly: true }));
           btn.disabled = true;
           statusMsg = '⏳ 正在为本卡所有观察/篇章/伏笔提取向量，请稍候...';
@@ -849,12 +861,7 @@ export function openApiSlotModal({
           } catch (err) {
             statusMsg = `❌ 提取异常：${err?.message || err}`;
           } finally {
-            controller.updateSettings({
-              embeddingRecallConfig: {
-                ...controller.getSettings().embeddingRecallConfig,
-                enabled: Boolean(prevBeforeRebuild.embeddingRecallConfig?.enabled),
-              },
-            });
+            controller.updateSettings(prevSlotSnapshot);
             sheet.setBody(buildBodyHtml());
             bindBody();
           }
@@ -863,6 +870,7 @@ export function openApiSlotModal({
         body.querySelector('#arc-slot-fetch-models')?.addEventListener('click', async (e) => {
           const btn = e.currentTarget;
           readCurrentInputs(body);
+          const prevSlotSnapshot = snapshotLiveSlotSettings();
           controller.updateSettings(buildPatch({ forProbeOnly: true }));
           btn.disabled = true;
           statusMsg = '⏳ 正在拉取可用模型列表...';
@@ -885,6 +893,7 @@ export function openApiSlotModal({
           } catch (err) {
             statusMsg = `❌ 拉取异常：${err?.message || err}`;
           } finally {
+            controller.updateSettings(prevSlotSnapshot);
             sheet.setBody(buildBodyHtml());
             bindBody();
           }
@@ -900,7 +909,7 @@ export function openApiSlotModal({
       sheet.footerEl?.querySelector('#arc-slot-test-btn')?.addEventListener('click', async (e) => {
         const btn = e.currentTarget;
         readCurrentInputs(sheet.bodyEl);
-        const prevBeforeProbe = controller.getSettings();
+        const prevSlotSnapshot = snapshotLiveSlotSettings();
         controller.updateSettings(buildPatch({ forProbeOnly: true }));
         btn.disabled = true;
         const stEl = sheet.bodyEl?.querySelector('#arc-slot-status');
@@ -919,14 +928,7 @@ export function openApiSlotModal({
         } catch (err) {
           statusMsg = `❌ 测试异常：${err?.message || err}`;
         } finally {
-          // Restore previous enabled flag on optional slots so probing never silently enables a disabled slot
-          if (slotId === 'decision') {
-            controller.updateSettings({ decisionRouterConfig: { ...controller.getSettings().decisionRouterConfig, enabled: Boolean(prevBeforeProbe.decisionRouterConfig?.enabled) } });
-          } else if (slotId === 'embedding') {
-            controller.updateSettings({ embeddingRecallConfig: { ...controller.getSettings().embeddingRecallConfig, enabled: Boolean(prevBeforeProbe.embeddingRecallConfig?.enabled) } });
-          } else if (slotId === 'reranker') {
-            controller.updateSettings({ rerankerConfig: { ...controller.getSettings().rerankerConfig, enabled: Boolean(prevBeforeProbe.rerankerConfig?.enabled) } });
-          }
+          controller.updateSettings(prevSlotSnapshot);
           btn.disabled = false;
           const nextSt = sheet.bodyEl?.querySelector('#arc-slot-status');
           if (nextSt) {

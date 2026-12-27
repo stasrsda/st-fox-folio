@@ -696,9 +696,10 @@ test('E2E 3: Multi-NPC epistemic isolation — A<->B secret never leaks into C R
   assert.ok(subagentPromptCaptured.includes('林掌柜'));
   const dynamicPrompt = prompts.get('arc_ledger_dynamic')?.value || '';
   assert.ok(
-    dynamicPrompt.includes('⚠️') && dynamicPrompt.includes('林掌柜') && dynamicPrompt.includes('不知情'),
-    `Expected inline ⚠️ epistemic guardrail naming 林掌柜 in @D1, got:\n${dynamicPrompt}`,
+    dynamicPrompt.includes('⚠️') && dynamicPrompt.includes('林掌柜') && dynamicPrompt.includes('处于该信息之外'),
+    `Expected inline ⚠️ positive epistemic guardrail naming 林掌柜 in @D1, got:\n${dynamicPrompt}`,
   );
+  assert.ok(!dynamicPrompt.includes('禁止提前获知'), 'Must not contain pink-elephant prohibition wording');
   assert.ok(
     !dynamicPrompt.includes('账房印鉴'),
     'Off-screen secret (knownBy: [p_chen]) must be dropped and never enter @D1',

@@ -881,10 +881,13 @@ export async function callSecondaryLLM({
         const modelName = apiConfig.model || 'gpt-4o-mini';
         const useStream = apiConfig.stream === true;
 
+        const explicitMaxTokens = Number.isFinite(Number(apiConfig.maxTokens)) && Number(apiConfig.maxTokens) > 0
+          ? Math.floor(Number(apiConfig.maxTokens))
+          : undefined;
         const requestBody = {
           model: modelName,
           temperature: role === 'retriever' ? 0.1 : 0.2,
-          max_tokens: apiConfig.maxTokens || (role === 'retriever' ? 8192 : (role === 'schema_bootstrap' ? 65536 : 32768)),
+          ...(explicitMaxTokens !== undefined ? { max_tokens: explicitMaxTokens } : {}),
           ...(useStream ? { stream: true } : {}),
           messages: [
             { role: 'system', content: systemPrompt },
@@ -899,12 +902,27 @@ export async function callSecondaryLLM({
         }
 
         const fetchFn = apiConfig.fetchImpl || fetch;
-        const res = await fetchFn(endpoint, {
+        let res = await fetchFn(endpoint, {
           method: 'POST',
           headers,
           signal: timeoutCtrl.signal,
           body: JSON.stringify(requestBody),
         });
+
+        if (!res.ok && res.status === 400 && requestBody.max_tokens !== undefined) {
+          const errText = await res.text();
+          if (/max_tokens|max_completion_tokens|output.*token/i.test(errText)) {
+            delete requestBody.max_tokens;
+            res = await fetchFn(endpoint, {
+              method: 'POST',
+              headers,
+              signal: timeoutCtrl.signal,
+              body: JSON.stringify(requestBody),
+            });
+          } else {
+            throw new Error(`HTTP ${res.status}: ${errText.slice(0, 180)}`);
+          }
+        }
 
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`);

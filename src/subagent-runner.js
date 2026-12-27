@@ -467,6 +467,15 @@ function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPe
       involvedPeers: Array.isArray(t.involvedPeers) ? t.involvedPeers : [],
     }));
 
+  const epochCatalog = (Array.isArray(ledger?.epochs) ? ledger.epochs : [])
+    .slice(-16)
+    .map(ep => ({
+      id: ep.id,
+      floors: `${ep.startFloor ?? 0}~${ep.endFloor ?? 0}`,
+      title: ep.title || '',
+      summary: String(ep.summary || '').slice(0, 160),
+    }));
+
   return JSON.stringify({
     mode: 'single_shot_fallback',
     latestUserText,
@@ -474,6 +483,7 @@ function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPe
     unarchivedRecentFloors,
     ...(Array.isArray(hydeCueHints) && hydeCueHints.length > 0 ? { hydeCueHints } : {}),
     activeTurnPeers: activeTurnPeers.map(pid => ({ id: pid, name: getPeerDisplayName(ledger, pid) })),
+    ...(epochCatalog.length > 0 ? { epochs: epochCatalog } : {}),
     observations: obsCatalog,
     threads: threadCatalog,
     outputSchema: {
@@ -607,7 +617,7 @@ export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
     if (uninformedPresent.length > 0) {
       const knownNames = authoritativeKnownBy.map(pid => getPeerDisplayName(ledger, pid)).join(', ');
       const uninformedNames = uninformedPresent.map(pid => getPeerDisplayName(ledger, pid)).join(', ');
-      outItem.epistemicWarning = `⚠️ 仅[${knownNames}]知晓，[${uninformedNames}]不知情，禁止提前获知或读心`;
+      outItem.epistemicWarning = `⚠️ 仅[${knownNames}]知晓，[${uninformedNames}]处于该信息之外，请依其已知视角互动`;
     }
 
     verified.push(outItem);
@@ -787,7 +797,10 @@ export async function runMemorySubagent({
         if (toolCalls.length > 0) {
           const resultsForTurn = [];
           for (const tc of toolCalls) {
-            const output = await readTools.executeTool(tc.name, tc.arguments);
+            if (signal?.aborted || timedOut) {
+              return makeAbortOrTimeoutReturn(false, timedOut);
+            }
+            const output = await readTools.executeTool(tc.name, tc.arguments, { signal });
             resultsForTurn.push({
               id: tc.id,
               name: tc.name,

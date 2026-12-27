@@ -373,6 +373,8 @@ function openTableRowEditorModal({ tableId, row = null, ledger, controller, onSa
           const raw = el?.value?.trim() ?? '';
           if (col.type === 'number' && raw !== '' && Number.isFinite(Number(raw))) {
             nextRow[col.key] = Number(raw);
+          } else if (col.type === 'boolean') {
+            nextRow[col.key] = /^(true|1|yes|是)$/i.test(raw);
           } else if (col.type === 'array') {
             nextRow[col.key] = raw.split(/[,，、]/).map(s => s.trim()).filter(Boolean);
           } else {
@@ -383,7 +385,13 @@ function openTableRowEditorModal({ tableId, row = null, ledger, controller, onSa
           showToast(`主键「${schema.primaryKey}」不能为空`, 'warn');
           return;
         }
-        upsertCustomTableRow(ledger, tableId, nextRow);
+        const saved = upsertCustomTableRow(ledger, tableId, nextRow, { sourceFloor: null, fromUser: true });
+        if (!saved) {
+          showToast('❌ 保存数据行失败', 'error');
+          return;
+        }
+        ledger.staticPrefixSnapshot = null;
+        ledger.updatedAt = Date.now();
         await controller.saveActiveLedger({ immediate: true });
         showToast('✅ 已保存数据行', 'ok');
         onSaved?.();

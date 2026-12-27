@@ -88,7 +88,7 @@ export function renderHubTab({
       ${status.oneClickRunning ? `
         <div class="arc-progress-wrap">
           <div class="arc-progress-label">
-            <span>⏳ ${escapeHtml(status.oneClickProgress?.label || '正在执行...')}</span>
+            <span>⏳ ${escapeHtml(status.oneClickStep || status.oneClickProgress?.label || '正在执行...')}</span>
             <strong>${ocPct}%</strong>
           </div>
           <div class="arc-progress-bar"><div class="arc-progress-fill" style="width:${ocPct}%;"></div></div>

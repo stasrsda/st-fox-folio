@@ -87,7 +87,7 @@ function renderGlobalBanners({ controller, status, ctx }) {
   }
 
   if (errs.length > 0) {
-    const latest = errs[0];
+    const latest = errs[errs.length - 1];
     banners.push(`
       <div class="arc-banner error">
         <span>❌ ${escapeHtml(latest.summary || latest.message || '副模型调用异常')} ${errs.length > 1 ? `（共 ${errs.length} 条）` : ''}</span>

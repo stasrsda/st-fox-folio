@@ -47,7 +47,7 @@ export const PROMPT_ITEMS = Object.freeze([
     key: 'observer',
     shortTitle: '写档观察员 (Observer)',
     desc: '日常填表提取事实、人物、关系、伏笔与自定义表',
-    getDefault: () => buildObserverSystemPrompt(true),
+    getDefault: (settings) => buildObserverSystemPrompt(true, { progressClocksEnabled: Boolean(settings?.progressClocksEnabled) }),
   }),
   Object.freeze({
     key: 'reflector',
@@ -224,7 +224,7 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
         </label>
         <label class="arc-field">
           <span>每几楼反思 (0=手动)</span>
-          <input class="arc-input" type="number" id="arc-cfg-reflect-every" min="0" max="50" value="${escapeHtml(draft.reflectorInterval ?? 6)}"/>
+          <input class="arc-input" type="number" id="arc-cfg-reflect-every" min="0" max="50" value="${escapeHtml(draft.reflectorInterval ?? 0)}"/>
         </label>
         <label class="arc-field">
           <span>近期去重窗口楼数</span>
@@ -265,7 +265,7 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
         </div>
         <div class="arc-sheet-row">
           <div class="arc-sheet-row-info"><strong>写档时按需参考命中世界书</strong><small>帮助补全人物外貌与背景设定</small></div>
-          ${renderSwitch({ id: 'arc-cfg-wb-init', checked: draft.observerWorldbookInit !== false, ariaLabel: '参考世界书' })}
+          ${renderSwitch({ id: 'arc-cfg-wb-init', checked: Boolean(draft.observerWorldbookInit), ariaLabel: '参考世界书' })}
         </div>
         <div class="arc-sheet-row">
           <div class="arc-sheet-row-info"><strong>启用酒馆原生正则清洗</strong><small>先执行预设/卡中对 AI 生效的正则</small></div>
@@ -499,6 +499,9 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
           observerApiConfig: { ...curS.observerApiConfig, timeoutMs },
           reflectorApiConfig: { ...curS.reflectorApiConfig, timeoutMs },
           epochApiConfig: { ...curS.epochApiConfig, timeoutMs },
+          decisionRouterConfig: { ...curS.decisionRouterConfig, timeoutMs },
+          embeddingRecallConfig: { ...curS.embeddingRecallConfig, timeoutMs },
+          rerankerConfig: { ...curS.rerankerConfig, timeoutMs },
         });
         controller.syncAutoHiddenFloors?.();
         showToast('✅ 运行与召回设置已保存', 'ok');
@@ -571,7 +574,7 @@ export function openPromptCenterModal({ controller, onSaved = null } = {}) {
       renderContent(sheet);
       return;
     }
-    const defText = item.getDefault();
+    const defText = item.getDefault(controller.getSettings());
     const curCustom = String(customPrompts[item.key] || '').trim();
     const shownVal = curCustom || defText;
     const idAttr = item.id ? ` id="${escapeHtml(item.id)}"` : ' id="arc-prompt-editor-ta"';
@@ -920,7 +923,7 @@ export function openMaintenanceModal({
         <p class="arc-muted" style="margin:0 0 8px;">从起始楼层起截断该楼及之后的观察、线程与快照（P0 锁定字段和更早楼层安全保留），随后自动补档重填。</p>
         <div class="arc-input-group">
           <input class="arc-input" type="number" id="arc-refill-floor" min="0" value="0" aria-label="回退起始楼层" style="max-width:110px;"/>
-          <button type="button" class="arc-btn danger" id="arc-do-refill">✂️ 确认砍头重填</button>
+          <button type="button" class="arc-btn danger" id="arc-do-refill">✂️ 截断回退</button>
         </div>
       </div>
     `);
@@ -1056,7 +1059,7 @@ export function openMaintenanceModal({
       setBusyMsg(`⏳ 正在从第 #${startFloor} 楼砍头重填...`);
       try {
         await controller.triggerTruncateRefill(startFloor);
-        statusMsg = `✅ 已从第 #${startFloor} 楼截断并触发重填`;
+        statusMsg = `✅ 已从第 #${startFloor} 楼截断回退（如需重填请手动点「立即补档」）`;
         onMutated?.();
       } catch (err) {
         statusMsg = `❌ 砍头重填失败：${err?.message || err}`;

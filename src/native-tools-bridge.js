@@ -17,7 +17,7 @@ const DEFAULT_PREFIXED_NAMES = Object.freeze(
   READ_TOOL_DEFINITIONS.map(def => `${NATIVE_TOOL_PREFIX}${def.function.name}`),
 );
 
-const REGISTERED_TOOLS_BY_CTX = new WeakMap();
+const REGISTERED_TOOL_NAMES = new Set();
 
 /**
  * Unregisters every `arc_*` function tool registered on the given SillyTavern context.
@@ -27,8 +27,9 @@ const REGISTERED_TOOLS_BY_CTX = new WeakMap();
  */
 export function unregisterAllNativeTools(ctx) {
   if (!ctx || typeof ctx !== 'object') return;
-  const tracked = REGISTERED_TOOLS_BY_CTX.get(ctx);
-  const namesToRemove = tracked ? Array.from(tracked) : DEFAULT_PREFIXED_NAMES;
+  const namesToRemove = REGISTERED_TOOL_NAMES.size > 0
+    ? Array.from(new Set([...DEFAULT_PREFIXED_NAMES, ...REGISTERED_TOOL_NAMES]))
+    : DEFAULT_PREFIXED_NAMES;
 
   if (typeof ctx.unregisterFunctionTool === 'function') {
     for (const name of namesToRemove) {
@@ -40,7 +41,7 @@ export function unregisterAllNativeTools(ctx) {
     }
   }
 
-  REGISTERED_TOOLS_BY_CTX.delete(ctx);
+  REGISTERED_TOOL_NAMES.clear();
 }
 
 /**
@@ -68,9 +69,7 @@ export function syncNativeMainTools({ ctx, enabled, readTools, stealth = false }
     typeof ctx?.registerFunctionTool === 'function';
 
   if (!supported) {
-    if (ctx && REGISTERED_TOOLS_BY_CTX.has(ctx)) {
-      unregisterAllNativeTools(ctx);
-    }
+    unregisterAllNativeTools(ctx);
     return {
       active: false,
       fallbackReason: UNSUPPORTED_FALLBACK_REASON,
@@ -79,9 +78,7 @@ export function syncNativeMainTools({ ctx, enabled, readTools, stealth = false }
   }
 
   if (!readTools || !Array.isArray(readTools.definitions) || typeof readTools.executeTool !== 'function') {
-    if (ctx && REGISTERED_TOOLS_BY_CTX.has(ctx)) {
-      unregisterAllNativeTools(ctx);
-    }
+    unregisterAllNativeTools(ctx);
     return {
       active: false,
       fallbackReason: 'readTools 未就绪，无法注册原生工具',
@@ -89,7 +86,8 @@ export function syncNativeMainTools({ ctx, enabled, readTools, stealth = false }
     };
   }
 
-  if (REGISTERED_TOOLS_BY_CTX.has(ctx)) {
+  // Unregister previously registered tools regardless of ctx object identity (ST returns fresh ctx on every getContext())
+  if (REGISTERED_TOOL_NAMES.size > 0) {
     unregisterAllNativeTools(ctx);
   }
 
@@ -113,7 +111,7 @@ export function syncNativeMainTools({ ctx, enabled, readTools, stealth = false }
     registeredNames.push(prefixedName);
   }
 
-  REGISTERED_TOOLS_BY_CTX.set(ctx, new Set(registeredNames));
+  for (const name of registeredNames) REGISTERED_TOOL_NAMES.add(name);
 
   return {
     active: true,

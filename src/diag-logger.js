@@ -10,8 +10,9 @@
  */
 
 const DEFAULT_STORAGE_KEY = 'arc_ledger_v2_diag_flight_log';
-const DEFAULT_MAX_EVENTS = 5000;
-const MAX_STORAGE_BYTES = 3500000;
+const DEFAULT_MAX_EVENTS = 500;
+const MAX_STORAGE_BYTES = 300000;
+const SAVE_DEBOUNCE_MS = 1500;
 
 const SECRET_KEY_RE = /(apiKey|api_key|authToken|accessToken|refreshToken|sessionToken|bearerToken|secret|password|authorization|cookie)/i;
 
@@ -84,7 +85,12 @@ export function createDiagnosticLogger({
     }
   };
 
-  const saveToStorage = () => {
+  let saveTimer = null;
+  const saveToStorageNow = () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
     const st = getStorage();
     if (!st) return;
     try {
@@ -98,6 +104,22 @@ export function createDiagnosticLogger({
       // ignore quota exceeded
     }
   };
+  const scheduleSaveToStorage = () => {
+    if (storage) {
+      // Synchronous flush for injected test/custom storage mocks
+      saveToStorageNow();
+      return;
+    }
+    if (saveTimer) return;
+    saveTimer = setTimeout(saveToStorageNow, SAVE_DEBOUNCE_MS);
+  };
+  if (typeof globalThis !== 'undefined' && typeof globalThis.addEventListener === 'function' && !storage) {
+    try {
+      globalThis.addEventListener('pagehide', saveToStorageNow);
+    } catch {
+      // ignore in non-browser environments
+    }
+  }
 
   loadFromStorage();
 
@@ -115,7 +137,7 @@ export function createDiagnosticLogger({
     if (events.length > maxEvents) {
       events.splice(0, events.length - maxEvents);
     }
-    saveToStorage();
+    scheduleSaveToStorage();
     return entry;
   }
 

@@ -168,13 +168,13 @@ describe('Bi-Temporal supersedes & Automatic Misbelief (beliefOverrides) Resolut
     });
     assert.ok(withSupersededHits.some(h => h.obs.id === 'obs_old_loc'), 'includeSuperseded:true must return superseded obs');
 
-    // Worldbook peer dossier keeps superseded observation annotated with [已过时·#5楼更新]
+    // Worldbook peer dossier cleanly omits superseded obsolete observation
     const wb = buildDynamicWorldbookData(ledger);
     const peerEntry = Object.values(wb.entries).find(e => e.comment && e.comment.includes('林知夏'));
     assert.ok(peerEntry, 'peer worldbook entry should exist');
     assert.ok(
-      peerEntry.content.includes('[已过时·#5楼更新]') && peerEntry.content.includes('林知夏在青竹轩养伤'),
-      `expected superseded annotation in worldbook, got:\n${peerEntry.content}`,
+      !peerEntry.content.includes('林知夏在青竹轩养伤') && peerEntry.content.includes('前往太医院复职'),
+      `worldbook must omit superseded obs and keep active obs, got:\n${peerEntry.content}`,
     );
 
     // Observer system prompt mentions supersedesObsIds and resolvesBeliefs

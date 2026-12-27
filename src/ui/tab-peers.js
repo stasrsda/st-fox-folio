@@ -17,6 +17,7 @@ import {
   deleteObservationQuote,
 } from '../ledger-store.js';
 import { listPeerVoiceCorpus } from '../compiler.js';
+import { generateShortUid } from '../message-key.js';
 import { buildRelationGraphView } from '../relation-graph.js';
 
 const TIER_ZH = { core: '核心人物', recurring: '常驻人物', transient: '初登场' };
@@ -147,9 +148,24 @@ function openRelationEditorModal({ rel = null, ledger, ctx, controller, onSaved 
         if (!Array.isArray(ledger.relations)) ledger.relations = [];
         if (isNew) {
           const existing = ledger.relations.find(r => r.fromId === fromId && r.toId === toId);
-          if (existing) Object.assign(existing, target);
-          else ledger.relations.push(target);
+          if (existing) {
+            Object.assign(existing, target);
+          } else {
+            ledger.relations.push({
+              id: generateShortUid('rel'),
+              sourceFloor: ledger.lastArchivedFloor ?? 0,
+              updatedFloor: ledger.lastArchivedFloor ?? 0,
+              attitudeHistory: [],
+              sharedHabits: [],
+              lockedFields: [],
+              fieldLockFloors: {},
+              userLocked: false,
+              ...target,
+            });
+          }
         }
+        ledger.staticPrefixSnapshot = null;
+        ledger.updatedAt = Date.now();
         await controller.saveActiveLedger({ immediate: true });
         showToast('✅ 已保存有向关系', 'ok');
         onSaved?.();
@@ -328,7 +344,7 @@ export function openPeerDossierModal({ peerId, controller, ctx = null, ledger = 
       factionIds: [],
       currentLocationId: null,
       sourceFloor: 0,
-      lastSeenFloor: ledger.waterlineFloor || 0,
+      lastSeenFloor: ledger.lastArchivedFloor ?? 0,
       mentionCount: 1,
       interactionCount: 1,
       summary: '',
@@ -513,8 +529,10 @@ export function openPeerDossierModal({ peerId, controller, ctx = null, ledger = 
         peer.appearance = b.querySelector('#arc-dos-appearance')?.value?.trim() || '';
 
         const wantLock = Boolean(b.querySelector('#arc-dos-lock')?.checked);
+        peer.userLocked = wantLock;
         setEntityFieldLock(ledger, 'peer', peerId, 'summary', peer.summary, wantLock ? { locked: true } : { locked: false });
         ledger.staticPrefixSnapshot = null;
+        ledger.updatedAt = Date.now();
 
         await controller.saveActiveLedger({ immediate: true });
         showToast(`✅ 已保存「${peer.name || peerId}」档案`, 'ok');
@@ -714,8 +732,9 @@ export function renderPeersTab({
     showToast('⏳ 正在梳理与清理重复/过时心结...', 'info');
     try {
       const res = await controller.runKnotCleanup();
+      const errMsg = res?.error || (Array.isArray(res?.errors) && res.errors.length > 0 ? res.errors.join('；') : '清理失败');
       showToast(
-        res?.ok === false ? `❌ ${res.error}` : `✅ 清理完成：解开 ${res?.resolved || 0} · 合并 ${res?.merged || 0} · 移出 ${res?.dropped || 0}`,
+        res?.ok === false ? `❌ ${errMsg}` : `✅ 清理完成：解开 ${res?.resolved || 0} · 合并 ${res?.merged || 0} · 移出 ${res?.dropped || 0}`,
         res?.ok === false ? 'error' : 'ok',
         3400,
       );
@@ -749,6 +768,8 @@ export function renderPeersTab({
       const idx = Number(btn.dataset.delRel);
       if (!Number.isInteger(idx) || !confirm('确认删除这条有向关系？')) return;
       rels.splice(idx, 1);
+      ledger.staticPrefixSnapshot = null;
+      ledger.updatedAt = Date.now();
       await controller.saveActiveLedger({ immediate: true });
       showToast('🗑️ 已删除关系', 'info');
       onRefresh?.({ preserveScroll: true });
@@ -763,6 +784,8 @@ export function renderPeersTab({
       if (!knot) return;
       knot.status = 'resolved';
       knot.resolvedReason = '玩家手动标记已解开';
+      ledger.staticPrefixSnapshot = null;
+      ledger.updatedAt = Date.now();
       await controller.saveActiveLedger({ immediate: true });
       showToast('✅ 心结已标记解开', 'ok');
       onRefresh?.({ preserveScroll: true });

@@ -290,9 +290,9 @@ describe('ArcLedger v2 Compiler — Frozen Static Prefix & @D1 Dynamic Injection
     assert.ok(!first.snapshot.text.includes('普通滑窗内近期事件十五楼'));
     assert.ok(!first.snapshot.text.includes('破庙避雪（已折叠进篇章）'));
 
-    // Must include directed relations (user<->peer & peer<->peer) and respect disabledBuiltins ('items')
-    assert.ok(first.snapshot.text.includes('暗自信任'));
-    assert.ok(first.snapshot.text.includes('林无咎暗中扣留了密信'));
+    // Must include directed relations surface state (omitting private innerAttitude & secretsWithheld from @D0) and respect disabledBuiltins ('items')
+    assert.ok(!first.snapshot.text.includes('暗自信任'), '@D0 must omit private innerAttitude');
+    assert.ok(!first.snapshot.text.includes('林无咎暗中扣留了密信'), '@D0 must omit private secretsWithheld');
     assert.ok(first.snapshot.text.includes('听风客栈'));
     assert.ok(!first.snapshot.text.includes('残雪剑'));
 
@@ -448,8 +448,8 @@ describe('ArcLedger v2 Compiler — Frozen Static Prefix & @D1 Dynamic Injection
     assert.ok(dyn.text.includes('affection.p_su: 40 -> 45 (+5)'));
     assert.equal(dyn.deltaCount, 1);
 
-    // Anti-recitation instruction present
-    assert.ok(dyn.text.includes('以下为幕后事实与情绪参考，请自然融入语气与细节，切勿一次罗列全部记忆'));
+    // Anti-recitation instruction present (positive framing)
+    assert.ok(dyn.text.includes('以下为幕后事实与情绪参考，仅挑与眼前对话直接呼应的一两处细节自然化入语气与动作'));
 
     // Hard cap <= 4 briefing items in Mode 1 (header delta NEVER counts against cap)
     assert.ok(dyn.briefingCount <= 4, `Expected briefingCount <= 4, got ${dyn.briefingCount}`);

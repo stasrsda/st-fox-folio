@@ -341,7 +341,8 @@ describe('FoxFolio Whole-System E2E Integration Suite (Batches 1–5)', () => {
       chat,
       options: { recentWindow: 12, rawRecallMinScore: 0.1, enableConsistencyLinter: false },
     });
-    assert.match(dyn.text, /\[盲区\|#1楼\] 阿福\(peer_fu\) 尚不知晓：.*调令.*知情者:苏婉/);
+    assert.ok(!dyn.text.includes('严禁读心'), '@D1 must not emit pink-elephant 严禁读心');
+    assert.ok(!dyn.text.includes('尚不知晓'), '@D1 must not excavate unmentioned secrets into a blind-spot blacklist');
     assert.ok(!dyn.text.includes('OOC：青铜匣设定改一下'), 'ooc floor must never appear in recalled raw excerpts');
     if (dyn.rawExcerptFloors.includes(2)) {
       assert.ok(dyn.text.includes('[梦境·非现世]'), 'dream raw excerpt must render frame tag');

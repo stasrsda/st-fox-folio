@@ -366,8 +366,8 @@ describe('World Evolution (History, Canonical Overrides, Progress Clocks) & Reca
     assert.ok(dyn.text.includes('【在场与本轮焦点人物完整档案（展开）】'));
     assert.ok(dyn.text.includes('素青棉裙'), '@D1 must expand on-stage peer appearance');
     assert.ok(!dyn.text.includes('紫金蟒袍'), '@D1 must not expand off-stage peer');
-    assert.ok(dyn.text.includes('【防读心：当前在场人物盲区与误信'), '@D1 must include epistemic projection');
-    assert.ok(dyn.text.includes('林知夏') && dyn.text.includes('熟铁暗甲'), '@D1 must project secret blind spot even when user did not mention it');
-    assert.ok(dyn.text.includes('以为和济堂仍在亏本欠债'), '@D1 must project false belief override');
+    assert.ok(!dyn.text.includes('【防读心：当前在场人物盲区与误信'), '@D1 must not emit standalone pink-elephant blind-spot blacklist');
+    assert.ok(!dyn.text.includes('熟铁暗甲'), '@D1 must not excavate unmentioned secret blind spot into prompt');
+    assert.ok(dyn.text.includes('当前主观认知：') && dyn.text.includes('以为和济堂仍在亏本欠债'), '@D1 must project positive subjective belief under spotlight peer');
   });
 });

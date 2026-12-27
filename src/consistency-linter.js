@@ -128,7 +128,7 @@ export function runConsistencyLinter(params = {}) {
       warnings.push({
         kind: 'deceased_mention',
         severity: 'high',
-        message: `⚠️ 设定校验：[${displayName}]已处于「已故」状态，请勿直接作为活人现身互动（除非明确为回忆/幻觉/灵异场景）`,
+        message: `状态提示：[${displayName}]已故，仅存在于他人的追忆、对话或遗物提及之中`,
         entityIds: [pid],
       });
     }
@@ -166,7 +166,7 @@ export function runConsistencyLinter(params = {}) {
         warnings.push({
           kind: 'location_mismatch',
           severity: 'high',
-          message: `⚠️ 位置校验：[${displayName}]当前记录位于「${peerLocName}」（与当前场景「${sceneLocation}」不同），若需同场请先描写赶到或远程传讯`,
+          message: `位置提示：[${displayName}]当前身处「${peerLocName}」（不在当前场景「${sceneLocation}」）`,
           entityIds: [pid],
         });
       }
@@ -186,7 +186,7 @@ export function runConsistencyLinter(params = {}) {
         warnings.push({
           kind: 'item_holder_conflict',
           severity: 'medium',
-          message: `⚠️ 物品校验：「${itemName}」当前状态为「${statusStr}」，请勿按完好/在手状态使用`,
+          message: `物品状态：「${itemName}」现已「${statusStr}」，当前无法直接取用`,
           entityIds: [itemId],
         });
         continue;
@@ -208,7 +208,7 @@ export function runConsistencyLinter(params = {}) {
       warnings.push({
         kind: 'item_holder_conflict',
         severity: 'medium',
-        message: `⚠️ 物品校验：「${itemName}」当前归属「${holderDisplayName}」（不在当前场景），请勿凭空出现在现场手中`,
+        message: `物品归属：「${itemName}」现由不在当前场景的「${holderDisplayName}」保管`,
         entityIds: [itemId],
       });
     }

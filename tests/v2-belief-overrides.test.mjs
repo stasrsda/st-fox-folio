@@ -305,14 +305,8 @@ describe('Per-Peer Epistemic beliefOverrides & conflictRumors', () => {
     const snap = compileStaticPrefixSnapshot(ledger, { budgetPreset: 'standard', recentWindow: 0 });
     ledger.staticPrefixSnapshot = snap;
 
-    assert.ok(
-      snap.text.includes('[误信/传闻: 苏晚棠(rumor_false):「青铜密匣已被官府查封带走」]'),
-      `Static prefix should surface beliefOverrides, got:\n${snap.text}`,
-    );
-    assert.ok(
-      snap.text.includes('[冲突传闻: 林知夏:「街坊传言密匣掉进了护城河」]'),
-      `Static prefix should surface conflictRumors, got:\n${snap.text}`,
-    );
+    assert.ok(snap.text.includes('青铜密匣真正藏在祠堂供桌下'));
+    assert.ok(!snap.text.includes('[误信/传闻:'), '@D0 must not juxtapose private beliefOverrides next to ground truth');
 
     // Add a post-checkpoint observation (floor 5 > checkpointFloor 2) and set presentPeers
     applyObserverDelta(ledger, 5, {
@@ -343,13 +337,10 @@ describe('Per-Peer Epistemic beliefOverrides & conflictRumors', () => {
     });
 
     assert.ok(
-      dyn.text.includes('[误信/传闻: 苏晚棠(distorted):「刺客只是寻常江湖毛贼」]'),
-      `Dynamic injection delta line should surface [误信/传闻: ...], got:\n${dyn.text}`,
+      dyn.text.includes('当前主观认知：') && dyn.text.includes('刺客只是寻常江湖毛贼'),
+      `Dynamic injection spotlight dossier should surface positive subjective belief for peer_b, got:\n${dyn.text}`,
     );
-    assert.ok(
-      dyn.text.includes('其中[苏晚棠]误信「刺客只是寻常江湖毛贼」'),
-      `Dynamic injection should surface misbelief epistemic warning for present peer, got:\n${dyn.text}`,
-    );
+    assert.ok(!dyn.text.includes('严禁读心'), 'Dynamic injection must not contain pink-elephant prohibitions');
   });
 
   it('5. buildDynamicWorldbookData isolates peer_b personal memory to override.content without leaking secret ground truth', () => {
@@ -390,10 +381,10 @@ describe('Per-Peer Epistemic beliefOverrides & conflictRumors', () => {
 
     assert.ok(entryA && entryB, 'both peer worldbook entries must exist');
 
-    // Peer B entry: ONLY distorted belief with [传闻/误信] tag, ZERO secret truth or quote
+    // Peer B entry: ONLY positive subjective belief with [所闻/认知] tag, ZERO secret truth or quote
     assert.ok(
-      entryB.content.includes('- [#3楼][传闻/误信] 城南仓库堆的只是过冬炭火与粗布'),
-      `peer_b entry must render [传闻/误信] override.content, got:\n${entryB.content}`,
+      entryB.content.includes('- [#3楼][所闻/认知] 城南仓库堆的只是过冬炭火与粗布'),
+      `peer_b entry must render [所闻/认知] override.content, got:\n${entryB.content}`,
     );
     assert.ok(!entryB.content.includes('精铁甲胄'), 'peer_b entry must NEVER leak true obs.fact');
     assert.ok(!entryB.content.includes('走漏风声'), 'peer_b entry must NEVER leak true verifiedQuotes');

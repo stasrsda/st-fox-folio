@@ -135,8 +135,10 @@ function openObservationEditorModal({ obs, ledger, controller, onSaved }) {
         obs.knownBy = knownRaw.split(/[,，]/).map(s => s.trim()).filter(Boolean);
 
         const wantLock = Boolean(b.querySelector('#arc-edit-obs-lock')?.checked);
+        obs.userLocked = wantLock;
         setEntityFieldLock(ledger, 'observation', obs.id, 'fact', obs.fact, wantLock ? { locked: true } : { locked: false });
         ledger.staticPrefixSnapshot = null;
+        ledger.updatedAt = Date.now();
 
         await controller.saveActiveLedger({ immediate: true });
         showToast('✅ 已更新观察记录', 'ok');
@@ -330,7 +332,7 @@ export function renderMemoryTab({
                     <div class="arc-record-actions">
                       <button type="button" class="arc-icon-btn" data-pin-obs="${escapeHtml(o.id)}" title="${o.pinned ? '取消置顶' : '置顶观察'}" aria-label="置顶">📌</button>
                       <button type="button" class="arc-icon-btn" data-edit-obs="${escapeHtml(o.id)}" title="编辑观察" aria-label="编辑">✏️</button>
-                      ${Number.isInteger(o.sourceFloor) ? `<button type="button" class="arc-icon-btn" data-refill-from="${o.sourceFloor}" title="从此楼砍头重填" aria-label="从此楼重填">✂️</button>` : ''}
+                      ${Number.isInteger(o.sourceFloor) ? `<button type="button" class="arc-icon-btn" data-refill-from="${o.sourceFloor}" title="从此楼截断回退" aria-label="从此楼截断">✂️</button>` : ''}
                       <button type="button" class="arc-icon-btn danger" data-del-obs="${escapeHtml(o.id)}" title="删除观察" aria-label="删除">🗑️</button>
                     </div>
                   </div>
@@ -506,9 +508,9 @@ export function renderMemoryTab({
       btn.addEventListener('click', async () => {
         const floor = Number(btn.dataset.refillFrom);
         if (!Number.isInteger(floor)) return;
-        if (!confirm(`确认从第 #${floor} 楼起截断并重新填表？`)) return;
+        if (!confirm(`确认从第 #${floor} 楼起截断回退？（仅截断不自动重填，如需重填请手动点补档）`)) return;
         await controller.triggerTruncateRefill(floor);
-        showToast(`✂️ 已从第 #${floor} 楼触发砍头重填`, 'ok');
+        showToast(`✂️ 已从第 #${floor} 楼截断回退（可随时手动点补档重填）`, 'ok');
         onRefresh?.({ preserveScroll: true });
       });
     });

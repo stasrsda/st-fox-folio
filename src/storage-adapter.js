@@ -253,7 +253,27 @@ function createNativeIdbBackend() {
         LEDGER_STORE,
         'readwrite',
         store => idbRequestToPromise(store.put(value, key)),
-        () => fallback.setLedger(key, value),
+        async () => {
+          // On IDB QuotaExceededError, try stripping large embeddingIndex to preserve core memory
+          const db = await openDatabase();
+          if (db && value && typeof value === 'object' && value.embeddingIndex) {
+            try {
+              const slim = { ...value, embeddingIndex: {} };
+              const tx = db.transaction(LEDGER_STORE, 'readwrite');
+              const done = new Promise((resolve, reject) => {
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => reject(tx.error || new Error('IDB retry failed'));
+                tx.onabort = () => reject(tx.error || new Error('IDB retry aborted'));
+              });
+              await idbRequestToPromise(tx.objectStore(LEDGER_STORE).put(slim, key));
+              await done;
+              return;
+            } catch {
+              // fall through to fallback
+            }
+          }
+          return fallback.setLedger(key, value);
+        },
       );
     },
     getTemplate(key) {
@@ -550,7 +570,8 @@ export function createStorageAdapter({
 
     const boundChatId = currentChatId ?? existingBound ?? '';
     const fileName = toAsciiLedgerFileName(ledgerId);
-    const updatedAt = typeof ledger.updatedAt === 'number' ? ledger.updatedAt : Date.now();
+    const prevHash = typeof ledger.contentHash === 'string' ? ledger.contentHash : '';
+    const prevUpdatedAt = typeof ledger.updatedAt === 'number' ? ledger.updatedAt : 0;
     const lastArchivedFloor = Number.isInteger(ledger.lastArchivedFloor) ? ledger.lastArchivedFloor : -1;
 
     const payload = {
@@ -559,12 +580,22 @@ export function createStorageAdapter({
       ledgerId,
       boundChatId,
       lastArchivedFloor,
-      updatedAt,
+      updatedAt: prevUpdatedAt || Date.now(),
     };
     delete payload.contentHash;
     const contentHash = computeContentHash(payload);
+    // Bump updatedAt whenever contentHash actually changed so cross-device resolution sees the edit as newer
+    const updatedAt = (prevHash && prevHash !== contentHash)
+      ? Math.max(Date.now(), prevUpdatedAt + 1)
+      : (prevUpdatedAt || Date.now());
+    payload.updatedAt = updatedAt;
+
     const savedLedger = { ...payload, contentHash };
     const ref = buildThinRef(savedLedger, fileName, boundChatId);
+
+    // Sync CoW branch identity back onto caller's live ledger so subsequent saves don't fork repeatedly
+    ledger.ledgerId = ledgerId;
+    ledger.boundChatId = boundChatId;
 
     await store.setLedger(ledgerId, savedLedger);
     if (isPlainObject(chatMetadata)) {
@@ -573,7 +604,7 @@ export function createStorageAdapter({
 
     const existingTimer = pendingTimers.get(ledgerId);
     if (existingTimer) {
-      clearTimeout(existingTimer);
+      clearTimeout(existingTimer.timer ?? existingTimer);
       pendingTimers.delete(ledgerId);
     }
 
@@ -584,7 +615,7 @@ export function createStorageAdapter({
         pendingTimers.delete(ledgerId);
         void uploadRemoteLedger(fileName, savedLedger);
       }, debounceMs);
-      pendingTimers.set(ledgerId, timer);
+      pendingTimers.set(ledgerId, { timer, fileName, savedLedger });
     }
 
     return ref;
@@ -689,9 +720,33 @@ export function createStorageAdapter({
     return Array.isArray(items) ? items : [];
   }
 
+  function flushPendingUploads() {
+    for (const [id, entry] of pendingTimers.entries()) {
+      clearTimeout(entry?.timer ?? entry);
+      pendingTimers.delete(id);
+      if (entry?.fileName && entry?.savedLedger) {
+        void uploadRemoteLedger(entry.fileName, entry.savedLedger);
+      }
+    }
+  }
+
+  if (typeof globalThis !== 'undefined' && typeof globalThis.addEventListener === 'function') {
+    try {
+      globalThis.addEventListener('pagehide', flushPendingUploads);
+      globalThis.addEventListener('visibilitychange', () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          flushPendingUploads();
+        }
+      });
+    } catch {
+      // ignore in non-browser environments
+    }
+  }
+
   return {
     loadLedger,
     saveLedger,
+    flushPendingUploads,
     resolveBranchCopyOnWrite,
     exportLedgerPack,
     validateAndParseImportPack,

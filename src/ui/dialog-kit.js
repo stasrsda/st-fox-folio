@@ -166,6 +166,13 @@ export function showToast(message, tone = 'info', durationMs = 2600) {
     el.id = 'arc-floating-toast';
     el.setAttribute('role', 'status');
     el.setAttribute('aria-live', 'polite');
+    try {
+      if (typeof el.showPopover === 'function') {
+        el.setAttribute('popover', 'manual');
+      }
+    } catch {
+      // Popover API unavailable
+    }
     document.body.appendChild(el);
   }
   const safeTone = ['info', 'ok', 'warn', 'error'].includes(tone) ? tone : 'info';
@@ -173,9 +180,28 @@ export function showToast(message, tone = 'info', durationMs = 2600) {
   el.dataset.arcTheme = getCurrentUiThemeId();
   el.textContent = text;
 
+  // Promote toast into Top Layer above any open <dialog>.showModal()
+  try {
+    if (typeof el.showPopover === 'function') {
+      try { el.hidePopover(); } catch { /* not open yet */ }
+      el.showPopover();
+    } else {
+      const openDialogs = document.querySelectorAll('dialog[open]');
+      const topHost = openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : document.body;
+      if (el.parentElement !== topHost) topHost.appendChild(el);
+    }
+  } catch {
+    // Fallback to normal flow
+  }
+
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el?.classList.remove('visible');
+    try {
+      if (typeof el?.hidePopover === 'function') el.hidePopover();
+    } catch {
+      // ignore
+    }
   }, Math.max(1200, Number(durationMs) || 2600));
 }
 

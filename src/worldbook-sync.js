@@ -215,14 +215,17 @@ function buildPeerEntryContent(ledger, peer, userName) {
   if (rels.length > 0) {
     const relLines = ['【三、人物关系与态度演变历程】'];
     for (const r of rels) {
+      const isOutgoing = r.fromId === peer.id;
       const fromName = resolveDisplayName(ledger, r.fromId, userName);
       const toName = resolveDisplayName(ledger, r.toId, userName);
       relLines.push(`- ${fromName} ➔ ${toName}（${r.label || '关联'}）`);
       if (r.surfaceAttitude) relLines.push(`  · 表面态度：${r.surfaceAttitude}`);
+      if (!isOutgoing) continue;
       if (r.innerAttitude) relLines.push(`  · 内心真实态度：${r.innerAttitude}`);
       if (r.emotionalArc) relLines.push(`  · 情感脉络：${r.emotionalArc}`);
       if (Array.isArray(r.attitudeHistory) && r.attitudeHistory.length > 0) {
         const timeline = r.attitudeHistory
+          .slice(-6)
           .map(h => `#${h.floor ?? '?'}楼(${[h.surfaceAttitude, h.innerAttitude].filter(Boolean).join('/')})`)
           .join(' → ');
         relLines.push(`  · 历史态度演变：${timeline} → 当前(${[r.surfaceAttitude, r.innerAttitude].filter(Boolean).join('/')})`);
@@ -239,7 +242,9 @@ function buildPeerEntryContent(ledger, peer, userName) {
         relLines.push(`  · 承诺与人情：${r.debtsAndPromises.join('；')}`);
       }
       if (Array.isArray(r.sharedHabits) && r.sharedHabits.length > 0) {
-        const habits = r.sharedHabits.map(h => (typeof h === 'string' ? h : h.pattern || h.desc)).filter(Boolean);
+        const habits = r.sharedHabits
+          .map(h => (typeof h === 'string' ? h : (h.cue && h.behavior ? `${h.cue} → ${h.behavior}` : (h.pattern || h.desc))))
+          .filter(Boolean);
         if (habits.length > 0) relLines.push(`  · 共同习惯：${habits.join('；')}`);
       }
     }
@@ -249,10 +254,12 @@ function buildPeerEntryContent(ledger, peer, userName) {
   // 4. Epistemically-isolated personal memories & shared experiences (chronological)
   const personalObs = (Array.isArray(ledger.observations) ? ledger.observations : [])
     .filter(o => {
-      if (!o) return false;
+      if (!o || o.frame === 'ooc' || o.supersededBy) return false;
       const kb = Array.isArray(o.knownBy) ? o.knownBy : [];
+      if (o.visibility === 'inner_only') {
+        return kb.length === 1 && kb[0] === peer.id && Boolean(o.fact);
+      }
       if (kb.includes(peer.id)) return Boolean(o.fact);
-      if (o.visibility === 'inner_only') return false;
       const override = o.beliefOverrides && Object.prototype.hasOwnProperty.call(o.beliefOverrides, peer.id)
         ? o.beliefOverrides[peer.id]
         : null;
@@ -271,11 +278,14 @@ function buildPeerEntryContent(ledger, peer, userName) {
         ? o.beliefOverrides[peer.id]
         : null;
       if (!kb.includes(peer.id) && override?.content) {
-        memLines.push(`- [${floorTag}${frameTag}]${supersededTag}[传闻/误信] ${override.content}`);
+        memLines.push(`- [${floorTag}${frameTag}]${supersededTag}[所闻/认知] ${override.content}`);
         continue;
       }
-      const quoteStr = Array.isArray(o.verifiedQuotes) && o.verifiedQuotes.length > 0
-        ? `（原话：“${o.verifiedQuotes[0].text.slice(0, 60)}”）`
+      const firstVerifiedQuote = Array.isArray(o.verifiedQuotes)
+        ? o.verifiedQuotes.find(q => q && q.verified !== false && q.text)
+        : null;
+      const quoteStr = firstVerifiedQuote
+        ? `（原话：“${firstVerifiedQuote.text.slice(0, 60)}”）`
         : '';
       const rawRumors = o.conflictRumors && Object.prototype.hasOwnProperty.call(o.conflictRumors, peer.id)
         ? o.conflictRumors[peer.id]
@@ -385,8 +395,14 @@ function buildWorldEvolutionContent(ledger, userName) {
     sections.push(`【四、主角（${userName}）个人状态与演化】\n${userTableBlocks.join('\n')}`);
   }
 
-  // 5. Active / resolved threads overview
-  const threads = Array.isArray(ledger.threads) ? ledger.threads : [];
+  // 5. Public active threads overview (exclude resolved/dropped and private threads)
+  const threads = (Array.isArray(ledger.threads) ? ledger.threads : []).filter(t => {
+    if (!t || !t.title) return false;
+    const st = t.status || 'open';
+    if (st === 'resolved' || st === 'dropped') return false;
+    if (t.visibility === 'inner_only' || t.visibility === 'private_to_subset') return false;
+    return true;
+  });
   if (threads.length > 0) {
     const thLines = ['【五、主线伏笔与事件线程】'];
     for (const t of threads) {

@@ -37,7 +37,7 @@ const DEFAULT_RECENT_WINDOW = 12;
 const MODE1_BRIEFING_CAP = 4;
 const MODE2_BRIEFING_CAP = 5;
 const ANTI_RECITATION_INSTRUCTION =
-  '以下为幕后事实与情绪参考，请自然融入语气与细节，切勿一次罗列全部记忆';
+  '以下为幕后事实与情绪参考，仅挑与眼前对话直接呼应的一两处细节自然化入语气与动作';
 const RAW_FLOOR_TRUNCATION_SUFFIX = '…(已达单次原文上限截断)';
 const RAW_FLOOR_NON_STORY_STRIP_PATTERNS = [
   /<think(?:\s[^>]*)?>[\s\S]*?<\/think>/gi,
@@ -143,7 +143,7 @@ function formatConflictRumorsSegment(ledger, conflictRumors) {
   return parts.length > 0 ? ` [冲突传闻: ${parts.join('；')}]` : '';
 }
 
-function formatObservationLine(ledger, obs, { maxQuotes = Infinity, maxQuoteChars = Infinity } = {}) {
+function formatObservationLine(ledger, obs, { maxQuotes = Infinity, maxQuoteChars = Infinity, includePrivateMeta = true } = {}) {
   const floorTag = obs.sourceFloor != null ? `#${obs.sourceFloor}楼` : '全局';
   const frameTag = obs.frame && obs.frame !== 'present' ? `|框架:${obs.frame}` : '';
   const timeTag = obs.storyTime ? `|${obs.storyTime}` : '';
@@ -155,8 +155,8 @@ function formatObservationLine(ledger, obs, { maxQuotes = Infinity, maxQuoteChar
     ? obs.claims.map(formatClaimText).filter(Boolean)
     : [];
   const claimSegment = claimParts.length > 0 ? ` [声称:${claimParts.join('；')}]` : '';
-  const beliefSegment = formatBeliefOverridesSegment(ledger, obs.beliefOverrides);
-  const rumorSegment = formatConflictRumorsSegment(ledger, obs.conflictRumors);
+  const beliefSegment = includePrivateMeta ? formatBeliefOverridesSegment(ledger, obs.beliefOverrides) : '';
+  const rumorSegment = includePrivateMeta ? formatConflictRumorsSegment(ledger, obs.conflictRumors) : '';
 
   const quoteLines = [];
   if (Array.isArray(obs.verifiedQuotes) && maxQuotes > 0 && maxQuoteChars > 0) {
@@ -205,19 +205,23 @@ function extractBlindSpotNotes(peer, { maxNotes = 2, maxChars = 60 } = {}) {
   return out;
 }
 
+function resolveLocationDisplayName(ledger, locId) {
+  const raw = String(locId || '').trim();
+  if (!raw) return '';
+  const locs = Array.isArray(ledger?.worldState?.locations) ? ledger.worldState.locations : [];
+  const hit = locs.find(l => l && (l.id === raw || l.name === raw));
+  return hit?.name ? String(hit.name).trim() : raw;
+}
+
 function formatCompactPeerIndexLine(peer, ledger = null) {
   const aliases = Array.isArray(peer.aliases) ? peer.aliases.filter(Boolean).slice(0, 3) : [];
   const aliasText = aliases.length > 0 ? ` (别名:${aliases.join('/')})` : '';
   const relLabel = resolveUserRelationLabel(ledger, peer.id);
   const roleTag = peer.role && String(peer.role).trim() ? `|身份:${String(peer.role).trim()}` : '';
   const relTag = relLabel ? `|与主角:${relLabel}` : '';
-  const locText = peer.currentLocationId ? ` | 位置:${peer.currentLocationId}` : '';
-  const mindsetText = peer.currentMindset ? ` | 心境:${peer.currentMindset}` : '';
   const rawSummary = String(peer.summary || '').trim();
   const summaryText = rawSummary ? ` | 简述:${rawSummary.length > 60 ? `${rawSummary.slice(0, 59)}…` : rawSummary}` : '';
-  const blindNotes = extractBlindSpotNotes(peer, { maxNotes: 2, maxChars: 55 });
-  const noteText = blindNotes.length > 0 ? ` | 认知盲区:${blindNotes.join('；')}` : '';
-  return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${locText}${mindsetText}${summaryText}${noteText}`;
+  return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${summaryText}`;
 }
 
 function formatCompactRelationIndexLine(ledger, rel) {
@@ -226,7 +230,6 @@ function formatCompactRelationIndexLine(ledger, rel) {
   const parts = [];
   if (rel.label) parts.push(`关系:${rel.label}`);
   if (rel.surfaceAttitude) parts.push(`表层:${rel.surfaceAttitude}`);
-  if (rel.innerAttitude) parts.push(`内在:${rel.innerAttitude}`);
   const openKnots = Array.isArray(rel.openKnots)
     ? rel.openKnots.filter(k => k && (k.status || 'open') === 'open' && k.desc)
     : [];
@@ -236,9 +239,6 @@ function formatCompactRelationIndexLine(ledger, rel) {
     const top = sorted.slice(0, 2);
     const more = sorted.length > 2 ? `（+${sorted.length - 2}）` : '';
     parts.push(`心结:${top.map(k => k.desc).join('；')}${more}`);
-  }
-  if (Array.isArray(rel.secretsWithheld) && rel.secretsWithheld.length > 0) {
-    parts.push(`隐瞒:${rel.secretsWithheld.slice(0, 2).join('；')}`);
   }
   return `- [关系:${fromLabel} -> ${toLabel}] ${parts.join(' | ')}`;
 }
@@ -287,28 +287,30 @@ function formatActivePeerLine(peer, ledger = null, currentFloor = null) {
   const relLabel = resolveUserRelationLabel(ledger, peer.id);
   const roleTag = peer.role && String(peer.role).trim() ? `|身份:${String(peer.role).trim()}` : '';
   const relTag = relLabel ? `|与主角:${relLabel}` : '';
-  const locText = peer.currentLocationId ? ` | 位置:${peer.currentLocationId}` : '';
+  const locName = resolveLocationDisplayName(ledger, peer.currentLocationId);
+  const locText = locName ? ` | 位置:${locName}` : '';
   const appearanceText = peer.appearance && String(peer.appearance).trim()
     ? ` | 外貌体态:${String(peer.appearance).trim().slice(0, 240)}`
     : '';
   const summaryText = peer.summary ? ` | 简述:${peer.summary}` : '';
   const mindsetText = formatSpotlightMindsetSegment(peer, ledger, currentFloor);
-  const blindNotes = extractBlindSpotNotes(peer, { maxNotes: 4, maxChars: 90 });
-  const noteText = blindNotes.length > 0 ? ` | 认知盲区:${blindNotes.join('；')}` : '';
-  return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${locText}${appearanceText}${summaryText}${mindsetText}${noteText}`;
+  return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${locText}${appearanceText}${summaryText}${mindsetText}`;
 }
 
-function formatRelationLine(ledger, rel, { includeSharedHabits = true } = {}) {
+function formatRelationLine(ledger, rel, { includeSharedHabits = true, surfaceOnly = false } = {}) {
   const fromLabel = resolvePeerLabel(ledger, rel.fromId);
   const toLabel = resolvePeerLabel(ledger, rel.toId);
   const parts = [];
   if (rel.label) parts.push(`关系:${rel.label}`);
   if (rel.surfaceAttitude) parts.push(`表层:${rel.surfaceAttitude}`);
+  if (surfaceOnly) {
+    return `- [关系:${fromLabel} -> ${toLabel}] ${parts.join(' | ')}`;
+  }
   if (rel.innerAttitude) parts.push(`内在:${rel.innerAttitude}`);
   if (rel.emotionalArc) parts.push(`走向:${rel.emotionalArc}`);
   if (Array.isArray(rel.attitudeHistory) && rel.attitudeHistory.length > 0) {
     const trail = rel.attitudeHistory
-      .slice(-8)
+      .slice(-4)
       .map(h => {
         const seg = [h.surfaceAttitude ? `表:${h.surfaceAttitude}` : '', h.innerAttitude ? `里:${h.innerAttitude}` : ''].filter(Boolean).join('/');
         return `#${h.floor ?? 0}楼[${seg}]`;
@@ -328,10 +330,10 @@ function formatRelationLine(ledger, rel, { includeSharedHabits = true } = {}) {
     parts.push(`未解心结:${topKnots.map(k => `${k.desc}(${k.intensity || 'medium'})`).join('；')}${moreTag}`);
   }
   if (Array.isArray(rel.secretsWithheld) && rel.secretsWithheld.length > 0) {
-    parts.push(`隐瞒:${rel.secretsWithheld.join('；')}`);
+    parts.push(`隐瞒:${rel.secretsWithheld.slice(-5).join('；')}`);
   }
   if (Array.isArray(rel.debtsAndPromises) && rel.debtsAndPromises.length > 0) {
-    parts.push(`债约:${rel.debtsAndPromises.join('；')}`);
+    parts.push(`债约:${rel.debtsAndPromises.slice(-5).join('；')}`);
   }
   if (includeSharedHabits && Array.isArray(rel.sharedHabits) && rel.sharedHabits.length > 0) {
     const habitTexts = rel.sharedHabits.map(h => `${h.cue}->${h.behavior}`);
@@ -379,8 +381,6 @@ function formatWorldEntryLine(kind, entry) {
       statusTag,
       entry.owner ? `持有:${entry.owner}` : '',
       entry.origin,
-      entry.secrets,
-      entry.triggerMeaning,
       entry.description,
     ].filter(Boolean).join(' | ');
     return `- [物品:${entry.name || entry.id}]${extras ? ` ${extras}` : ''}`;
@@ -546,13 +546,18 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     candidates.push({ priority: 1, subPriority: 0, orderIndex: orderSeq++, section: 'epochs', text });
   }
 
-  // Priority 2 (pinned) / Priority 3 (out-of-window active observations)
+  // Priority 2 (pinned) / Priority 4 (out-of-window public active observations; ranked below core peers & world tables)
   const activeObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
     .filter(obs => {
       if (!obs || typeof obs !== 'object') return false;
       if (Boolean(obs.supersededBy)) return false;
+      if (obs.frame === 'ooc') return false;
       if (obs.pinned === true) return true;
       if (obs.archived === true) return false;
+      if (obs.visibility === 'inner_only') return false;
+      if (obs.visibility === 'private_to_subset' && (obs.category === 'secret' || (obs.beliefOverrides && Object.keys(obs.beliefOverrides).length > 0))) {
+        return false;
+      }
       if (obs.sourceFloor === null || obs.sourceFloor === undefined) return true;
       return obs.sourceFloor <= cutoff;
     })
@@ -561,15 +566,15 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
   for (const obs of activeObs) {
     const isPinned = obs.pinned === true;
     candidates.push({
-      priority: isPinned ? 2 : 3,
+      priority: isPinned ? 2 : 4,
       subPriority: isPinned ? 0 : (obs.priority === 'high' ? 0 : 1),
       orderIndex: orderSeq++,
       section: 'observations',
-      text: formatObservationLine(safeLedger, obs, { maxQuotes: 2, maxQuoteChars: 160 }),
+      text: formatObservationLine(safeLedger, obs, { maxQuotes: 2, maxQuoteChars: 160, includePrivateMeta: false }),
     });
   }
 
-  // Priority 4: Active core/recurring peers + directed relations + 1-line dormant peer index
+  // Priority 2.5 (core/recurring peers & directed relations, guaranteed ahead of mundane observations)
   const allPeers = Object.values(safeLedger.peers || {}).filter(p => p && typeof p === 'object' && p.status !== 'merged');
   const activeCorePeers = allPeers.filter(
     p => p.status !== 'dormant' && p.status !== 'deceased' && (p.tier === 'core' || p.tier === 'recurring'),
@@ -581,7 +586,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
 
   for (const peer of activeCorePeers) {
     candidates.push({
-      priority: 4,
+      priority: 2.5,
       subPriority: peer.tier === 'core' ? 0 : 2,
       orderIndex: orderSeq++,
       section: 'peers',
@@ -599,7 +604,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     if (inactivePeerIds.has(rel.fromId) || inactivePeerIds.has(rel.toId)) continue;
     const involvesUser = rel.fromId === 'user' || rel.toId === 'user';
     candidates.push({
-      priority: 4,
+      priority: 2.5,
       subPriority: involvesUser ? 1 : 3,
       orderIndex: orderSeq++,
       section: 'peers',
@@ -613,7 +618,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
       p => `${p.name || p.id}(${p.id}/${p.tier || 'transient'}${p.lastSeenFloor != null ? `/#${p.lastSeenFloor}楼` : ''})`,
     );
     candidates.push({
-      priority: 4,
+      priority: 2.5,
       subPriority: 4,
       orderIndex: orderSeq++,
       section: 'peers',
@@ -953,9 +958,9 @@ function buildRawFloorEpistemicWarning(ledger, knownBy, presentPeers, beliefOver
   const baseWarning = buildEpistemicWarningForKnownBy(ledger, knownBy, presentPeers, beliefOverrides);
   if (!baseWarning) return '';
   if (baseWarning.includes('不知情；')) {
-    return baseWarning.replace('不知情；', '不知情，禁止提前获知；');
+    return baseWarning.replace('不知情；', '处于该信息之外，请依其已知视角互动；');
   }
-  return `${baseWarning}，禁止提前获知`;
+  return baseWarning.replace(/不知情$/, '处于该信息之外，请依其已知视角互动');
 }
 
 /**
@@ -1300,12 +1305,14 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
 
   const candidates = [];
   for (const obs of Array.isArray(ledger.observations) ? ledger.observations : []) {
-    if (!obs || typeof obs !== 'object' || obs.supersededBy || obs.frame === 'ooc') continue;
+    if (!obs || typeof obs !== 'object' || obs.supersededBy) continue;
+    if ((obs.frame || 'present') !== 'present') continue;
+    if (obs.visibility && obs.visibility !== 'spoken') continue;
     const quotes = Array.isArray(obs.verifiedQuotes) ? obs.verifiedQuotes : [];
     if (quotes.length === 0) continue;
 
     const salience = typeof obs.salience === 'number' && Number.isFinite(obs.salience) ? obs.salience : 0.45;
-    const catBonus = ['conflict', 'secret', 'promise'].includes(obs.category) ? 0.2 : 0;
+    const catBonus = ['conflict', 'promise'].includes(obs.category) ? 0.2 : 0;
     const prioBonus = obs.pinned ? 0.35 : (obs.priority === 'high' ? 0.25 : 0);
 
     for (let qIdx = 0; qIdx < quotes.length; qIdx++) {
@@ -1417,7 +1424,9 @@ export function listPeerVoiceCorpus(ledger, peerId, options = {}) {
 
   const allItems = [];
   for (const obs of Array.isArray(ledger.observations) ? ledger.observations : []) {
-    if (!obs || typeof obs !== 'object' || obs.supersededBy || obs.frame === 'ooc') continue;
+    if (!obs || typeof obs !== 'object' || obs.supersededBy) continue;
+    if ((obs.frame || 'present') !== 'present') continue;
+    if (obs.visibility && obs.visibility !== 'spoken') continue;
     const quotes = Array.isArray(obs.verifiedQuotes) ? obs.verifiedQuotes : [];
     for (let qIdx = 0; qIdx < quotes.length; qIdx++) {
       const q = quotes[qIdx];
@@ -1494,7 +1503,11 @@ export function compileDynamicInjection({
     : 40;
 
   const allPostCheckpointObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
-    .filter(obs => obs && obs.archived !== true && !obs.supersededBy && obs.sourceFloor != null && obs.sourceFloor >= dynamicMinFloor)
+    .filter(obs => {
+      if (!obs || obs.archived === true || obs.supersededBy || obs.sourceFloor == null || obs.sourceFloor < dynamicMinFloor) return false;
+      if (obs.frame === 'ooc' || obs.visibility === 'inner_only') return false;
+      return true;
+    })
     .sort((a, b) => a.sourceFloor - b.sourceFloor);
   const postCheckpointObs = allPostCheckpointObs.length > maxPostCheckpointLines
     ? allPostCheckpointObs.slice(-maxPostCheckpointLines)
@@ -1508,12 +1521,10 @@ export function compileDynamicInjection({
     headerLines.push(`- 当前场景：${sceneParts.join(' | ')}`);
   }
   for (const obs of postCheckpointObs) {
-    const knownSeg = obs.knownBy?.length ? ` [知情:${formatPeerList(safeLedger, obs.knownBy)}]` : '';
-    const beliefSeg = formatBeliefOverridesSegment(safeLedger, obs.beliefOverrides);
+    const frameTag = obs.frame && obs.frame !== 'present' ? `|框架:${obs.frame}` : '';
+    const knownSeg = obs.knownBy?.length ? ` [仅${formatPeerList(safeLedger, obs.knownBy)}知情]` : '';
     const rumorSeg = formatConflictRumorsSegment(safeLedger, obs.conflictRumors);
-    const epistemicWarning = buildEpistemicWarningForKnownBy(safeLedger, obs.knownBy, presentPeers, obs.beliefOverrides || null);
-    const warningSeg = epistemicWarning ? ` (${epistemicWarning})` : '';
-    headerLines.push(`- [快照后新增|#${obs.sourceFloor}楼] ${obs.fact || ''}${knownSeg}${beliefSeg}${rumorSeg}${warningSeg}`);
+    headerLines.push(`- [快照后新增|#${obs.sourceFloor}楼${frameTag}] ${obs.fact || ''}${knownSeg}${rumorSeg}`);
   }
   if (mvuDeltas.length > 0) {
     const deltaStrings = mvuDeltas
@@ -1651,7 +1662,7 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoice
       const anchorText = userAnchors
         .map(a => `「${a.text}」${Number.isFinite(a.floor) ? `[#${a.floor}楼]` : ''}`)
         .join(' / ');
-      lines.push(`  主角原声锚点(防抢话OOC参考)：${anchorText}`);
+      lines.push(`  主角过往语态示例：${anchorText}`);
     }
     const userTableLines = collectPeerCustomTableLines(ledger, 'user', mvuSets || { exactSet: new Set(), leafSet: new Set() });
     for (const tl of userTableLines.slice(0, 4)) {
@@ -1682,7 +1693,24 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoice
     const rels = (Array.isArray(ledger?.relations) ? ledger.relations : [])
       .filter(r => r && ((r.fromId === pid && spotSet.has(r.toId)) || (r.toId === pid && r.fromId === 'user')));
     for (const rel of rels.slice(0, 4)) {
-      lines.push(`  ${formatRelationLine(ledger, rel, { includeSharedHabits: false })}`);
+      const isIncoming = rel.fromId !== pid;
+      lines.push(`  ${formatRelationLine(ledger, rel, { includeSharedHabits: false, surfaceOnly: isIncoming })}`);
+    }
+    const peerBeliefs = [];
+    const seenBeliefs = new Set();
+    for (const obs of Array.isArray(ledger?.observations) ? ledger.observations : []) {
+      if (!obs || obs.supersededBy) continue;
+      const ov = obs.beliefOverrides && Object.prototype.hasOwnProperty.call(obs.beliefOverrides, pid)
+        ? obs.beliefOverrides[pid]
+        : null;
+      const content = typeof ov?.content === 'string' ? ov.content.trim() : '';
+      if (!content || seenBeliefs.has(content)) continue;
+      seenBeliefs.add(content);
+      peerBeliefs.push(content.slice(0, 100));
+      if (peerBeliefs.length >= 3) break;
+    }
+    if (peerBeliefs.length > 0) {
+      lines.push(`  当前主观认知：${peerBeliefs.join('；')}`);
     }
   }
   return lines;
@@ -1760,7 +1788,6 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
     currentFloor,
     mvuSets: spotlightMvuSets,
   });
-  const epistemicLines = buildEpistemicProjectionLines(safeLedger, spotlightPeerIds, subagentBriefing, options?.maxEpistemicLines ?? 8);
 
   const sections = [];
   if (headerLines.length > 0) {
@@ -1768,9 +1795,6 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
   }
   if (spotlightLines.length > 0) {
     sections.push(`【在场与本轮焦点人物完整档案（展开）】\n（以下为截至第 #${Math.max(0, currentFloor)} 楼的最新演化状态：若外貌衣着、伤势、身份、心境或关系与开局角色卡/原世界书冲突，以本区为准；原世界书仅作基础性格、口癖与开局背景参考。）\n${spotlightLines.join('\n')}`);
-  }
-  if (epistemicLines.length > 0) {
-    sections.push(`【防读心：当前在场人物盲区与误信（基于单一事实源实时投影）】\n${epistemicLines.join('\n')}`);
   }
   if (consistencyWarnings.length > 0) {
     sections.push(`【防吃设定校验】\n${consistencyWarnings.map(w => `- ${w.message}`).join('\n')}`);

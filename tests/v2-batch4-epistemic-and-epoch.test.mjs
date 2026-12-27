@@ -298,6 +298,7 @@ describe('Batch 4: Epistemic Isolation & Epoch Compaction Hardening', () => {
       mode: 'hybrid_subagent',
       options: { enableRawFloorRecall: false, enableConsistencyLinter: false },
     });
-    assert.match(dyn.text, /\[盲区\|#5楼\] 阿福\(peer_b\) 尚不知晓：.*密信.*知情者:苏婉/);
+    assert.ok(!dyn.text.includes('严禁读心'), '@D1 must never inject pink-elephant 严禁读心 prohibitions');
+    assert.ok(!dyn.text.includes('尚不知晓'), '@D1 must not excavate unmentioned secrets into a blind-spot blacklist');
   });
 });

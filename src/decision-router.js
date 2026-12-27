@@ -282,11 +282,9 @@ export async function executeSlotJsonRequest({
 function isOpenAiStyleConfig(cfg) {
   if (cfg.provider === 'openai') return true;
   if (cfg.provider === 'gemini') return false;
-  const base = String(cfg.baseUrl || '');
-  if (/generativelanguage\.googleapis\.com/i.test(base)) return false;
-  if (/\/chat\/completions$/i.test(base)) return true;
-  if (/\/v1$/i.test(base) && !/gemini/i.test(String(cfg.model || ''))) return true;
-  return false;
+  const base = String(cfg.baseUrl || '').trim();
+  if (!base || /generativelanguage\.googleapis\.com/i.test(base)) return false;
+  return true;
 }
 
 function isNativeDecisionsApiConfig(cfg) {

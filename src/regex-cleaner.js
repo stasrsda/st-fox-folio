@@ -124,17 +124,19 @@ let attemptedNativeLoad = false;
 export async function loadNativeRegexEngine() {
   if (attemptedNativeLoad) return cachedNativeRegex;
   attemptedNativeLoad = true;
-  try {
-    const mod = await import('../../../../extensions/regex/engine.js');
-    if (mod && typeof mod.getRegexedString === 'function' && mod.regex_placement) {
-      cachedNativeRegex = {
-        getRegexedString: mod.getRegexedString,
-        regex_placement: mod.regex_placement,
-      };
-      return cachedNativeRegex;
+  for (const candidatePath of ['../../../../extensions/regex/engine.js', '/scripts/extensions/regex/engine.js']) {
+    try {
+      const mod = await import(candidatePath);
+      if (mod && typeof mod.getRegexedString === 'function' && mod.regex_placement) {
+        cachedNativeRegex = {
+          getRegexedString: mod.getRegexedString,
+          regex_placement: mod.regex_placement,
+        };
+        return cachedNativeRegex;
+      }
+    } catch {
+      // Expected outside SillyTavern browser host or alternate install root
     }
-  } catch {
-    // Expected outside SillyTavern browser host
   }
   cachedNativeRegex = null;
   return null;
@@ -265,11 +267,15 @@ export function collectSafeHostStripScripts(ctx) {
       seen.add(dedupeKey);
       const compiled = compileCustomPattern(script.findRegex);
       if (!compiled) continue;
+      if (script.substituteRegex && /\{\{(?:char|user)\}\}/i.test(script.findRegex)) continue;
       out.push({
         name: String(script.scriptName || compiled.label || 'host_regex').trim(),
         regex: compiled.regex,
         replaceString: String(script.replaceString ?? ''),
         placement,
+        markdownOnly: Boolean(script.markdownOnly),
+        minDepth: Number.isFinite(Number(script.minDepth)) ? Number(script.minDepth) : null,
+        maxDepth: Number.isFinite(Number(script.maxDepth)) ? Number(script.maxDepth) : null,
       });
     }
   }
@@ -330,8 +336,12 @@ export function cleanFloorText(rawText, options = {}) {
   // Layer 2: Auto-borrowed safe pure-strip/unwrap regex scripts from host preset & character card
   if (options?.autoBorrowHostStripRegex !== false && Array.isArray(options?.hostStripScripts) && options.hostStripScripts.length > 0) {
     const targetPlacement = options.isUser ? 1 : 2;
+    const depth = Number.isFinite(options.depth) ? options.depth : 0;
     for (const script of options.hostStripScripts) {
       if (!script?.regex || !Array.isArray(script.placement) || !script.placement.includes(targetPlacement)) continue;
+      if (usedNativeRegex && script.markdownOnly) continue;
+      if (Number.isFinite(script.minDepth) && depth < script.minDepth) continue;
+      if (Number.isFinite(script.maxDepth) && depth > script.maxDepth) continue;
       try {
         let matched = false;
         const nextText = text.replace(script.regex, (...args) => {
