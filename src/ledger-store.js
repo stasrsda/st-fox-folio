@@ -941,7 +941,7 @@ function evaluatePeerPromotions(ledger) {
   }
 
   for (const peer of Object.values(ledger.peers || {})) {
-    if (!peer || peer.status === 'merged' || peer.status === 'deceased') continue;
+    if (!peer || peer.id === 'user' || peer.status === 'merged' || peer.status === 'deceased') continue;
     if (peer.userLocked === true || isFieldLocked(peer, 'tier')) continue;
 
     if (peer.tier === 'transient') {
@@ -1698,15 +1698,14 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     if (!sig || typeof sig !== 'object') continue;
     const explicitId = String(sig.id || sig.peerId || sig.peer_id || '').trim();
     const cleanName = String(sig.name || '').trim();
-    if (explicitId === 'user') continue;
     if (!explicitId && !cleanName) continue; // Never invent nameless phantom peer_xxx entries
 
     let rawId = explicitId;
-    if (cleanName) {
+    if (rawId !== 'user' && cleanName) {
       const candidateCanonical = rawId ? resolveCanonicalPeerId(ledger, rawId, deltaPeerIdMap) : '';
       if (!candidateCanonical || !ledger.peers?.[candidateCanonical]) {
         const matched = Object.values(ledger.peers || {}).find(
-          p => p && p.status !== 'merged' && (p.name === cleanName || (Array.isArray(p.aliases) && p.aliases.includes(cleanName))),
+          p => p && p.id !== 'user' && p.status !== 'merged' && (p.name === cleanName || (Array.isArray(p.aliases) && p.aliases.includes(cleanName))),
         );
         if (matched) {
           rawId = matched.id;
@@ -1715,23 +1714,25 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         }
       }
     }
-    const peerId = resolveCanonicalPeerId(ledger, rawId, deltaPeerIdMap);
-    if (!peerId || peerId === 'user') continue;
+    const peerId = rawId === 'user' ? 'user' : resolveCanonicalPeerId(ledger, rawId, deltaPeerIdMap);
+    if (!peerId) continue;
     if (explicitId && explicitId !== peerId) {
       deltaPeerIdMap.set(explicitId, peerId);
     }
     const existing = ledger.peers[peerId];
+    const isUserPeer = peerId === 'user';
 
     if (!existing) {
-      if (!cleanName && /^peer_[a-z0-9]+_[a-z0-9]+$/i.test(peerId)) continue;
+      if (!isUserPeer && !cleanName && /^peer_[a-z0-9]+_[a-z0-9]+$/i.test(peerId)) continue;
       ledger.peers[peerId] = {
         id: peerId,
-        name: cleanName || peerId,
+        ...(isUserPeer ? { isUser: true } : {}),
+        name: cleanName || (isUserPeer ? '主角' : peerId),
         aliases: dedupeStrings(sig.aliases),
-        tier: sig.tier || 'transient',
-        status: VALID_PEER_STATUSES.has(sig.status) ? sig.status : 'active',
+        tier: isUserPeer ? 'core' : (sig.tier || 'transient'),
+        status: isUserPeer ? 'active' : (VALID_PEER_STATUSES.has(sig.status) ? sig.status : 'active'),
         mergedInto: null,
-        ...(typeof sig.role === 'string' && sig.role.trim() ? { role: sig.role.trim() } : {}),
+        ...(typeof sig.role === 'string' && sig.role.trim() ? { role: sig.role.trim() } : (isUserPeer ? { role: '主角' } : {})),
         factionIds: dedupeStrings(sig.factionIds),
         currentLocationId: sig.currentLocationId ?? null,
         sourceFloor: floorNum,

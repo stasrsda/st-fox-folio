@@ -90,7 +90,7 @@ export function buildRelationGraphView({
   };
 
   for (const p of Object.values(peersObj)) {
-    if (!p || !p.id || p.status === 'merged') continue;
+    if (!p || !p.id || p.id === 'user' || p.status === 'merged') continue;
     if (
       hideTransientAndDormant &&
       p.id !== selectedPeerId &&

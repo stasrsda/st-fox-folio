@@ -635,3 +635,73 @@ test('9. Character voice corpus supports listing active anchors and deleting cli
   const afterReapply = selectPeerVoiceAnchors(ledger, 'peer_su', { maxQuotes: 5 });
   assert.ok(afterReapply.every(x => !x.text.includes('成功引起了我的注意')));
 });
+
+test('Voice Anchors: retroactive multi-character card speaker attribution & User 5-anchor anti-OOC dossier', () => {
+  const ledger = createEmptyLedger({ ledgerId: 'lg_voice_multi', boundChatId: 'chat_voice_multi' });
+  applyObserverDelta(ledger, 1, {
+    frame: 'present',
+    peerSignals: [
+      { id: 'user', name: '白泽', role: '主角', appearance: '青布长衫，后脑微伤', summary: '行事冷静，善用律法反制' },
+      { id: 'peer_su_wantang', name: '苏晚棠', tier: 'core' },
+    ],
+    observations: [
+      {
+        id: 'obs_m1',
+        category: 'conflict',
+        visibility: 'spoken',
+        knownBy: ['user', 'peer_su_wantang'],
+        fact: '苏晚棠当街援引大明律驳斥退婚。',
+        verifiedQuotes: [
+          { speaker: '残明余烬1.9', text: '右手猛地一挥，“啪”地一声砸在桌上。', floor: 1, verified: true },
+          { speaker: '残明余烬1.9', text: '<img>苏晚棠:日常</img> 苏晚棠丝毫不让，上前一步喝道：“大明律定得明白，夫家五年无故不娶，才准退婚！”', floor: 1, verified: true },
+        ],
+      },
+      {
+        id: 'obs_u1',
+        category: 'conflict',
+        visibility: 'spoken',
+        knownBy: ['user', 'peer_su_wantang'],
+        fact: '白泽当众反唇相讥并提出公堂对质。',
+        verifiedQuotes: [
+          { speaker: '白泽', text: '“我看你确实什么都敢，大明律都成了拿来压你的东西，要不咱们堂上走一遭？”', floor: 1, verified: true },
+          { speaker: '白泽', text: '“账目一笔是一笔，少拿陈年旧话糊弄人。”', floor: 2, verified: true },
+          { speaker: '白泽', text: '“我既然进了这扇门，就没打算空手出去。”', floor: 3, verified: true },
+          { speaker: '白泽', text: '“三日为期，字据按手印，谁反悔谁去衙门领板子。”', floor: 4, verified: true },
+          { speaker: '白泽', text: '“别拿长辈身份压我，讲理就坐下说。”', floor: 5, verified: true },
+          { speaker: '白泽', text: '“这事到此为止，再提便休怪我翻脸。”', floor: 6, verified: true },
+        ],
+      },
+    ],
+  });
+
+  // 1. User peer is created & pinned as core/active
+  assert.equal(ledger.peers.user?.name, '白泽');
+  assert.equal(ledger.peers.user?.tier, 'core');
+  assert.equal(ledger.peers.user?.status, 'active');
+
+  // 2. Retroactive NPC speaker attribution extracts 苏晚棠's line even when speaker is the card name "残明余烬1.9",
+  // strips <img> tags, and ignores short onomatopoeia “啪”
+  const npcAnchors = selectPeerVoiceAnchors(ledger, 'peer_su_wantang', { maxQuotes: 2, userName: '白泽' });
+  assert.equal(npcAnchors.length, 1);
+  assert.ok(npcAnchors[0].text.includes('大明律定得明白'));
+  assert.ok(!npcAnchors[0].text.includes('<img>'));
+
+  // 3. User voice anchors default to up to 5 active anchors (more than NPC's 2)
+  const userAnchors = selectPeerVoiceAnchors(ledger, 'user', { userName: '白泽' });
+  assert.equal(userAnchors.length, 5);
+  const userCorpus = listPeerVoiceCorpus(ledger, 'user', { userName: '白泽' });
+  assert.equal(userCorpus.length, 6);
+  assert.equal(userCorpus.filter(x => x.isActiveAnchor).length, 5);
+
+  // 4. @D1 dynamic injection includes Protagonist dossier + 5 User Voice Anchors for anti-OOC
+  const dyn = compileDynamicInjection({
+    ledger,
+    latestUserText: '苏晚棠怎么看？',
+    currentChatLength: 8,
+    mode: 'pure_wide_prefix',
+    options: { userName: '白泽', enableVoiceAnchors: true },
+  });
+  assert.ok(dyn.text.includes('主角原声锚点(防抢话OOC参考)：'), 'must inject user voice anchors in @D1');
+  assert.ok(dyn.text.includes('青布长衫，后脑微伤'), 'must include user appearance in @D1');
+  assert.ok(dyn.text.includes('大明律定得明白'), 'must include retroactively attributed NPC voice anchor in @D1');
+});

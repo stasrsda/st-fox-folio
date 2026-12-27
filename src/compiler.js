@@ -1146,28 +1146,119 @@ export function selectRawFloorExcerpts({
   return result;
 }
 
+const STRIP_ZW_RE = /[\u200B-\u200D\uFEFF]/g;
+const IMG_TAG_SPEAKER_RE = /<img>\s*([^:<>\s]+)\s*:[^<]*<\/img>/i;
+const IMG_TAG_STRIP_RE = /<img>[^<]*<\/img>\s*/gi;
+const DIALOGUE_OPEN_QUOTE_RE = /[“「『"]/;
+
+function stripZeroWidth(str) {
+  return String(str || '').replace(STRIP_ZW_RE, '');
+}
+
+function cleanAnchorDisplayText(rawText) {
+  return stripZeroWidth(rawText).replace(IMG_TAG_STRIP_RE, '').trim();
+}
+
+function buildPeerMatchIndex(ledger, userName = '') {
+  const peerTerms = [];
+  const knownNamesLower = new Set(['user']);
+  const userPeer = ledger?.peers?.user;
+  const userNamesLower = new Set(['user']);
+  const addUserName = (v) => {
+    const t = stripZeroWidth(v).trim().toLowerCase();
+    if (t) {
+      userNamesLower.add(t);
+      knownNamesLower.add(t);
+    }
+  };
+  addUserName(userName);
+  addUserName(userPeer?.name);
+  for (const a of Array.isArray(userPeer?.aliases) ? userPeer.aliases : []) addUserName(a);
+
+  for (const p of Object.values(ledger?.peers || {})) {
+    if (!p || !p.id || p.status === 'merged' || p.id === 'user') continue;
+    const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases : [])]
+      .map(t => stripZeroWidth(t).trim())
+      .filter(t => t.length >= 2)
+      .sort((a, b) => b.length - a.length);
+    knownNamesLower.add(p.id.toLowerCase());
+    for (const t of terms) knownNamesLower.add(t.toLowerCase());
+    peerTerms.push({ id: p.id, terms });
+  }
+  return { peerTerms, knownNamesLower, userNamesLower };
+}
+
+function resolveQuoteSpeakerPeerId(ledger, quote, index) {
+  const spkRaw = stripZeroWidth(quote?.speaker || '').trim();
+  const spkLower = spkRaw.toLowerCase();
+  if (spkLower) {
+    if (index.userNamesLower.has(spkLower)) return 'user';
+    const spkCanon = resolveCanonicalPeerId(ledger, spkRaw);
+    if (spkCanon && spkCanon !== 'user' && ledger?.peers?.[spkCanon]) return spkCanon;
+    if (index.knownNamesLower.has(spkLower)) return spkCanon || spkRaw;
+  }
+
+  // Fallback for multi-character / RPG cards where floorItem.speaker is the card name
+  // (e.g. "残明余烬1.9"): attribute spoken dialogue to the peer named right before the quote.
+  const clean = stripZeroWidth(quote?.text || '').trim();
+  if (!clean) return null;
+
+  const imgMatch = clean.match(IMG_TAG_SPEAKER_RE);
+  if (imgMatch) {
+    const imgName = imgMatch[1].trim();
+    const hit = index.peerTerms.find(pt => pt.terms.includes(imgName));
+    if (hit) return hit.id;
+  }
+
+  const qIdx = clean.search(DIALOGUE_OPEN_QUOTE_RE);
+  if (qIdx <= 0) return null;
+  const afterQuote = clean.slice(qIdx + 1).replace(/[“”「」『』"'，。？！?!…—、\s]/g, '');
+  if (afterQuote.length < 4) return null; // Filter out short onomatopoeia like “啪”/“呼”
+
+  const prefix = clean.slice(0, qIdx);
+  let best = null;
+  for (const pt of index.peerTerms) {
+    for (const term of pt.terms) {
+      const idx = prefix.lastIndexOf(term);
+      if (idx >= 0) {
+        const score = idx * 100 + term.length;
+        if (!best || score > best.score) {
+          best = { id: pt.id, score };
+        }
+      }
+    }
+  }
+  return best ? best.id : null;
+}
+
 /**
- * Selects up to `maxQuotes` verified distinctive spoken quotes for a peer (0ms deterministic)
+ * Selects up to `maxQuotes` verified distinctive spoken quotes for a peer (or 'user', 0ms deterministic)
  * to anchor character voice and prevent long-chat OOC persona drift in @D1 spotlight dossiers.
  *
  * @param {object} ledger
  * @param {string} peerId
- * @param {{ maxQuotes?: number }} [options]
+ * @param {{ maxQuotes?: number, userName?: string }} [options]
  * @returns {Array<{ text: string, floor: number|null, score: number }>}
  */
 export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
+  if (!ledger || typeof ledger !== 'object' || !peerId) return [];
+  const canonicalTarget = peerId === 'user' ? 'user' : resolveCanonicalPeerId(ledger, peerId);
+  if (!canonicalTarget) return [];
+  const defaultMax = canonicalTarget === 'user' ? 5 : 2;
   const maxQuotes = Number.isFinite(Number(options?.maxQuotes))
     ? Math.max(0, Math.floor(Number(options.maxQuotes)))
-    : 2;
-  if (!ledger || typeof ledger !== 'object' || !peerId || maxQuotes <= 0) return [];
+    : defaultMax;
+  if (maxQuotes <= 0) return [];
 
-  const canonicalTarget = resolveCanonicalPeerId(ledger, peerId);
-  if (!canonicalTarget || canonicalTarget === 'user') return [];
+  const matchIndex = buildPeerMatchIndex(ledger, options?.userName || '');
   const peer = ledger.peers?.[canonicalTarget];
   const matchNames = new Set([canonicalTarget.toLowerCase()]);
-  if (peer?.name) matchNames.add(String(peer.name).trim().toLowerCase());
+  if (canonicalTarget === 'user') {
+    for (const un of matchIndex.userNamesLower) matchNames.add(un);
+  }
+  if (peer?.name) matchNames.add(stripZeroWidth(peer.name).trim().toLowerCase());
   for (const alias of Array.isArray(peer?.aliases) ? peer.aliases : []) {
-    if (typeof alias === 'string' && alias.trim()) matchNames.add(alias.trim().toLowerCase());
+    if (typeof alias === 'string' && alias.trim()) matchNames.add(stripZeroWidth(alias).trim().toLowerCase());
   }
 
   const candidates = [];
@@ -1183,12 +1274,11 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
     for (let qIdx = 0; qIdx < quotes.length; qIdx++) {
       const q = quotes[qIdx];
       if (!q || typeof q !== 'object' || q.verified === false) continue;
-      const text = String(q.text || '').trim();
+      const text = cleanAnchorDisplayText(q.text || '');
       if (text.length < 4) continue;
-      const spkRaw = String(q.speaker || '').trim();
-      if (!spkRaw) continue;
-      const spkCanon = resolveCanonicalPeerId(ledger, spkRaw).toLowerCase();
-      if (!matchNames.has(spkCanon) && !matchNames.has(spkRaw.toLowerCase())) continue;
+      const resolvedSpk = resolveQuoteSpeakerPeerId(ledger, q, matchIndex);
+      if (!resolvedSpk) continue;
+      if (!matchNames.has(resolvedSpk.toLowerCase())) continue;
 
       const len = text.length;
       let lenBonus = 0;
@@ -1266,20 +1356,26 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
  */
 export function listPeerVoiceCorpus(ledger, peerId, options = {}) {
   if (!ledger || typeof ledger !== 'object' || !peerId) return [];
+  const canonicalTarget = peerId === 'user' ? 'user' : resolveCanonicalPeerId(ledger, peerId);
+  if (!canonicalTarget) return [];
+  const defaultActive = canonicalTarget === 'user' ? 5 : 2;
   const activeCount = Number.isFinite(Number(options?.activeCount))
     ? Math.max(0, Math.floor(Number(options.activeCount)))
-    : 2;
+    : defaultActive;
+  const userName = options?.userName || '';
 
-  const activeAnchors = selectPeerVoiceAnchors(ledger, peerId, { maxQuotes: activeCount });
+  const activeAnchors = selectPeerVoiceAnchors(ledger, canonicalTarget, { maxQuotes: activeCount, userName });
   const activeKeys = new Set(activeAnchors.map(a => `${a.obsId}::${a.quoteIndex}`));
 
-  const canonicalTarget = resolveCanonicalPeerId(ledger, peerId);
-  if (!canonicalTarget || canonicalTarget === 'user') return [];
+  const matchIndex = buildPeerMatchIndex(ledger, userName);
   const peer = ledger.peers?.[canonicalTarget];
   const matchNames = new Set([canonicalTarget.toLowerCase()]);
-  if (peer?.name) matchNames.add(String(peer.name).trim().toLowerCase());
+  if (canonicalTarget === 'user') {
+    for (const un of matchIndex.userNamesLower) matchNames.add(un);
+  }
+  if (peer?.name) matchNames.add(stripZeroWidth(peer.name).trim().toLowerCase());
   for (const alias of Array.isArray(peer?.aliases) ? peer.aliases : []) {
-    if (typeof alias === 'string' && alias.trim()) matchNames.add(alias.trim().toLowerCase());
+    if (typeof alias === 'string' && alias.trim()) matchNames.add(stripZeroWidth(alias).trim().toLowerCase());
   }
 
   const allItems = [];
@@ -1289,12 +1385,11 @@ export function listPeerVoiceCorpus(ledger, peerId, options = {}) {
     for (let qIdx = 0; qIdx < quotes.length; qIdx++) {
       const q = quotes[qIdx];
       if (!q || typeof q !== 'object' || q.verified === false) continue;
-      const text = String(q.text || '').trim();
+      const text = cleanAnchorDisplayText(q.text || '');
       if (!text) continue;
-      const spkRaw = String(q.speaker || '').trim();
-      if (!spkRaw) continue;
-      const spkCanon = resolveCanonicalPeerId(ledger, spkRaw).toLowerCase();
-      if (!matchNames.has(spkCanon) && !matchNames.has(spkRaw.toLowerCase())) continue;
+      const resolvedSpk = resolveQuoteSpeakerPeerId(ledger, q, matchIndex);
+      if (!resolvedSpk) continue;
+      if (!matchNames.has(resolvedSpk.toLowerCase())) continue;
 
       const floor = Number.isFinite(Number(q.floor ?? obs.sourceFloor))
         ? Math.floor(Number(q.floor ?? obs.sourceFloor))
@@ -1487,7 +1582,7 @@ function collectSpotlightPeers(ledger, presentPeers = [], latestUserText = '', c
     const probe = recentPieces.join('\n').toLowerCase();
     if (probe.trim()) {
       const candidates = Object.values(ledger?.peers || {})
-        .filter(p => p && p.status !== 'merged' && !seen.has(p.id))
+        .filter(p => p && p.id !== 'user' && p.status !== 'merged' && !seen.has(p.id))
         .sort((a, b) => ((a.tier === 'core' ? 0 : 1) - (b.tier === 'core' ? 0 : 1)) || ((b.lastSeenFloor ?? 0) - (a.lastSeenFloor ?? 0)));
       for (const p of candidates) {
         if (out.length >= maxPeers) break;
@@ -1503,16 +1598,39 @@ function collectSpotlightPeers(ledger, presentPeers = [], latestUserText = '', c
   return out;
 }
 
-function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2, mvuSets = null } = {}) {
-  if (!Array.isArray(spotlightPeerIds) || spotlightPeerIds.length === 0) return [];
-  const spotSet = new Set(['user', ...spotlightPeerIds]);
+function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2, maxUserVoiceAnchors = 5, userName = '', mvuSets = null } = {}) {
   const lines = [];
+  const userPeer = ledger?.peers?.user;
+  const userAnchors = enableVoiceAnchors !== false
+    ? selectPeerVoiceAnchors(ledger, 'user', { maxQuotes: maxUserVoiceAnchors, userName })
+    : [];
+  if (userPeer || userAnchors.length > 0) {
+    if (userPeer) {
+      lines.push(formatActivePeerLine({ ...userPeer, name: userPeer.name || userName || '主角', tier: 'core' }, ledger));
+    } else {
+      lines.push(`- [主角] ${userName || '主角'}`);
+    }
+    if (userAnchors.length > 0) {
+      const anchorText = userAnchors
+        .map(a => `「${a.text}」${Number.isFinite(a.floor) ? `[#${a.floor}楼]` : ''}`)
+        .join(' / ');
+      lines.push(`  主角原声锚点(防抢话OOC参考)：${anchorText}`);
+    }
+    const userTableLines = collectPeerCustomTableLines(ledger, 'user', mvuSets || { exactSet: new Set(), leafSet: new Set() });
+    for (const tl of userTableLines.slice(0, 4)) {
+      lines.push(tl);
+    }
+  }
+
+  if (!Array.isArray(spotlightPeerIds) || spotlightPeerIds.length === 0) return lines;
+  const spotSet = new Set(['user', ...spotlightPeerIds]);
   for (const pid of spotlightPeerIds) {
+    if (pid === 'user') continue;
     const p = ledger?.peers?.[pid];
     if (!p) continue;
     lines.push(formatActivePeerLine(p, ledger));
     if (enableVoiceAnchors !== false) {
-      const anchors = selectPeerVoiceAnchors(ledger, pid, { maxQuotes: maxVoiceAnchors });
+      const anchors = selectPeerVoiceAnchors(ledger, pid, { maxQuotes: maxVoiceAnchors, userName });
       if (anchors.length > 0) {
         const anchorText = anchors
           .map(a => `「${a.text}」${Number.isFinite(a.floor) ? `[#${a.floor}楼]` : ''}`)
@@ -1600,6 +1718,8 @@ function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBr
   const spotlightLines = buildSpotlightPeerDossiers(safeLedger, spotlightPeerIds, {
     enableVoiceAnchors: options?.enableVoiceAnchors !== false,
     maxVoiceAnchors: options?.maxVoiceAnchors ?? 2,
+    maxUserVoiceAnchors: options?.maxUserVoiceAnchors ?? 5,
+    userName: options?.userName || '',
     mvuSets: spotlightMvuSets,
   });
   const epistemicLines = buildEpistemicProjectionLines(safeLedger, spotlightPeerIds, subagentBriefing, options?.maxEpistemicLines ?? 8);

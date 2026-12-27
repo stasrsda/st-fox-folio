@@ -1727,6 +1727,7 @@ export function createArcLedgerController({
         chat: activeChat,
         options: {
           recentWindow: fastStaticOpts.recentWindow,
+          userName: String(ctx?.name1 || '').trim(),
           dynamicMinFloor: fastPlan.dynamicMinFloor,
           enableRawFloorRecall: settings.rawFloorRecallEnabled !== false,
           enableConsistencyLinter: settings.consistencyLinterEnabled !== false,
@@ -1966,6 +1967,7 @@ export function createArcLedgerController({
       chat: activeChat,
       options: {
         mutateHabitCooldown: true,
+        userName: String(ctx?.name1 || '').trim(),
         recordRecalls: true,
         recentWindow: settings.recentWindow ?? 12,
         dynamicMinFloor: contextPlan.dynamicMinFloor,
@@ -3409,7 +3411,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261227-2';
+  const UI_BUILD_ID = '20261227-3';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

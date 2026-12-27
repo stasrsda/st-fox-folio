@@ -636,12 +636,14 @@ test('applyObserverDelta resolves peerSignals.peerId alias and never creates nam
     peerSignals: [
       { peerId: 'peer_su_wantang', currentMindset: '担心药铺亏空' },
       { tier: 'core' }, // nameless & id-less -> must be ignored
-      { id: 'user', name: '主角' }, // user -> must not create peer
+      { id: 'user', name: '主角' }, // user -> creates pinned core protagonist dossier
     ],
   }, { floorFingerprint: computeFingerprint('floor 1') });
 
-  assert.deepEqual(Object.keys(ledger.peers), ['peer_su_wantang']);
+  assert.deepEqual(Object.keys(ledger.peers).sort(), ['peer_su_wantang', 'user']);
   assert.equal(ledger.peers.peer_su_wantang.currentMindset, '担心药铺亏空');
+  assert.equal(ledger.peers.user.tier, 'core');
+  assert.equal(ledger.peers.user.status, 'active');
 });
 
 test('relation attitudeHistory auto-records previous attitudes on change and prunes on truncateFromFloor', () => {

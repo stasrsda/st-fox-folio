@@ -59,7 +59,7 @@ function findPeerCustomTableRows(ledger, peerId) {
 
 function openRelationEditorModal({ rel = null, ledger, ctx, controller, onSaved }) {
   const isNew = !rel;
-  const activePeers = Object.values(ledger?.peers || {}).filter(p => p && p.status !== 'merged');
+  const activePeers = Object.values(ledger?.peers || {}).filter(p => p && p.id !== 'user' && p.status !== 'merged');
   const peerOptions = [
     { id: 'user', name: displayPeerName(ledger, ctx, 'user') },
     ...activePeers.map(p => ({ id: p.id, name: `${p.name} (${p.id})` })),
@@ -160,7 +160,7 @@ function openRelationEditorModal({ rel = null, ledger, ctx, controller, onSaved 
 }
 
 function openAliasMergeModal({ ledger, controller, onSaved }) {
-  const peers = Object.values(ledger?.peers || {}).filter(p => p && p.status !== 'merged');
+  const peers = Object.values(ledger?.peers || {}).filter(p => p && p.id !== 'user' && p.status !== 'merged');
   if (peers.length < 2) {
     showToast('至少需要 2 位活跃角色才可合并别名', 'warn');
     return;
@@ -314,11 +314,41 @@ function openRelationGraphModal({ ledger, ctx, controller, onRefresh }) {
 }
 
 export function openPeerDossierModal({ peerId, controller, ctx = null, ledger = null, onRefresh = null } = {}) {
+  if (peerId === 'user' && ledger && !ledger.peers?.user) {
+    if (!ledger.peers || typeof ledger.peers !== 'object') ledger.peers = {};
+    ledger.peers.user = {
+      id: 'user',
+      isUser: true,
+      name: displayPeerName(ledger, ctx, 'user'),
+      aliases: [],
+      tier: 'core',
+      status: 'active',
+      mergedInto: null,
+      role: '主角',
+      factionIds: [],
+      currentLocationId: null,
+      sourceFloor: 0,
+      lastSeenFloor: ledger.waterlineFloor || 0,
+      mentionCount: 1,
+      interactionCount: 1,
+      summary: '',
+      currentMindset: '',
+      appearance: '',
+      appearanceHistory: [],
+      epistemicNotes: [],
+      lockedFields: [],
+      fieldLockFloors: {},
+      userLocked: false,
+    };
+  }
   const peer = ledger?.peers?.[peerId];
   if (!peer) return null;
 
+  const isUserPeer = peerId === 'user';
+  const userName = displayPeerName(ledger, ctx, 'user');
+
   const renderDossier = (sheet) => {
-    const corpus = listPeerVoiceCorpus(ledger, peerId, { activeCount: 2 });
+    const corpus = listPeerVoiceCorpus(ledger, peerId, { activeCount: isUserPeer ? 5 : 2, userName });
     const tableRows = findPeerCustomTableRows(ledger, peerId);
     const rels = (ledger.relations || []).filter(r => r && (r.fromId === peerId || r.toId === peerId));
     const peerThreads = (ledger.threads || []).filter(t => Array.isArray(t.involvedPeers) && t.involvedPeers.includes(peerId));
@@ -380,7 +410,7 @@ export function openPeerDossierModal({ peerId, controller, ctx = null, ledger = 
         ${renderSwitch({ id: 'arc-dos-lock', checked: isLocked, ariaLabel: 'P0 锁定人物档案' })}
       </div>
 
-      <div class="arc-section-heading">🗣️ 角色原声语料库 (${corpus.length}) · 点 ✕ 可清除八股台词</div>
+      <div class="arc-section-heading">🗣️ ${isUserPeer ? '主角原声语料库（@D1 默认激活前 5 条，防抢话 OOC）' : '角色原声语料库'} (${corpus.length}) · 点 ✕ 可清除八股台词</div>
       ${corpus.length === 0
         ? `<div class="arc-empty-card">暂无已校验的角色原声语料</div>`
         : `<div class="arc-quote-list">
@@ -538,9 +568,30 @@ export function renderPeersTab({
   let bodyHtml = '';
 
   if (subTab === 'roster') {
-    const activePeers = allPeers.filter(p => (p.status || 'active') === 'active');
-    const dormantPeers = allPeers.filter(p => p.status === 'dormant');
-    const deceasedPeers = allPeers.filter(p => p.status === 'deceased');
+    const npcPeers = allPeers.filter(p => p.id !== 'user');
+    const activePeers = npcPeers.filter(p => (p.status || 'active') === 'active');
+    const dormantPeers = npcPeers.filter(p => p.status === 'dormant');
+    const deceasedPeers = npcPeers.filter(p => p.status === 'deceased');
+    const userDisplayName = displayPeerName(ledger, ctx, 'user');
+    const userPeer = ledger.peers?.user || null;
+    const userVoiceCount = listPeerVoiceCorpus(ledger, 'user', { activeCount: 5, userName: userDisplayName }).length;
+    const userCardHtml = `
+      <div class="arc-section-heading">👑 主角档案（User · 防抢话 OOC）</div>
+      <div class="arc-peer-grid">
+        <button type="button" class="arc-peer-card" data-open-dossier="user">
+          <div class="arc-peer-card-head">
+            <strong>${escapeHtml(userPeer?.name || userDisplayName)}</strong>
+            <div class="arc-pill-row">
+              ${renderPill('核心主角', 'ok')}
+              ${renderPill(`原声 ${userVoiceCount} 条`, userVoiceCount > 0 ? 'accent' : 'muted')}
+            </div>
+          </div>
+          <div class="arc-peer-role">${escapeHtml(userPeer?.role || '主角 / 玩家角色')}</div>
+          ${userPeer?.currentMindset ? `<div class="arc-peer-mindset">心境：${escapeHtml(userPeer.currentMindset)}</div>` : ''}
+          ${userPeer?.summary ? `<p class="arc-peer-summary">${escapeHtml(userPeer.summary)}</p>` : `<p class="arc-peer-summary">点开维护主角外貌、人设与原声锚点（@D1 默认注入 5 条原声防抢话跑偏）</p>`}
+        </button>
+      </div>
+    `;
 
     const renderGroup = (title, list, tone = 'muted') => {
       if (list.length === 0) return '';
@@ -568,15 +619,18 @@ export function renderPeersTab({
       `;
     };
 
-    bodyHtml = allPeers.length === 0
-      ? `<div class="arc-empty-card">暂无已建档人物（可在中枢点「一键开新卡」自动从角色卡与世界书初始化）</div>`
-      : [
-          renderGroup('核心人物', activePeers.filter(p => p.tier === 'core'), 'ok'),
-          renderGroup('常驻人物', activePeers.filter(p => p.tier === 'recurring'), 'accent'),
-          renderGroup('初登场人物', activePeers.filter(p => !['core', 'recurring'].includes(p.tier)), 'muted'),
-          renderGroup('休眠人物 (dormant)', dormantPeers, 'muted'),
-          renderGroup('已故人物 (deceased)', deceasedPeers, 'danger'),
-        ].join('');
+    bodyHtml = [
+      userCardHtml,
+      npcPeers.length === 0
+        ? `<div class="arc-empty-card">暂无已建档 NPC（可在中枢点「一键开新卡」自动从角色卡与世界书初始化）</div>`
+        : [
+            renderGroup('核心人物', activePeers.filter(p => p.tier === 'core'), 'ok'),
+            renderGroup('常驻人物', activePeers.filter(p => p.tier === 'recurring'), 'accent'),
+            renderGroup('初登场人物', activePeers.filter(p => !['core', 'recurring'].includes(p.tier)), 'muted'),
+            renderGroup('休眠人物 (dormant)', dormantPeers, 'muted'),
+            renderGroup('已故人物 (deceased)', deceasedPeers, 'danger'),
+          ].join(''),
+    ].join('');
   } else {
     bodyHtml = rels.length === 0
       ? `<div class="arc-empty-card">暂无有向关系记录，可点击上方「🤖 补全」或「➕ 加关系」</div>`

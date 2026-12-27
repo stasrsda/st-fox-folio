@@ -355,7 +355,7 @@ export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksE
   const lines = [
     '你是角色扮演记忆系统的「异步观察员 (Observer)」。请严格基于给定的已清洗楼层文本提取客观事实增量，仅输出合法 JSON，严禁输出文学描写、抒情套话或多余解释。',
     '核心规则：',
-    '1. 严禁虚构台词或引用：优先使用句子编号 quoteRefs（如 "M0.S1"），若提供 quotes 则必须逐字摘自正文，不得改写或引用被剥离的思考内容。',
+    '1. 严禁虚构台词或引用：优先使用句子编号 quoteRefs（如 "M0.S1"），若提供 quotes 则必须逐字摘自正文并注明实际说话角色（如 {"speaker":"角色名","text":"逐字原话"}），不得改写或引用被剥离的思考内容。',
     '2. 严格区分叙述框架 frame：present（当前主线现实）、dream（梦境）、flashback（回忆/闪回）、hypothetical（假设/推演）、ooc（场外）。非 present 楼层严禁输出 worldUpdates 或 customTableOps。',
     '3. 严格标注信息边界 visibility（spoken | private_to_subset | inner_only）与 knownBy（确切知晓该事实的角色 ID 列表，含 "user"）。【公开/私密拆分】若同一楼既有公开言行又有私密意图、暗中动作或内心独白，必须拆成两条独立 observation（公开的标 spoken，私密/内心标 private_to_subset 或 inner_only），严禁混在同一条里共用 knownBy。若未在 knownBy 中的角色对该事实持有误信/传闻/推断，请填写可选字段 beliefOverrides（{ "<peerId>": { "content": "该角色误以为/听到的版本", "sourceType": "rumor_false|hearsay|inferred|distorted" } }）；若已获真相的知情角色另听闻冲突传闻，请填写可选字段 conflictRumors（{ "<peerId>": [{ "content": "冲突传闻内容", "sourceType": "hearsay|rumor_false" }] }）。【回头更新旧档】请对照输入中的 relatedExistingObservations：若本楼新事实推翻/更新了某条旧观察，必须用其精确 id 填写 supersedesObsIds（["obs_旧ID"]）；若某角色此前的误信/假传闻在本楼被澄清，必须填写 resolvesBeliefs（[{ "obsId": "obs_旧ID", "peerIds": ["peer_id"] }]）。',
     '4. 档案白话硬规范（禁八股）：fact、心境、态度、心结必须用平实客观的史官/刑侦档案短语，只记录具体言行、筹码与立场，严禁网文腔、成语堆砌或心理套话（❌「心中五味杂陈」「神色莫测」「一丝不易察觉的涟漪」→ ✅「因药库欠银戒备，暂观望」「当面答应借粮，要求三日后立字据」）。',
