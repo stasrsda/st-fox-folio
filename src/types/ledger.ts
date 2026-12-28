@@ -8,6 +8,39 @@ export type NarrativeFrame = 'present' | 'dream' | 'flashback' | 'hypothetical' 
 
 export type EpistemicVisibility = 'spoken' | 'private_to_subset' | 'inner_only';
 
+export type KnowledgeScope = 'public_world' | 'scene_witnessed' | 'subset_private' | 'inner_only';
+
+export type KnowledgeSourceType =
+  | 'witnessed'
+  | 'told_by'
+  | 'inferred'
+  | 'deceived_by'
+  | 'rumor'
+  | 'special_ability';
+
+export type KnowledgeStance = 'accepted' | 'doubted' | 'rejected';
+
+export type BeliefStatus = 'believed' | 'doubted' | 'denied';
+
+export interface KnowledgeProvenance {
+  source: KnowledgeSourceType;
+  fromPeerId?: string | null;
+  acquiredFloor: number | null;
+  updatedFloor?: number | null;
+  storyTime?: string;
+  stance?: KnowledgeStance;
+  confidence?: 'certain' | 'suspected' | 'hearsay';
+  evidenceObsIds?: string[];
+}
+
+export interface EpistemicTrait {
+  type: 'mind_reading' | 'omniscience' | 'telepathy_link' | 'truth_sense';
+  scope?: 'present_scene' | 'all' | 'linked_peers';
+  linkedPeerIds?: string[];
+  source?: 'user_configured' | 'card_confirmed';
+  enabled?: boolean;
+}
+
 export type ObservationCategory = 'event' | 'conflict' | 'promise' | 'secret' | 'state' | 'clue' | string;
 
 export type PeerTier = 'core' | 'recurring' | 'transient';
@@ -34,8 +67,22 @@ export interface VerifiedQuote {
 
 export interface BeliefOverride {
   content: string;
-  sourceType?: 'rumor_false' | 'hearsay' | 'inferred' | 'distorted' | string;
+  sourceType?: KnowledgeSourceType | 'outdated_prior_belief' | 'rumor_false' | 'hearsay' | 'inferred' | 'distorted' | string;
+  status?: BeliefStatus;
+  fromPeerId?: string | null;
+  sourcePeerId?: string | null;
   floor?: number | null;
+  updatedFloor?: number | null;
+  evidenceObsIds?: string[];
+}
+
+export interface EpistemicBackupEntry {
+  floor: number;
+  peerId: string;
+  prevInKnownBy: boolean;
+  prevKnowledgeMeta: KnowledgeProvenance | null;
+  prevOverride: BeliefOverride | null;
+  prevConflictRumors: BeliefOverride[] | null;
 }
 
 export interface Observation {
@@ -45,7 +92,9 @@ export interface Observation {
   category?: ObservationCategory;
   frame?: NarrativeFrame;
   visibility?: EpistemicVisibility;
+  knowledgeScope?: KnowledgeScope;
   knownBy?: string[];
+  knowledgeMeta?: Record<string, KnowledgeProvenance>;
   salience?: number;
   priority?: 'low' | 'normal' | 'high';
   pinned?: boolean;
@@ -59,6 +108,7 @@ export interface Observation {
   supersededFloor?: number | null;
   beliefOverrides?: Record<string, BeliefOverride>;
   conflictRumors?: Record<string, BeliefOverride[]>;
+  _epistemicBackups?: EpistemicBackupEntry[];
   verifiedQuotes?: VerifiedQuote[];
   claims?: Array<string | { speaker?: string; claim?: string; text?: string; statement?: string }>;
   recallCount?: number;
@@ -92,6 +142,7 @@ export interface Peer {
   mindsetFloor?: number | null;
   goals?: string[];
   redLines?: string[];
+  epistemicTraits?: EpistemicTrait[];
   epistemicNotes?: Array<string | { text: string; floor?: number | null }>;
   firstSeenFloor?: number | null;
   lastSeenFloor?: number | null;

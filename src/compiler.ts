@@ -538,7 +538,17 @@ export function compileStaticPrefixSnapshot(ledger: Record<string, any> = {}, op
 
   // Priority 0: Irreversible canonical world overrides (always outranks opening card & static worldbook)
   const overrides = Array.isArray(safeLedger.worldState?.canonicalOverrides)
-    ? safeLedger.worldState.canonicalOverrides.filter(o => o && o.active !== false && o.summary)
+    ? safeLedger.worldState.canonicalOverrides.filter(
+      o =>
+        o &&
+        o.active !== false &&
+        o.summary &&
+        o.visibility !== 'inner_only' &&
+        o.visibility !== 'private_to_subset' &&
+        o.knowledgeScope !== 'inner_only' &&
+        o.knowledgeScope !== 'subset_private' &&
+        o.knowledgeScope !== 'scene_witnessed',
+    )
     : [];
   for (const ovr of overrides) {
     const floorTag = ovr.sourceFloor != null ? `#${ovr.sourceFloor}楼` : '全局';
@@ -578,8 +588,8 @@ export function compileStaticPrefixSnapshot(ledger: Record<string, any> = {}, op
       if (!obs || typeof obs !== 'object') return false;
       if (Boolean(obs.supersededBy)) return false;
       if (obs.frame === 'ooc') return false;
-      if (obs.visibility === 'inner_only') return false;
-      if (obs.visibility === 'private_to_subset') return false;
+      if (obs.visibility === 'inner_only' || obs.knowledgeScope === 'inner_only') return false;
+      if (obs.visibility === 'private_to_subset' || obs.knowledgeScope === 'subset_private' || obs.knowledgeScope === 'scene_witnessed') return false;
       if (obs.pinned === true) return true;
       if (obs.archived === true) return false;
       if (obs.sourceFloor === null || obs.sourceFloor === undefined) return true;
@@ -1927,15 +1937,28 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds: any[] = [], { enab
     const peerBeliefs = [];
     const seenBeliefs = new Set<any>();
     for (const obs of Array.isArray(ledger?.observations) ? ledger.observations : []) {
-      if (!obs || obs.supersededBy) continue;
+      if (!obs || obs.supersededBy || obs.frame === 'ooc') continue;
       const ov = obs.beliefOverrides && Object.prototype.hasOwnProperty.call(obs.beliefOverrides, pid)
         ? obs.beliefOverrides[pid]
         : null;
+      const km = obs.knowledgeMeta && Object.prototype.hasOwnProperty.call(obs.knowledgeMeta, pid)
+        ? obs.knowledgeMeta[pid]
+        : null;
       const content = typeof ov?.content === 'string' ? ov.content.trim() : '';
-      if (!content || seenBeliefs.has(content)) continue;
-      seenBeliefs.add(content);
-      peerBeliefs.push(content.slice(0, 100));
-      if (peerBeliefs.length >= 3) break;
+      if (content && !seenBeliefs.has(content)) {
+        seenBeliefs.add(content);
+        const status = ov?.status || 'believed';
+        const prefix = status === 'doubted' ? '[存疑] ' : (status === 'denied' ? '[否认] ' : '');
+        peerBeliefs.push(`${prefix}${content.slice(0, 100)}`);
+      } else if (km && (km.stance === 'doubted' || km.stance === 'rejected') && obs.fact) {
+        const factSnippet = String(obs.fact).trim().slice(0, 100);
+        if (factSnippet && !seenBeliefs.has(factSnippet)) {
+          seenBeliefs.add(factSnippet);
+          const prefix = km.stance === 'rejected' ? '[拒绝相信] ' : '[怀疑自身所见/所闻] ';
+          peerBeliefs.push(`${prefix}${factSnippet}`);
+        }
+      }
+      if (peerBeliefs.length >= 4) break;
     }
     if (peerBeliefs.length > 0) {
       lines.push(`  当前主观认知：${peerBeliefs.join('；')}`);
