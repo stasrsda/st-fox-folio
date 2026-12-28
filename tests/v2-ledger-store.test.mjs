@@ -669,8 +669,9 @@ test('relation attitudeHistory auto-records previous attitudes on change and pru
   assert.equal(rel.attitudeHistory[1].innerAttitude, '暗自认可其谋划');
 
   truncateFromFloor(ledger, 4, { mode: 'delete' });
-  assert.equal(rel.attitudeHistory.length, 1);
-  assert.equal(rel.attitudeHistory[0].floor, 0);
+  assert.equal(rel.surfaceAttitude, '冷淡挑剔');
+  assert.equal(rel.innerAttitude, '担忧成器');
+  assert.equal(rel.attitudeHistory.length, 0);
 });
 
 test('truncateFromFloor rolls back floor-level field mutations on global custom table rows', () => {

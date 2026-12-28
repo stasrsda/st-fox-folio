@@ -70,8 +70,11 @@ export function extractStatDataFromMessage(message, swipeIdOverride = undefined)
     if (message.variables[String(swipeId)]?.stat_data && typeof message.variables[String(swipeId)].stat_data === 'object') {
       return message.variables[String(swipeId)].stat_data;
     }
-    if (message.variables['0']?.stat_data && typeof message.variables['0'].stat_data === 'object') {
-      return message.variables['0'].stat_data;
+    const hasExplicitSwipe = swipeIdOverride !== undefined || (message.swipe_id !== undefined && message.swipe_id !== null);
+    if (!hasExplicitSwipe || swipeId === 0) {
+      if (message.variables['0']?.stat_data && typeof message.variables['0'].stat_data === 'object') {
+        return message.variables['0'].stat_data;
+      }
     }
   }
   // Pattern 3: message.extra.variables.stat_data

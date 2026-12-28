@@ -585,8 +585,8 @@ function upsertRelationInternal(ledger, rawRel, floorNum, deltaPeerIdMap = null)
         surfaceAttitude: prevSurface,
         innerAttitude: prevInner,
       });
-      if (existing.attitudeHistory.length > 20) {
-        existing.attitudeHistory.splice(0, existing.attitudeHistory.length - 20);
+      if (existing.attitudeHistory.length > 200) {
+        existing.attitudeHistory.splice(0, existing.attitudeHistory.length - 200);
       }
     }
   }
@@ -1400,6 +1400,34 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
         );
       }
     }
+    if (Array.isArray(peer.stateHistory) && peer.stateHistory.length > 0) {
+      const rolledBackStates = peer.stateHistory
+        .filter(h => h && Number.isFinite(h.floor) && h.floor >= cutoff)
+        .sort((a, b) => a.floor - b.floor);
+      if (rolledBackStates.length > 0) {
+        const prevSnap = rolledBackStates[0].prev || {};
+        for (const field of ['currentMindset', 'summary', 'role', 'tier', 'status', 'currentLocationId']) {
+          if (Object.prototype.hasOwnProperty.call(prevSnap, field) && (dropLocked || !isFieldLocked(peer, field))) {
+            peer[field] = prevSnap[field];
+          }
+        }
+        if (Object.prototype.hasOwnProperty.call(prevSnap, 'mindsetFloor') && (dropLocked || !isFieldLocked(peer, 'currentMindset'))) {
+          peer.mindsetFloor = prevSnap.mindsetFloor;
+        }
+        if (Object.prototype.hasOwnProperty.call(prevSnap, 'goals') && (dropLocked || !isFieldLocked(peer, 'goals'))) {
+          peer.goals = Array.isArray(prevSnap.goals) ? [...prevSnap.goals] : [];
+        }
+        if (Object.prototype.hasOwnProperty.call(prevSnap, 'redLines') && (dropLocked || !isFieldLocked(peer, 'redLines'))) {
+          peer.redLines = Array.isArray(prevSnap.redLines) ? [...prevSnap.redLines] : [];
+        }
+        peer.stateHistory = peer.stateHistory.filter(
+          h => !(h && Number.isFinite(h.floor) && h.floor >= cutoff),
+        );
+      }
+    }
+    if (peer.mindsetFloor != null && peer.mindsetFloor >= cutoff && (dropLocked || !isFieldLocked(peer, 'currentMindset'))) {
+      peer.mindsetFloor = Math.max(-1, cutoff - 1);
+    }
     if (peer.lastSeenFloor != null && peer.lastSeenFloor >= cutoff) {
       peer.lastSeenFloor = Math.max(-1, cutoff - 1);
     }
@@ -1437,7 +1465,11 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
           rel.innerAttitude = String(rolledBack[0].innerAttitude ?? '');
         }
       }
-      rel.attitudeHistory = rel.attitudeHistory.filter(h => h && (h.floor == null || h.floor < cutoff));
+      rel.attitudeHistory = rel.attitudeHistory.filter(h => {
+        if (!h) return false;
+        const effFloor = Number.isFinite(h.changedFloor) ? h.changedFloor : h.floor;
+        return effFloor == null || effFloor < cutoff;
+      });
     }
     if (Array.isArray(rel.openKnots)) {
       const prevLen = rel.openKnots.length;
@@ -1938,6 +1970,17 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
     }
     const prevName = typeof existing.name === 'string' ? existing.name.trim() : '';
     const prevMindset = existing.currentMindset;
+    const prevPeerSnapshot = {
+      currentMindset: existing.currentMindset ?? '',
+      mindsetFloor: existing.mindsetFloor ?? null,
+      goals: Array.isArray(existing.goals) ? [...existing.goals] : [],
+      redLines: Array.isArray(existing.redLines) ? [...existing.redLines] : [],
+      summary: existing.summary ?? '',
+      role: existing.role ?? '',
+      tier: existing.tier ?? 'transient',
+      status: existing.status ?? 'active',
+      currentLocationId: existing.currentLocationId ?? null,
+    };
     applyUnlockedFields(existing, patch, ['name', 'role', 'tier', 'status', 'currentLocationId', 'summary', 'currentMindset']);
     if (!isFieldLocked(existing, 'goals') && Array.isArray(sig.goals)) {
       const nextGoals = dedupeStrings(sig.goals).slice(0, 2);
@@ -1951,6 +1994,25 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
       existing.mindsetFloor = floorNum;
     } else if (typeof patch.currentMindset === 'string' && patch.currentMindset.trim() && existing.currentMindset === patch.currentMindset) {
       existing.mindsetFloor = floorNum;
+    }
+    const peerMutated =
+      (existing.currentMindset ?? '') !== prevPeerSnapshot.currentMindset ||
+      (existing.mindsetFloor ?? null) !== prevPeerSnapshot.mindsetFloor ||
+      (existing.summary ?? '') !== prevPeerSnapshot.summary ||
+      (existing.role ?? '') !== prevPeerSnapshot.role ||
+      (existing.tier ?? 'transient') !== prevPeerSnapshot.tier ||
+      (existing.status ?? 'active') !== prevPeerSnapshot.status ||
+      (existing.currentLocationId ?? null) !== prevPeerSnapshot.currentLocationId ||
+      JSON.stringify(existing.goals || []) !== JSON.stringify(prevPeerSnapshot.goals) ||
+      JSON.stringify(existing.redLines || []) !== JSON.stringify(prevPeerSnapshot.redLines);
+    if (peerMutated && Number.isFinite(floorNum)) {
+      if (!Array.isArray(existing.stateHistory)) existing.stateHistory = [];
+      if (!existing.stateHistory.some(h => h && h.floor === floorNum)) {
+        existing.stateHistory.push({ floor: floorNum, prev: prevPeerSnapshot });
+        if (existing.stateHistory.length > 200) {
+          existing.stateHistory.splice(0, existing.stateHistory.length - 200);
+        }
+      }
     }
     if (prevName && prevName !== peerId && existing.name && existing.name !== prevName && !isFieldLocked(existing, 'aliases')) {
       existing.aliases = dedupeStrings([...(existing.aliases || []), prevName]).filter(a => a !== existing.name);
@@ -2565,6 +2627,18 @@ export function applyReflectorUpdate(ledger, update: Record<string, any> = {}, o
       }
     }
 
+    const prevRefSnapshot = {
+      currentMindset: peer.currentMindset ?? '',
+      mindsetFloor: peer.mindsetFloor ?? null,
+      goals: Array.isArray(peer.goals) ? [...peer.goals] : [],
+      redLines: Array.isArray(peer.redLines) ? [...peer.redLines] : [],
+      summary: peer.summary ?? '',
+      role: peer.role ?? '',
+      tier: peer.tier ?? 'transient',
+      status: peer.status ?? 'active',
+      currentLocationId: peer.currentLocationId ?? null,
+    };
+
     applyUnlockedFields(peer, patch, ['currentMindset', 'summary', 'tier', 'status']);
     if (!isFieldLocked(peer, 'goals') && Array.isArray(ref.goals)) {
       peer.goals = dedupeStrings(ref.goals).slice(0, 2);
@@ -2574,6 +2648,23 @@ export function applyReflectorUpdate(ledger, update: Record<string, any> = {}, o
     }
     if (typeof patch.currentMindset === 'string' && patch.currentMindset.trim() && !isFieldLocked(peer, 'currentMindset')) {
       peer.mindsetFloor = floorNum;
+    }
+    const refMutated =
+      (peer.currentMindset ?? '') !== prevRefSnapshot.currentMindset ||
+      (peer.mindsetFloor ?? null) !== prevRefSnapshot.mindsetFloor ||
+      (peer.summary ?? '') !== prevRefSnapshot.summary ||
+      (peer.tier ?? 'transient') !== prevRefSnapshot.tier ||
+      (peer.status ?? 'active') !== prevRefSnapshot.status ||
+      JSON.stringify(peer.goals || []) !== JSON.stringify(prevRefSnapshot.goals) ||
+      JSON.stringify(peer.redLines || []) !== JSON.stringify(prevRefSnapshot.redLines);
+    if (refMutated && Number.isFinite(floorNum)) {
+      if (!Array.isArray(peer.stateHistory)) peer.stateHistory = [];
+      if (!peer.stateHistory.some(h => h && h.floor === floorNum)) {
+        peer.stateHistory.push({ floor: floorNum, prev: prevRefSnapshot });
+        if (peer.stateHistory.length > 200) {
+          peer.stateHistory.splice(0, peer.stateHistory.length - 200);
+        }
+      }
     }
     if (!isFieldLocked(peer, 'epistemicNotes') && Array.isArray(ref.epistemicNotes)) {
       peer.epistemicNotes = mergeEpistemicNotes(peer.epistemicNotes, ref.epistemicNotes, floorNum);

@@ -568,9 +568,7 @@ export function compileStaticPrefixSnapshot(ledger: Record<string, any> = {}, op
       if (Boolean(obs.supersededBy)) return false;
       if (obs.frame === 'ooc') return false;
       if (obs.visibility === 'inner_only') return false;
-      if (obs.visibility === 'private_to_subset' && (obs.category === 'secret' || (obs.beliefOverrides && Object.keys(obs.beliefOverrides).length > 0))) {
-        return false;
-      }
+      if (obs.visibility === 'private_to_subset') return false;
       if (obs.pinned === true) return true;
       if (obs.archived === true) return false;
       if (obs.sourceFloor === null || obs.sourceFloor === undefined) return true;
@@ -664,7 +662,7 @@ export function compileStaticPrefixSnapshot(ledger: Record<string, any> = {}, op
     for (const clk of visibleClocks) {
       const ownerTag = clk.owner ? `(${clk.owner})` : '';
       const statusTag = clk.status === 'triggered' ? '🔥已满格触发' : '推进中';
-      const effectTag = clk.triggerEffect ? ` | 满格后果:${clk.triggerEffect}` : '';
+      const effectTag = clk.status === 'triggered' && clk.triggerEffect ? ` | 满格后果:${clk.triggerEffect}` : '';
       candidates.push({
         priority: 2,
         subPriority: clk.status === 'triggered' ? 3 : 4,
@@ -1710,14 +1708,19 @@ export function compileDynamicInjection({
     ? Math.max(1, Math.floor(Number(options.maxPostCheckpointLines)))
     : 40;
 
-  const activeScenePeerSet = new Set([...presentPeers, 'user']);
+  const presentNpcSet = new Set(presentPeers.filter(pid => pid && pid !== 'user'));
   const allPostCheckpointObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
     .filter(obs => {
       if (!obs || obs.archived === true || obs.supersededBy || obs.sourceFloor == null || obs.sourceFloor < dynamicMinFloor) return false;
       if (obs.frame === 'ooc' || obs.visibility === 'inner_only') return false;
-      if (obs.visibility === 'private_to_subset' && obs.category === 'secret') {
+      if (obs.visibility === 'private_to_subset') {
         const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
-        if (kb.length > 0 && !kb.some(pid => activeScenePeerSet.has(pid))) return false;
+        if (kb.length === 0) return false;
+        if (presentNpcSet.size > 0) {
+          if (!kb.some(pid => presentNpcSet.has(pid))) return false;
+        } else if (!kb.includes('user')) {
+          return false;
+        }
       }
       return true;
     })

@@ -1015,7 +1015,7 @@ function readRawFloorSlice(chat, startFloor, endFloor) {
   return rows;
 }
 
-function executeReadRawFloors(chat, args, { nativeRegex, cleanerOptions }: Record<string, any>) {
+function executeReadRawFloors(chat, args, { ledger, nativeRegex, cleanerOptions }: Record<string, any>) {
   const cleaned = args?.cleaned !== false;
   if (!Array.isArray(chat) || chat.length === 0) {
     const result = {
@@ -1069,11 +1069,49 @@ function executeReadRawFloors(chat, args, { nativeRegex, cleanerOptions }: Recor
     })
     : readRawFloorSlice(chat, clampedStart, effectiveEnd);
 
+  // Epistemic guard (FF-003): if a floor contains inner_only or unauthorized private_to_subset observations,
+  // never return raw unredacted floor text (even when cleaned=false); fall back to visible observation facts only.
+  const obsByFloor = new Map<number, any[]>();
+  for (const obs of Array.isArray(ledger?.observations) ? ledger.observations : []) {
+    if (!obs || obs.frame === 'ooc' || !Number.isInteger(obs.sourceFloor)) continue;
+    if (obs.sourceFloor < clampedStart || obs.sourceFloor > effectiveEnd) continue;
+    if (!obsByFloor.has(obs.sourceFloor)) obsByFloor.set(obs.sourceFloor, []);
+    obsByFloor.get(obs.sourceFloor).push(obs);
+  }
+  const presentPeersRaw = Array.isArray(ledger?.worldState?.sceneState?.presentPeers)
+    ? ledger.worldState.sceneState.presentPeers
+    : [];
+  const presentNpcSet = new Set(presentPeersRaw.filter(pid => pid && pid !== 'user'));
+  const isObsAuthorizedForCurrentScene = (obs: any) => {
+    if (!obs || obs.visibility === 'inner_only') return false;
+    if (obs.visibility === 'private_to_subset') {
+      const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
+      if (kb.length === 0) return false;
+      if (presentNpcSet.size > 0) return kb.some(pid => presentNpcSet.has(pid));
+      return kb.includes('user');
+    }
+    return true;
+  };
+
+  const safeCollected = collected.map(row => {
+    const floorObs = obsByFloor.get(row.floor) || [];
+    const hasUnauthorized = floorObs.some(o => !isObsAuthorizedForCurrentScene(o));
+    if (!hasUnauthorized) return row;
+    const visibleFacts = floorObs
+      .filter(o => !o.supersededBy && isObsAuthorizedForCurrentScene(o) && typeof o.fact === 'string' && o.fact.trim())
+      .map(o => o.fact.trim());
+    return {
+      ...row,
+      text: visibleFacts.join('；'),
+      redactedForPerspective: true,
+    };
+  });
+
   const floors = [];
   let totalChars = 0;
   let truncatedToMaxChars = false;
 
-  for (const row of collected) {
+  for (const row of safeCollected) {
     const remaining = MAX_TOTAL_TEXT_CHARS - totalChars;
     if (remaining <= 0) {
       truncatedToMaxChars = true;
@@ -1272,7 +1310,7 @@ export function createReadTools({
   const handlers = {
     list_memory_index: async () => executeListMemoryIndex(safeLedger, safeChat),
     search_ledger: async (args, callOpts: Record<string, any> = {}) => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter, reranker, searchClient, chat: safeChat, signal: callOpts.signal }),
-    read_raw_floors: async args => executeReadRawFloors(safeChat, args, { nativeRegex, cleanerOptions }),
+    read_raw_floors: async args => executeReadRawFloors(safeChat, args, { ledger: safeLedger, nativeRegex, cleanerOptions }),
     inspect_entities_and_tables: async args => executeInspectEntitiesAndTables(safeLedger, args, { mvuMirror }),
   };
 

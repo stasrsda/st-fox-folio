@@ -199,7 +199,7 @@ function buildRichLedger() {
       storyTime: '今晨',
       frame: 'present',
       category: 'revelation',
-      visibility: 'private_to_subset',
+      visibility: 'spoken',
       knownBy: ['user', 'p_su'],
       fact: '置顶核心秘密十六楼',
       claims: [],
