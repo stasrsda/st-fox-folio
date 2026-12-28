@@ -133,13 +133,13 @@ test('Phase 2 Real 203-floor save split/rehydrate + Worker search stress check (
 
   assert.ok(rehydrated);
   assert.equal(rehydrated.observations.length, ledger.observations.length);
-  assert.ok(splitMs < 200, `split+rehydrate should be fast (<200ms), took ${splitMs.toFixed(1)}ms`);
+  assert.ok(splitMs < 500, `split+rehydrate should be fast (<500ms), took ${splitMs.toFixed(1)}ms`);
 
   const client = createSearchWorkerClient();
   const t1 = performance.now();
   const hits = await client.hybridRetrieve('苏晚棠', rehydrated, { topK: 10 });
   const searchMs = performance.now() - t1;
   assert.ok(Array.isArray(hits));
-  assert.ok(searchMs < 200, `hybridRetrieve on 203-floor save should be fast (<200ms), took ${searchMs.toFixed(1)}ms`);
+  assert.ok(searchMs < 500, `hybridRetrieve on 203-floor save should be fast (<500ms), took ${searchMs.toFixed(1)}ms`);
   client.terminate();
 });

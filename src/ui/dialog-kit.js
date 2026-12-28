@@ -8,6 +8,7 @@
  */
 
 import { escapeHtml, getCurrentUiThemeId, resolveUiThemeId } from './themes.js';
+import { getShadowContainer, getShadowRoot, queryShadowById } from './shadow-host.js';
 
 let supportsDisplayTransitionCache;
 
@@ -160,7 +161,8 @@ export function showToast(message, tone = 'info', durationMs = 2600) {
   const text = String(message || '').trim();
   if (!text) return;
 
-  let el = document.getElementById('arc-floating-toast');
+  const mountHost = getShadowContainer() || document.body;
+  let el = queryShadowById('arc-floating-toast');
   if (!el) {
     el = document.createElement('div');
     el.id = 'arc-floating-toast';
@@ -173,7 +175,7 @@ export function showToast(message, tone = 'info', durationMs = 2600) {
     } catch {
       // Popover API unavailable
     }
-    document.body.appendChild(el);
+    mountHost.appendChild(el);
   }
   const safeTone = ['info', 'ok', 'warn', 'error'].includes(tone) ? tone : 'info';
   el.className = `arc-toast ${safeTone} visible`;
@@ -186,8 +188,9 @@ export function showToast(message, tone = 'info', durationMs = 2600) {
       try { el.hidePopover(); } catch { /* not open yet */ }
       el.showPopover();
     } else {
-      const openDialogs = document.querySelectorAll('dialog[open]');
-      const topHost = openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : document.body;
+      const sr = getShadowRoot();
+      const openDialogs = sr ? sr.querySelectorAll('dialog[open]') : document.querySelectorAll('dialog[open]');
+      const topHost = openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : mountHost;
       if (el.parentElement !== topHost) topHost.appendChild(el);
     }
   } catch {
@@ -277,7 +280,7 @@ export function openSheetDialog({
   }
 
   const sheetId = id || `arc-sheet-${++sheetSeq}`;
-  const existing = document.getElementById(sheetId);
+  const existing = queryShadowById(sheetId);
   if (existing) {
     try {
       if (existing.open) existing.close();
@@ -310,7 +313,8 @@ export function openSheetDialog({
     </div>
   `;
 
-  document.body.appendChild(dialog);
+  const mountHost = getShadowContainer() || document.body;
+  mountHost.appendChild(dialog);
 
   const requestClose = (retVal = '') => {
     void closeDialogWithTransition(dialog, retVal);

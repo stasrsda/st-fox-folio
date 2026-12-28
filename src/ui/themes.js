@@ -3,6 +3,8 @@
  * Pure Vanilla ES Module (Node-safe, zero runtime dependencies).
  */
 
+import { applyShadowTheme } from './shadow-host.js';
+
 export const UI_THEME_STORAGE_KEY = 'arc_ledger_v2_ui_theme';
 
 export const UI_THEMES = Object.freeze([
@@ -112,6 +114,7 @@ export function applyUiTheme(themeId) {
     for (const el of document.querySelectorAll('#arc-ledger-modal, .arc-sheet-dialog, #arc-orb-quick-menu')) {
       el.dataset.arcTheme = valid;
     }
+    applyShadowTheme(valid);
   }
   try {
     if (typeof localStorage !== 'undefined') {

@@ -25,6 +25,9 @@ import { renderHubTab } from './tab-hub.js';
 import { renderMemoryTab } from './tab-memory.js';
 import { renderPeersTab } from './tab-peers.js';
 import { renderWorldTab } from './tab-world.js';
+import { getShadowContainer, getShadowRoot, queryShadowById } from './shadow-host.js';
+import { bindControllerToSignals, syncSignalsFromController } from './state.js';
+import { mountWorkbenchBanners } from './components/WorkbenchBanners.js';
 
 const TAB_PERSIST_KEY = 'arc_ledger_v2_last_tab_v5';
 const VALID_TABS = new Set(['hub', 'memory', 'peers', 'world']);
@@ -129,7 +132,7 @@ export async function openWorkbenchModal({
 } = {}) {
   if (typeof document === 'undefined' || !document.body || !controller) return;
 
-  const existing = document.getElementById('arc-ledger-modal');
+  const existing = queryShadowById('arc-ledger-modal');
   if (existing) {
     try {
       if (existing.open) existing.close();
@@ -203,7 +206,21 @@ export async function openWorkbenchModal({
     </div>
   `;
 
-  document.body.appendChild(dialog);
+  const mountHost = getShadowContainer() || document.body;
+  mountHost.appendChild(dialog);
+  const unbindSignals = bindControllerToSignals(controller);
+  const bannersHostEl = dialog.querySelector('#arc-wb-banners');
+  const unmountBanners = mountWorkbenchBanners(bannersHostEl, {
+    controller,
+    ctx,
+    hardReloadAfterUpdate,
+    onRefresh: () => {
+      onEntriesChanged?.();
+      renderAll({ preserveScroll: true });
+    },
+    onToast: (msg, lvl) => showToast(msg, lvl),
+    onCopyText: (text) => copyTextToClipboard(text),
+  });
 
   const requestClose = () => {
     void closeDialogWithTransition(dialog, 'close');
@@ -271,66 +288,7 @@ export async function openWorkbenchModal({
       });
     }
 
-    const bannersEl = dialog.querySelector('#arc-wb-banners');
-    if (bannersEl) {
-      bannersEl.innerHTML = renderGlobalBanners({ controller, status, ctx });
-      bannersEl.querySelector('#arc-banner-enable-takeover')?.addEventListener('click', () => {
-        controller.updateSettings({ enabled: true });
-        onEntriesChanged?.();
-        renderAll({ preserveScroll: true });
-      });
-      bannersEl.querySelector('#arc-banner-install-update')?.addEventListener('click', async (e) => {
-        e.currentTarget.disabled = true;
-        const up = await controller.installPluginUpdate();
-        if (up?.ok && up.updated) {
-          showToast('✅ 更新完成，即将刷新页面...', 'ok');
-          setTimeout(() => { void hardReloadAfterUpdate?.(); }, 900);
-        } else {
-          showToast(up?.ok ? up.message : `❌ ${up?.error || '更新失败'}`, 'warn');
-          renderAll({ preserveScroll: true });
-        }
-      });
-      bannersEl.querySelector('#arc-conflict-local')?.addEventListener('click', async () => {
-        await controller.resolveConflict('local');
-        renderAll({ preserveScroll: true });
-      });
-      bannersEl.querySelector('#arc-conflict-remote')?.addEventListener('click', async () => {
-        await controller.resolveConflict('remote');
-        renderAll({ preserveScroll: true });
-      });
-      bannersEl.querySelector('#arc-dirty-refill')?.addEventListener('click', async (e) => {
-        const f = Number(e.currentTarget.dataset.floor);
-        if (Number.isFinite(f)) await controller.triggerTruncateRefill(f);
-        renderAll({ preserveScroll: true });
-      });
-      bannersEl.querySelector('#arc-dirty-ignore')?.addEventListener('click', () => {
-        controller.dismissDirtyBanner();
-        renderAll({ preserveScroll: true });
-      });
-      bannersEl.querySelector('#arc-dismiss-drift')?.addEventListener('click', () => {
-        controller.dismissPostDriftAlerts?.();
-        renderAll({ preserveScroll: true });
-      });
-
-      bannersEl.querySelector('#arc-undo-delete')?.addEventListener('click', async () => {
-        await controller.undoLastDeleteTruncate();
-        showToast('↩️ 已恢复截断前账本', 'ok');
-        renderAll({ preserveScroll: true });
-      });
-      bannersEl.querySelector('#arc-copy-err-json')?.addEventListener('click', async () => {
-        const ok = await copyTextToClipboard(JSON.stringify(controller.getVisibleErrors(), null, 2));
-        showToast(ok ? '✅ 已复制报错 JSON' : '复制失败', ok ? 'ok' : 'warn');
-      });
-      bannersEl.querySelector('#arc-clear-errs')?.addEventListener('click', () => {
-        controller.clearVisibleErrors();
-        renderAll({ preserveScroll: true });
-      });
-      bannersEl.querySelector('#arc-purge-m0')?.addEventListener('click', async () => {
-        await controller.purgeLegacyMetadata();
-        showToast('🧹 已清理旧版 M0 数据', 'ok');
-        renderAll({ preserveScroll: true });
-      });
-    }
+    syncSignalsFromController(controller);
 
     const obsCount = ledger?.observations?.length || 0;
     const peerCount = Object.values(ledger?.peers || {}).filter(p => p && p.status !== 'merged').length;
@@ -436,7 +394,7 @@ export async function openWorkbenchModal({
   const unsub = controller.subscribeStatus(() => {
     if (!dialog.isConnected || !dialog.open) return;
     // Only refresh header/banners and Hub progress if open, never clobbering focused inputs
-    const activeEl = document.activeElement;
+    const activeEl = getShadowRoot()?.activeElement || document.activeElement;
     const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
     renderHeaderAndNav();
     if (!isTyping && activeTab === 'hub') {
@@ -447,6 +405,8 @@ export async function openWorkbenchModal({
   dialog.addEventListener('close', () => {
     dialog.returnValue = '';
     unsub?.();
+    unbindSignals?.();
+    unmountBanners?.();
     setTimeout(() => {
       if (!dialog.open) dialog.remove();
     }, 240);

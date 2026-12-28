@@ -17,6 +17,7 @@ import {
   setUiTheme,
   resolveUiAssetUrl,
 } from './themes.js';
+import { getShadowContainer, queryShadowById } from './shadow-host.js';
 import {
   renderSwitch,
   renderPill,
@@ -40,7 +41,7 @@ export function mountHostUiEntries({
   applyUiTheme(getCurrentUiThemeId(controller));
 
   function updateTopbarBadge(status = controller.getRuntimeStatus()) {
-    const el = document.getElementById('arc-ledger-topbar-badge');
+    const el = queryShadowById('arc-ledger-topbar-badge');
     if (!el) return;
     const isDragging = el.classList.contains('dragging');
     const settings = controller.getSettings();
@@ -69,7 +70,7 @@ export function mountHostUiEntries({
       controller.updateSettings({ showWandMenuEntry: true });
     }
 
-    const orb = document.getElementById('arc-ledger-topbar-badge');
+    const orb = queryShadowById('arc-ledger-topbar-badge');
     if (orb) orb.classList.toggle('arc-hidden', !showOrb);
 
     const wandItem = document.getElementById('arc-ledger-wand-item');
@@ -86,7 +87,7 @@ export function mountHostUiEntries({
   }
 
   function mountFloatingOrb() {
-    if (document.getElementById('arc-ledger-topbar-badge')) {
+    if (queryShadowById('arc-ledger-topbar-badge')) {
       syncEntryPointVisibility();
       return;
     }
@@ -123,7 +124,7 @@ export function mountHostUiEntries({
     const supportsAnchor = Boolean(window.CSS?.supports?.('position-area', 'block-end'));
 
     const closeOrbQuickMenu = () => {
-      const existing = document.getElementById('arc-orb-quick-menu');
+      const existing = queryShadowById('arc-orb-quick-menu');
       if (!existing) return;
       document.removeEventListener('pointerdown', onOutsideMenuPointer, true);
       document.removeEventListener('keydown', onMenuEsc);
@@ -134,9 +135,10 @@ export function mountHostUiEntries({
     };
 
     const onOutsideMenuPointer = (e) => {
-      const menu = document.getElementById('arc-orb-quick-menu');
+      const menu = queryShadowById('arc-orb-quick-menu');
       if (!menu) return;
-      if (menu.contains(e.target) || badge.contains(e.target)) return;
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      if (path.includes(menu) || path.includes(badge) || menu.contains(e.target) || badge.contains(e.target)) return;
       closeOrbQuickMenu();
     };
 
@@ -226,7 +228,7 @@ export function mountHostUiEntries({
         </div>
       `;
 
-      document.body.appendChild(menu);
+      (getShadowContainer() || document.body).appendChild(menu);
 
       if (supportsPopover) {
         menu.addEventListener('toggle', ev => {
@@ -444,7 +446,7 @@ export function mountHostUiEntries({
       e.preventDefault();
       e.stopPropagation();
       if (justDragged) return;
-      if (document.getElementById('arc-orb-quick-menu')) closeOrbQuickMenu();
+      if (queryShadowById('arc-orb-quick-menu')) closeOrbQuickMenu();
       else openOrbQuickMenu();
     });
     window.addEventListener('resize', () => {
@@ -453,7 +455,7 @@ export function mountHostUiEntries({
       applyPos(rect.left, rect.top);
     });
 
-    document.body.appendChild(badge);
+    (getShadowContainer() || document.body).appendChild(badge);
     syncEntryPointVisibility();
   }
 
