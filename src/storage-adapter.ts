@@ -9,6 +9,8 @@
 
 import { fnv1aHash, generateShortUid } from './message-key.js';
 
+import { createDexieLedgerStore } from './storage/db.js';
+
 export const SCHEMA_VERSION = 2;
 export const IDB_NAME = 'arc_ledger_v2';
 export const IDB_VERSION = 1;
@@ -316,7 +318,39 @@ function createNativeIdbBackend() {
 
 function resolveStoreBackend(customIdb) {
   if (!customIdb) {
-    return createNativeIdbBackend();
+    const legacy = createNativeIdbBackend();
+    const hasFullBrowserIdb = typeof globalThis !== 'undefined' && Boolean((globalThis as any).indexedDB && (globalThis as any).IDBKeyRange);
+    if (!hasFullBrowserIdb) {
+      return legacy;
+    }
+    const dexie = createDexieLedgerStore({
+      legacyStore: {
+        getLedger: (key) => legacy.getLedger(key),
+        getTemplate: (key) => legacy.getTemplate(key),
+        getAllTemplates: async () => {
+          const list = await legacy.listTemplates();
+          const out: Record<string, any> = {};
+          for (const item of Array.isArray(list) ? list : []) {
+            if (item && (item.id || item.templateId || item.name)) {
+              out[String(item.id || item.templateId || item.name)] = item;
+            }
+          }
+          return out;
+        },
+      },
+    });
+    return {
+      getLedger: (key) => dexie.getLedger(key),
+      setLedger: (key, value) => dexie.setLedger(key, value),
+      deleteLedger: (key) => dexie.deleteLedger(key),
+      clearEmbeddingsForLedger: (key) => dexie.clearEmbeddingsForLedger(key),
+      getTemplate: (key) => dexie.getTemplate(key),
+      setTemplate: (key, value) => dexie.setTemplate(key, value),
+      async listTemplates() {
+        const all = await dexie.getAllTemplates();
+        return Object.values(all || {});
+      },
+    };
   }
   const templateFallback = new Map<any, any>();
   return {

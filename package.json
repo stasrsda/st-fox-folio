@@ -7,7 +7,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "vite build",
-    "test": "tsx --test tests/v2-*.test.mjs",
+    "test": "tsx --test tests/v2-*.test.mjs tests/v3-*.test.mjs",
     "verify": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {

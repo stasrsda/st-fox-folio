@@ -664,7 +664,7 @@ function executeListMemoryIndex(ledger, chat) {
   };
 }
 
-async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter, reranker, signal }: Record<string, any>) {
+async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter, reranker, searchClient, signal }: Record<string, any>) {
   const query = typeof args?.query === 'string' ? args.query.trim() : '';
   const includeArchived = args?.includeArchived === true;
   const includeSuperseded = args?.includeSuperseded === true;
@@ -716,11 +716,17 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
   const lexicalRankIds = lexicalRankPairs.map(x => x.id);
 
   if (query && enabledTypes.has('observations')) {
-    const hybridHits = hybridLocalRetrieveObservations(query, ledger, {
-      topK: Math.max(limit * 2, 12),
-      includeArchived,
-      includeSuperseded,
-    });
+    const hybridHits = searchClient && typeof searchClient.hybridRetrieve === 'function'
+      ? await searchClient.hybridRetrieve(query, ledger, {
+        topK: Math.max(limit * 2, 12),
+        includeArchived,
+        includeSuperseded,
+      })
+      : hybridLocalRetrieveObservations(query, ledger, {
+        topK: Math.max(limit * 2, 12),
+        includeArchived,
+        includeSuperseded,
+      });
     for (const hit of hybridHits) {
       const hitId = hit?.obs?.id;
       if (!hitId || !eligibleRecords.has(hitId)) continue;
@@ -1225,6 +1231,7 @@ export function createReadTools({
   embeddingRecall,
   decisionRouter,
   reranker,
+  searchClient,
   onToolCall,
 }: Record<string, any> = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
@@ -1232,7 +1239,7 @@ export function createReadTools({
 
   const handlers = {
     list_memory_index: async () => executeListMemoryIndex(safeLedger, safeChat),
-    search_ledger: async (args, callOpts: Record<string, any> = {}) => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter, reranker, signal: callOpts.signal }),
+    search_ledger: async (args, callOpts: Record<string, any> = {}) => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter, reranker, searchClient, signal: callOpts.signal }),
     read_raw_floors: async args => executeReadRawFloors(safeChat, args, { nativeRegex, cleanerOptions }),
     inspect_entities_and_tables: async args => executeInspectEntitiesAndTables(safeLedger, args, { mvuMirror }),
   };
