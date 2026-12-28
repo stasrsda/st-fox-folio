@@ -210,9 +210,10 @@ export async function openWorkbenchModal({
   mountHost.appendChild(dialog);
   const unbindSignals = bindControllerToSignals(controller);
   const bannersHostEl = dialog.querySelector('#arc-wb-banners');
+  const initialCtx = globalThis?.SillyTavern?.getContext?.() || null;
   const unmountBanners = mountWorkbenchBanners(bannersHostEl, {
     controller,
-    ctx,
+    ctx: initialCtx,
     hardReloadAfterUpdate,
     onRefresh: () => {
       onEntriesChanged?.();
