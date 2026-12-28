@@ -1146,6 +1146,210 @@ export function getEligibleArchiveFloor(chatLength, { skipLatestFloor = true }: 
   return len < 1 ? -1 : len - 1;
 }
 
+const VALID_KNOWLEDGE_SCOPES = new Set(['public_world', 'scene_witnessed', 'subset_private', 'inner_only']);
+const VALID_KNOWLEDGE_SOURCES = new Set(['witnessed', 'told_by', 'inferred', 'deceived_by', 'rumor', 'special_ability']);
+const VALID_KNOWLEDGE_STANCES = new Set(['accepted', 'doubted', 'rejected']);
+const VALID_BELIEF_STATUSES = new Set(['believed', 'doubted', 'denied']);
+
+/**
+ * Records the FIRST pre-mutation epistemic state snapshot for `(obs, peerId, floorNum)`
+ * into `obs._epistemicBackups` without arbitrary cap truncation, guaranteeing exact rollback
+ * across >200 mutations, repeated mutations on the same floor, and peer merges.
+ */
+function ensureEpistemicBackup(obs: any, peerId: string, floorNum: number) {
+  if (!obs || typeof obs !== 'object' || !peerId || UNSAFE_KEYS.has(peerId) || !Number.isFinite(floorNum)) return;
+  const f = Math.floor(floorNum);
+  if (!Array.isArray(obs._epistemicBackups)) {
+    obs._epistemicBackups = [];
+  }
+  if (obs._epistemicBackups.some((b: any) => b && b.floor === f && b.peerId === peerId)) {
+    return;
+  }
+  const prevInKnownBy = Array.isArray(obs.knownBy) && obs.knownBy.includes(peerId);
+  const prevKnowledgeMeta =
+    obs.knowledgeMeta && Object.prototype.hasOwnProperty.call(obs.knowledgeMeta, peerId)
+      ? deepClone(obs.knowledgeMeta[peerId])
+      : null;
+  const prevOverride =
+    obs.beliefOverrides && Object.prototype.hasOwnProperty.call(obs.beliefOverrides, peerId)
+      ? deepClone(obs.beliefOverrides[peerId])
+      : null;
+  const prevConflictRumors =
+    obs.conflictRumors && Object.prototype.hasOwnProperty.call(obs.conflictRumors, peerId)
+      ? deepClone(obs.conflictRumors[peerId])
+      : null;
+
+  obs._epistemicBackups.push({
+    floor: f,
+    peerId,
+    prevInKnownBy,
+    prevKnowledgeMeta,
+    prevOverride,
+    prevConflictRumors,
+  });
+}
+
+function peerRetainsSubjectiveBelief(obs: any, peerId: string): boolean {
+  const stance = obs?.knowledgeMeta?.[peerId]?.stance;
+  return stance === 'rejected' || stance === 'doubted';
+}
+
+function applyKnowledgeTransferInternal(ledger: any, entry: any, floorNum: number, deltaPeerIdMap: any = null): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  const obsId = typeof entry.obsId === 'string' ? entry.obsId.trim() : '';
+  if (!obsId) return false;
+  const target = (ledger.observations || []).find((o: any) => o && o.id === obsId);
+  if (!target || target.userLocked === true || target.frame === 'ooc') return false;
+
+  const mode = entry.mode === 'truth' || entry.mode === 'distorted' || entry.mode === 'deception'
+    ? entry.mode
+    : 'truth';
+
+  const rawFrom = typeof entry.fromPeerId === 'string' ? entry.fromPeerId.trim() : '';
+  const fromPeerId = rawFrom ? resolveBeliefPeerKey(ledger, rawFrom, deltaPeerIdMap) : null;
+  const sourceKind = typeof entry.source === 'string' && VALID_KNOWLEDGE_SOURCES.has(entry.source)
+    ? entry.source
+    : (mode === 'deception' ? 'deceived_by' : (mode === 'distorted' ? 'rumor' : (fromPeerId ? 'told_by' : 'rumor')));
+
+  // Programmatic validation (Revision #6): if a specific peer transfers truth via told_by,
+  // verify the sender actually possesses the truth in `target.knownBy`.
+  if (
+    mode === 'truth' &&
+    fromPeerId &&
+    fromPeerId !== 'user' &&
+    sourceKind === 'told_by' &&
+    (!Array.isArray(target.knownBy) || !target.knownBy.includes(fromPeerId))
+  ) {
+    return false;
+  }
+
+  const rawRecipients = Array.isArray(entry.toPeerIds)
+    ? entry.toPeerIds
+    : (typeof entry.toPeerId === 'string' ? [entry.toPeerId] : []);
+  const recipientIds = dedupeStrings(
+    rawRecipients.map((pid: any) => resolveBeliefPeerKey(ledger, pid, deltaPeerIdMap)).filter(Boolean),
+  ).filter(pid => !UNSAFE_KEYS.has(pid) && pid !== fromPeerId);
+
+  if (recipientIds.length === 0) return false;
+
+  const basisObsIds = Array.isArray(entry.evidenceObsIds)
+    ? dedupeStrings(entry.evidenceObsIds.map((x: any) => String(x || '').trim()).filter(Boolean))
+    : (typeof entry.basisObsId === 'string' && entry.basisObsId.trim() ? [entry.basisObsId.trim()] : []);
+
+  let mutatedAny = false;
+
+  for (const pid of recipientIds) {
+    if (mode === 'truth') {
+      if (isFieldLocked(target, 'knownBy')) continue;
+      const requestedStance =
+        typeof entry.stance === 'string' && VALID_KNOWLEDGE_STANCES.has(entry.stance)
+          ? entry.stance
+          : (entry.accept === false ? 'rejected' : 'accepted');
+
+      const alreadyKnown = Array.isArray(target.knownBy) && target.knownBy.includes(pid);
+      const existingMeta = target.knowledgeMeta?.[pid] || null;
+      const hasExistingOverride = Boolean(
+        target.beliefOverrides && Object.prototype.hasOwnProperty.call(target.beliefOverrides, pid),
+      );
+
+      // Idempotency check (E15)
+      if (
+        alreadyKnown &&
+        existingMeta &&
+        existingMeta.source === sourceKind &&
+        (existingMeta.fromPeerId || null) === (fromPeerId || null) &&
+        (existingMeta.stance || 'accepted') === requestedStance &&
+        (requestedStance !== 'accepted' || !hasExistingOverride)
+      ) {
+        continue;
+      }
+
+      ensureEpistemicBackup(target, pid, floorNum);
+
+      if (!Array.isArray(target.knownBy)) target.knownBy = [];
+      if (!target.knownBy.includes(pid)) target.knownBy.push(pid);
+
+      if (!target.knowledgeMeta || typeof target.knowledgeMeta !== 'object') {
+        target.knowledgeMeta = {};
+      }
+      target.knowledgeMeta[pid] = {
+        source: sourceKind,
+        fromPeerId: fromPeerId || null,
+        acquiredFloor: Number.isFinite(existingMeta?.acquiredFloor) ? existingMeta.acquiredFloor : floorNum,
+        updatedFloor: floorNum,
+        stance: requestedStance,
+        ...(basisObsIds.length > 0
+          ? { evidenceObsIds: dedupeStrings([...(existingMeta?.evidenceObsIds || []), ...basisObsIds]) }
+          : (existingMeta?.evidenceObsIds ? { evidenceObsIds: [...existingMeta.evidenceObsIds] } : {})),
+      };
+
+      // Revision #3: truth transfer clears beliefOverrides ONLY when accepted; rejected/doubted preserves subjective belief!
+      if (requestedStance === 'accepted' && !isFieldLocked(target, 'beliefOverrides')) {
+        if (target.beliefOverrides && Object.prototype.hasOwnProperty.call(target.beliefOverrides, pid)) {
+          delete target.beliefOverrides[pid];
+          if (Object.keys(target.beliefOverrides).length === 0) delete target.beliefOverrides;
+        }
+        if (target.conflictRumors && Object.prototype.hasOwnProperty.call(target.conflictRumors, pid)) {
+          delete target.conflictRumors[pid];
+          if (Object.keys(target.conflictRumors).length === 0) delete target.conflictRumors;
+        }
+      }
+      mutatedAny = true;
+    } else {
+      if (isFieldLocked(target, 'beliefOverrides')) continue;
+      const distortedContent = typeof entry.distortedContent === 'string' && entry.distortedContent.trim()
+        ? entry.distortedContent.trim()
+        : (typeof entry.content === 'string' ? entry.content.trim() : '');
+      if (!distortedContent) continue;
+
+      const alreadyKnown = Array.isArray(target.knownBy) && target.knownBy.includes(pid);
+      const existingOv = target.beliefOverrides?.[pid] || null;
+      const existingRumors = Array.isArray(target.conflictRumors?.[pid]) ? target.conflictRumors[pid] : [];
+
+      // Idempotency check (E15)
+      if (
+        (existingOv && existingOv.content === distortedContent) ||
+        existingRumors.some((r: any) => r && r.content === distortedContent)
+      ) {
+        continue;
+      }
+
+      ensureEpistemicBackup(target, pid, floorNum);
+
+      const beliefEntry = {
+        content: distortedContent,
+        sourceType: sourceKind,
+        status: 'believed',
+        fromPeerId: fromPeerId || null,
+        floor: floorNum,
+        updatedFloor: floorNum,
+        ...(basisObsIds.length > 0 ? { evidenceObsIds: basisObsIds } : {}),
+      };
+
+      if (alreadyKnown || (existingOv && existingOv.content && existingOv.content !== distortedContent)) {
+        if (!target.conflictRumors || typeof target.conflictRumors !== 'object') {
+          target.conflictRumors = {};
+        }
+        if (!Array.isArray(target.conflictRumors[pid])) {
+          target.conflictRumors[pid] = [];
+        }
+        target.conflictRumors[pid].push(beliefEntry);
+      } else {
+        if (!target.beliefOverrides || typeof target.beliefOverrides !== 'object') {
+          target.beliefOverrides = {};
+        }
+        target.beliefOverrides[pid] = beliefEntry;
+      }
+      mutatedAny = true;
+    }
+  }
+
+  if (mutatedAny) {
+    target.updatedFloor = Math.max(Number.isFinite(target.updatedFloor) ? target.updatedFloor : -1, floorNum);
+  }
+  return mutatedAny;
+}
+
 export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLocked = false }: Record<string, any> = {}) {
   const numericFromFloor = Number(fromFloor);
   if (!Number.isFinite(numericFromFloor) || numericFromFloor < 0) {
@@ -1206,6 +1410,57 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
         delete obs.recallFloors;
       }
     }
+    const restoredEpistemicPeers = new Set<string>();
+    if (Array.isArray(obs._epistemicBackups) && obs._epistemicBackups.length > 0) {
+      const remainingEp = [];
+      const toRestoreEp = [];
+      for (const b of obs._epistemicBackups) {
+        if (b && Number.isFinite(b.floor) && b.floor >= cutoff) {
+          toRestoreEp.push(b);
+        } else if (b) {
+          remainingEp.push(b);
+        }
+      }
+      if (toRestoreEp.length > 0) {
+        toRestoreEp.sort((a, b) => a.floor - b.floor);
+        for (const b of toRestoreEp) {
+          if (!b.peerId || UNSAFE_KEYS.has(b.peerId) || restoredEpistemicPeers.has(b.peerId)) continue;
+          restoredEpistemicPeers.add(b.peerId);
+          if (b.prevInKnownBy) {
+            if (!Array.isArray(obs.knownBy)) obs.knownBy = [];
+            if (!obs.knownBy.includes(b.peerId)) obs.knownBy.push(b.peerId);
+          } else if (Array.isArray(obs.knownBy)) {
+            obs.knownBy = obs.knownBy.filter(id => id !== b.peerId);
+          }
+          if (b.prevKnowledgeMeta) {
+            if (!obs.knowledgeMeta || typeof obs.knowledgeMeta !== 'object') obs.knowledgeMeta = {};
+            obs.knowledgeMeta[b.peerId] = deepClone(b.prevKnowledgeMeta);
+          } else if (obs.knowledgeMeta && Object.prototype.hasOwnProperty.call(obs.knowledgeMeta, b.peerId)) {
+            delete obs.knowledgeMeta[b.peerId];
+            if (Object.keys(obs.knowledgeMeta).length === 0) delete obs.knowledgeMeta;
+          }
+          if (b.prevOverride) {
+            if (!obs.beliefOverrides || typeof obs.beliefOverrides !== 'object') obs.beliefOverrides = {};
+            obs.beliefOverrides[b.peerId] = deepClone(b.prevOverride);
+          } else if (obs.beliefOverrides && Object.prototype.hasOwnProperty.call(obs.beliefOverrides, b.peerId)) {
+            delete obs.beliefOverrides[b.peerId];
+            if (Object.keys(obs.beliefOverrides).length === 0) delete obs.beliefOverrides;
+          }
+          if (Array.isArray(b.prevConflictRumors) && b.prevConflictRumors.length > 0) {
+            if (!obs.conflictRumors || typeof obs.conflictRumors !== 'object') obs.conflictRumors = {};
+            obs.conflictRumors[b.peerId] = deepClone(b.prevConflictRumors);
+          } else if (obs.conflictRumors && Object.prototype.hasOwnProperty.call(obs.conflictRumors, b.peerId)) {
+            delete obs.conflictRumors[b.peerId];
+            if (Object.keys(obs.conflictRumors).length === 0) delete obs.conflictRumors;
+          }
+        }
+        if (remainingEp.length > 0) {
+          obs._epistemicBackups = remainingEp;
+        } else {
+          delete obs._epistemicBackups;
+        }
+      }
+    }
     if (Array.isArray(obs._resolvedBeliefBackups) && obs._resolvedBeliefBackups.length > 0) {
       const remainingBackups = [];
       const toRestore = [];
@@ -1219,7 +1474,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
       if (toRestore.length > 0) {
         for (let i = toRestore.length - 1; i >= 0; i--) {
           const b = toRestore[i];
-          if (!b.peerId || UNSAFE_KEYS.has(b.peerId)) continue;
+          if (!b.peerId || UNSAFE_KEYS.has(b.peerId) || restoredEpistemicPeers.has(b.peerId)) continue;
           if (!obs.beliefOverrides || typeof obs.beliefOverrides !== 'object') {
             obs.beliefOverrides = {};
           }
@@ -2128,6 +2383,10 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
       : null;
 
     const entityIds = extractObservationEntityIds(ledger, raw, deltaPeerIdMap);
+    const knowledgeScope =
+      typeof raw.knowledgeScope === 'string' && VALID_KNOWLEDGE_SCOPES.has(raw.knowledgeScope)
+        ? raw.knowledgeScope
+        : undefined;
     const normalized = {
       id,
       sourceFloor: floorNum,
@@ -2135,6 +2394,7 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
       frame: raw.frame || safeDelta.frame || 'present',
       category: raw.category || 'event',
       visibility: raw.visibility || 'spoken',
+      ...(knowledgeScope ? { knowledgeScope } : {}),
       knownBy,
       ...(entityIds.length > 0 ? { entityIds } : {}),
       fact: raw.fact ?? '',
@@ -2182,10 +2442,13 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
             ...beliefOverrides,
           };
         }
-        // Enforce mutual exclusion on update path: strip any peer present in existing.knownBy
+        // Enforce mutual exclusion on update path ONLY for peers without rejected/doubted subjective beliefs (Revision #3)
         if (existing.beliefOverrides && typeof existing.beliefOverrides === 'object' && Array.isArray(existing.knownBy)) {
           for (const kp of existing.knownBy) {
-            if (Object.prototype.hasOwnProperty.call(existing.beliefOverrides, kp)) {
+            if (
+              Object.prototype.hasOwnProperty.call(existing.beliefOverrides, kp) &&
+              !peerRetainsSubjectiveBelief(existing, kp)
+            ) {
               delete existing.beliefOverrides[kp];
             }
           }
@@ -2306,6 +2569,7 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
 
     for (const pid of targetPeerIds) {
       if (!target.beliefOverrides || !Object.prototype.hasOwnProperty.call(target.beliefOverrides, pid)) continue;
+      ensureEpistemicBackup(target, pid, floorNum);
       if (!Array.isArray(target._resolvedBeliefBackups)) {
         target._resolvedBeliefBackups = [];
       }
@@ -2331,9 +2595,25 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
           target.knownBy.push(pid);
         }
       }
+      if (!target.knowledgeMeta || typeof target.knowledgeMeta !== 'object') {
+        target.knowledgeMeta = {};
+      }
+      target.knowledgeMeta[pid] = {
+        ...(target.knowledgeMeta[pid] || { source: 'told_by', acquiredFloor: floorNum }),
+        updatedFloor: floorNum,
+        stance: 'accepted',
+      };
+      target.updatedFloor = Math.max(Number.isFinite(target.updatedFloor) ? target.updatedFloor : -1, floorNum);
       if (!isFieldLocked(target, 'visibility') && target.visibility === 'inner_only' && Array.isArray(target.knownBy) && target.knownBy.length > 1) {
         target.visibility = 'private_to_subset';
       }
+    }
+  }
+
+  // 2c. Validated Knowledge Transfers (v3.2 — present timeline only, never dream/hypothetical/ooc)
+  if (allowWorldAndTables && Array.isArray(safeDelta.knowledgeTransfers)) {
+    for (const kt of safeDelta.knowledgeTransfers) {
+      applyKnowledgeTransferInternal(ledger, kt, floorNum, deltaPeerIdMap);
     }
   }
 
@@ -2690,6 +2970,52 @@ export function applyReflectorUpdate(ledger, update: Record<string, any> = {}, o
     if (!isFieldLocked(peer, 'epistemicNotes') && Array.isArray(ref.epistemicNotes)) {
       peer.epistemicNotes = mergeEpistemicNotes(peer.epistemicNotes, ref.epistemicNotes, floorNum);
     }
+    // v3.2: Reflector beliefTransitions (believed/doubted/denied on beliefOverrides; accepted/doubted/rejected on knownBy knowledgeMeta)
+    if (Array.isArray(ref.beliefTransitions)) {
+      for (const tr of ref.beliefTransitions) {
+        if (!tr || typeof tr !== 'object') continue;
+        const obsId = typeof tr.obsId === 'string' ? tr.obsId.trim() : '';
+        if (!obsId) continue;
+        const target = (ledger.observations || []).find((o: any) => o && o.id === obsId);
+        if (!target || target.userLocked === true || target.frame === 'ooc') continue;
+        const evIds = Array.isArray(tr.evidenceObsIds)
+          ? dedupeStrings(tr.evidenceObsIds.map((x: any) => String(x || '').trim()).filter(Boolean))
+          : [];
+        const hasOv = Boolean(target.beliefOverrides && Object.prototype.hasOwnProperty.call(target.beliefOverrides, peerId));
+        const inKnownBy = Array.isArray(target.knownBy) && target.knownBy.includes(peerId);
+
+        if (hasOv && typeof tr.nextStatus === 'string' && VALID_BELIEF_STATUSES.has(tr.nextStatus) && !isFieldLocked(target, 'beliefOverrides')) {
+          ensureEpistemicBackup(target, peerId, floorNum);
+          target.beliefOverrides[peerId].status = tr.nextStatus;
+          target.beliefOverrides[peerId].updatedFloor = floorNum;
+          if (evIds.length > 0) {
+            target.beliefOverrides[peerId].evidenceObsIds = dedupeStrings([
+              ...(target.beliefOverrides[peerId].evidenceObsIds || []),
+              ...evIds,
+            ]);
+          }
+          target.updatedFloor = Math.max(Number.isFinite(target.updatedFloor) ? target.updatedFloor : -1, floorNum);
+        } else if (inKnownBy) {
+          const rawStance = typeof tr.nextStance === 'string' ? tr.nextStance : (tr.nextStatus === 'denied' ? 'rejected' : tr.nextStatus);
+          if (typeof rawStance === 'string' && VALID_KNOWLEDGE_STANCES.has(rawStance)) {
+            ensureEpistemicBackup(target, peerId, floorNum);
+            if (!target.knowledgeMeta || typeof target.knowledgeMeta !== 'object') target.knowledgeMeta = {};
+            const prevMeta = target.knowledgeMeta[peerId] || {};
+            target.knowledgeMeta[peerId] = {
+              source: prevMeta.source || 'witnessed',
+              fromPeerId: prevMeta.fromPeerId ?? null,
+              acquiredFloor: Number.isFinite(prevMeta.acquiredFloor) ? prevMeta.acquiredFloor : (target.sourceFloor ?? null),
+              updatedFloor: floorNum,
+              stance: rawStance,
+              ...(evIds.length > 0
+                ? { evidenceObsIds: dedupeStrings([...(prevMeta.evidenceObsIds || []), ...evIds]) }
+                : (prevMeta.evidenceObsIds ? { evidenceObsIds: [...prevMeta.evidenceObsIds] } : {})),
+            };
+            target.updatedFloor = Math.max(Number.isFinite(target.updatedFloor) ? target.updatedFloor : -1, floorNum);
+          }
+        }
+      }
+    }
     if (Number.isFinite(floorNum)) {
       peer.lastReflectedFloor = Math.max(Number.isFinite(peer.lastReflectedFloor) ? peer.lastReflectedFloor : -1, floorNum);
     }
@@ -2995,12 +3321,55 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
           redirectedCount++;
         }
       }
-      // Enforce knownBy vs beliefOverrides mutual exclusion after peer merge
-      if (Array.isArray(obs.knownBy) && obs.knownBy.includes(canonicalTargetId) && Object.prototype.hasOwnProperty.call(obs.beliefOverrides, canonicalTargetId)) {
+      // Enforce knownBy vs beliefOverrides mutual exclusion after peer merge ONLY when not retaining rejected/doubted belief
+      if (
+        Array.isArray(obs.knownBy) &&
+        obs.knownBy.includes(canonicalTargetId) &&
+        Object.prototype.hasOwnProperty.call(obs.beliefOverrides, canonicalTargetId) &&
+        !peerRetainsSubjectiveBelief(obs, canonicalTargetId)
+      ) {
         delete obs.beliefOverrides[canonicalTargetId];
       }
       if (Object.keys(obs.beliefOverrides).length === 0) {
         delete obs.beliefOverrides;
+      }
+    }
+    if (obs.knowledgeMeta && typeof obs.knowledgeMeta === 'object') {
+      if (Object.prototype.hasOwnProperty.call(obs.knowledgeMeta, sourcePeerId)) {
+        if (!Object.prototype.hasOwnProperty.call(obs.knowledgeMeta, canonicalTargetId)) {
+          obs.knowledgeMeta[canonicalTargetId] = obs.knowledgeMeta[sourcePeerId];
+        }
+        delete obs.knowledgeMeta[sourcePeerId];
+        redirectedCount++;
+      }
+      for (const km of (Object.values(obs.knowledgeMeta) as any[])) {
+        if (km && typeof km === 'object' && km.fromPeerId === sourcePeerId) {
+          km.fromPeerId = canonicalTargetId;
+          redirectedCount++;
+        }
+      }
+    }
+    if (Array.isArray(obs._epistemicBackups)) {
+      for (const b of obs._epistemicBackups) {
+        if (!b || typeof b !== 'object') continue;
+        if (b.peerId === sourcePeerId) {
+          b.peerId = canonicalTargetId;
+          redirectedCount++;
+        }
+        if (b.prevKnowledgeMeta && typeof b.prevKnowledgeMeta === 'object' && b.prevKnowledgeMeta.fromPeerId === sourcePeerId) {
+          b.prevKnowledgeMeta.fromPeerId = canonicalTargetId;
+          redirectedCount++;
+        }
+        if (b.prevOverride && typeof b.prevOverride === 'object') {
+          if (b.prevOverride.sourcePeerId === sourcePeerId) {
+            b.prevOverride.sourcePeerId = canonicalTargetId;
+            redirectedCount++;
+          }
+          if (b.prevOverride.fromPeerId === sourcePeerId) {
+            b.prevOverride.fromPeerId = canonicalTargetId;
+            redirectedCount++;
+          }
+        }
       }
     }
     if (Array.isArray(obs._resolvedBeliefBackups)) {
