@@ -384,6 +384,52 @@ export function stripInnerOnlyBlocksFromText(rawText: string, blockRules: any[] 
 }
 
 /**
+ * Resolves a SillyTavern chat message's active raw text using the exact same nullish fallback chain
+ * as `cleanChatRange` and `readRawFloorSlice`: `msg.mes ?? activeSwipe ?? msg.text ?? ''`.
+ */
+export function resolveChatMessageRawText(msg: any): string {
+  if (!msg || typeof msg !== 'object') return '';
+  const activeSwipe = Array.isArray(msg.swipes) ? msg.swipes[msg.swipe_id ?? 0] : undefined;
+  const raw = msg.mes ?? activeSwipe ?? msg.text ?? '';
+  return typeof raw === 'string' ? raw : String(raw);
+}
+
+/**
+ * Non-destructively redacts explicit `inner_only` blocks across `[startFloor, endFloor]` on a shallow copy
+ * of `chat`. Always writes redacted text (including `''` for pure inner-only messages) onto a cloned message
+ * object's `mes` field so downstream `mes ?? activeSwipe ?? text` never falls back to unredacted `swipes`/`text`.
+ * NEVER mutates the caller's `chat` array or any original message object.
+ */
+export function redactChatSliceInnerOnly(
+  chat: any[],
+  startFloor: number,
+  endFloor: number,
+  blockRules: any[] = [],
+): { chatCopy: any[]; maskedCount: number } {
+  if (!Array.isArray(chat) || chat.length === 0) {
+    return { chatCopy: Array.isArray(chat) ? chat.slice() : [], maskedCount: 0 };
+  }
+  const safeStart = Math.max(0, Math.floor(Number(startFloor) || 0));
+  const safeEnd = Math.min(chat.length - 1, Math.floor(Number(endFloor) || 0));
+  const chatCopy = chat.slice();
+  let maskedCount = 0;
+
+  for (let i = safeStart; i <= safeEnd; i++) {
+    const msg = chatCopy[i];
+    if (!msg || typeof msg !== 'object') continue;
+    const rawText = resolveChatMessageRawText(msg);
+    if (!rawText) continue;
+    const res = stripInnerOnlyBlocksFromText(rawText, blockRules);
+    if (res.changed) {
+      chatCopy[i] = { ...msg, mes: res.text };
+      maskedCount += 1;
+    }
+  }
+
+  return { chatCopy, maskedCount };
+}
+
+/**
  * Non-destructively masks explicit `inner_only` blocks on recent floors of a chat array.
  * Returns a new array where only modified entries are shallow-cloned (`{ ...msg, mes }`).
  * NEVER mutates the caller's `chat` array or any original message object inside it.
@@ -399,19 +445,6 @@ export function maskInnerOnlyBlocksInChatCopy(
   const blockRules = Array.isArray(ledger?.blockRules) ? ledger.blockRules : [];
   const windowSize = Math.max(1, Math.floor(Number(keepRecentFloors) || 16));
   const startIdx = Math.max(0, chat.length - windowSize);
-
-  const maskedChat = chat.slice();
-  let maskedCount = 0;
-
-  for (let i = startIdx; i < maskedChat.length; i++) {
-    const msg = maskedChat[i];
-    if (!msg || typeof msg !== 'object' || typeof msg.mes !== 'string' || !msg.mes) continue;
-    const res = stripInnerOnlyBlocksFromText(msg.mes, blockRules);
-    if (res.changed && res.text) {
-      maskedChat[i] = { ...msg, mes: res.text };
-      maskedCount += 1;
-    }
-  }
-
-  return { maskedChat, maskedCount };
+  const { chatCopy, maskedCount } = redactChatSliceInnerOnly(chat, startIdx, chat.length - 1, blockRules);
+  return { maskedChat: chatCopy, maskedCount };
 }

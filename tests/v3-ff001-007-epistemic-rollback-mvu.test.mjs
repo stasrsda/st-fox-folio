@@ -230,7 +230,87 @@ test('FF-003: read_raw_floors enforces perspective isolation for inner_only & un
     maxTurns: 1,
   });
   assert.ok(!subagentPromptSeen.includes(SECRET_TOKEN), 'Subagent unarchived context must strip explicit <ta_inner> blocks');
-  assert.ok(subagentPromptSeen.includes('请慢用'), 'Subagent unarchived context must keep public prose');
+  assert.ok(subagentPromptSeen.includes('递茶'), 'Subagent unarchived context must keep public prose 递茶 (not just latestUserText)');
+
+  // Codex review #1 matrix: mes / text / swipes[0] / swipes[1] / pure inner-only + original immutability
+  const mixedText = `递茶。<ta_inner>FOX713</ta_inner>请慢用。`;
+  const variantCases = [
+    { label: 'mes', msg: { is_user: false, name: '艾琳', mes: mixedText }, expectPublic: true },
+    { label: 'text', msg: { is_user: false, name: '艾琳', text: mixedText }, expectPublic: true },
+    { label: 'swipes[0]', msg: { is_user: false, name: '艾琳', swipes: [mixedText], swipe_id: 0 }, expectPublic: true },
+    { label: 'swipes[1]', msg: { is_user: false, name: '艾琳', swipes: ['旧分支无秘密', mixedText], swipe_id: 1 }, expectPublic: true },
+    { label: 'pure_inner_text', msg: { is_user: false, name: '艾琳', text: '<ta_inner>FOX713</ta_inner>' }, expectPublic: false },
+  ];
+  for (const vc of variantCases) {
+    const origSnap = JSON.stringify(vc.msg);
+    const vLedger = makeBaseEpistemicLedger();
+    vLedger.lastArchivedFloor = 0;
+    const vChat = [{ is_user: true, name: '主角', mes: 'hello' }, vc.msg];
+    const vTools = createReadTools({ ledger: vLedger, chat: vChat });
+    for (const cleaned of [true, false]) {
+      const r = JSON.parse(await vTools.executeTool('read_raw_floors', { startFloor: 1, endFloor: 1, cleaned }));
+      const sOut = JSON.stringify(r);
+      assert.ok(!sOut.includes('FOX713'), `read_raw_floors(cleaned=${cleaned}) leaked FOX713 for variant ${vc.label}`);
+      if (vc.expectPublic) {
+        assert.ok(sOut.includes('递茶'), `read_raw_floors(cleaned=${cleaned}) dropped public prose 递茶 for variant ${vc.label}`);
+      }
+    }
+    let vSubPrompt = '';
+    await runMemorySubagent({
+      ledger: vLedger,
+      chat: vChat,
+      latestUserText: '请慢用。',
+      apiConfig: {
+        customTransport: async ({ userPrompt }) => {
+          vSubPrompt = String(userPrompt || '');
+          return JSON.stringify({ items: [] });
+        },
+      },
+      maxTurns: 1,
+    });
+    assert.ok(!vSubPrompt.includes('FOX713'), `Subagent userPrompt leaked FOX713 for variant ${vc.label}`);
+    if (vc.expectPublic) {
+      assert.ok(vSubPrompt.includes('递茶'), `Subagent userPrompt dropped public prose 递茶 for variant ${vc.label}`);
+    }
+    assert.equal(JSON.stringify(vc.msg), origSnap, `Original message object was mutated for variant ${vc.label}`);
+  }
+
+  // Codex review #2: parallel native tool arc_search_ledger enforces current-scene intersection (Amy / Bob / Amy+Bob / empty knownBy)
+  const searchMatrix = [
+    { label: 'amy_alone', presentPeers: ['amy'], knownBy: ['user', 'bob'], shouldMatch: false },
+    { label: 'amy_bob_copresent', presentPeers: ['amy', 'bob'], knownBy: ['user', 'bob'], shouldMatch: false },
+    { label: 'empty_knownBy', presentPeers: ['bob'], knownBy: [], shouldMatch: false },
+    { label: 'bob_alone_authorized', presentPeers: ['bob'], knownBy: ['user', 'bob'], shouldMatch: true },
+  ];
+  for (const sc of searchMatrix) {
+    const sLedger = makeBaseEpistemicLedger();
+    sLedger.worldState.sceneState.presentPeers = sc.presentPeers;
+    sLedger.observations.push({
+      id: 'o1',
+      category: 'secret',
+      frame: 'present',
+      visibility: 'private_to_subset',
+      knownBy: sc.knownBy,
+      sourceFloor: 1,
+      fact: '密室交接 FOX713',
+    });
+    const reg = new Map();
+    const sCtx = {
+      isToolCallingSupported: () => true,
+      registerFunctionTool: def => reg.set(def.name, def),
+      unregisterFunctionTool: name => reg.delete(name),
+    };
+    const sTools = createReadTools({ ledger: sLedger, chat });
+    syncNativeMainTools({ ctx: sCtx, enabled: true, readTools: sTools });
+    const arcSearch = reg.get('arc_search_ledger');
+    const res = JSON.parse(await arcSearch.action({ query: '密室交接' }));
+    if (sc.shouldMatch) {
+      assert.ok(res.totalMatches >= 1 && JSON.stringify(res.hits).includes('FOX713'), `arc_search_ledger positive control failed for ${sc.label}`);
+    } else {
+      assert.equal(res.totalMatches, 0, `arc_search_ledger leaked private_to_subset for ${sc.label}`);
+      assert.ok(!JSON.stringify(res).includes('FOX713'), `arc_search_ledger output contained FOX713 for ${sc.label}`);
+    }
+  }
 
   // R1 edge case: Amy + Bob co-present on a private_to_subset floor (Bob knows, Amy does not) -> strict intersection redacts raw floor
   const privLedger = makeBaseEpistemicLedger();

@@ -8,7 +8,7 @@
  */
 
 import { cleanChatRange } from './regex-cleaner.js';
-import { stripInnerOnlyBlocksFromText } from './block-classifier.js';
+import { redactChatSliceInnerOnly } from './block-classifier.js';
 import {
   extractSearchGrams,
   scoreQueryOverlap,
@@ -369,6 +369,24 @@ function formatCustomTableRowHit(tableId, schema, pkValue, row, score, sources) 
   };
 }
 
+function isRecordAuthorizedForCurrentScene(ledger, rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  if (rec.visibility === 'inner_only') return false;
+  if (rec.visibility === 'private_to_subset') {
+    const kb = Array.isArray(rec.knownBy) ? rec.knownBy : [];
+    if (kb.length === 0) return false;
+    const presentPeersRaw = Array.isArray(ledger?.worldState?.sceneState?.presentPeers)
+      ? ledger.worldState.sceneState.presentPeers
+      : [];
+    const presentNpcSet = new Set(presentPeersRaw.filter(pid => pid && pid !== 'user'));
+    if (presentNpcSet.size > 0) {
+      return Array.from(presentNpcSet).every(pid => kb.includes(pid));
+    }
+    return kb.includes('user');
+  }
+  return true;
+}
+
 function buildSearchRecords(ledger, options) {
   const { includeArchived, includeSuperseded, peerMatchSet, category, frame, floorRange, enabledTypes, chat = [] } = options;
   const eligibleRecords = new Map<any, any>();
@@ -376,10 +394,12 @@ function buildSearchRecords(ledger, options) {
   const allObsList = Array.isArray(ledger?.observations) ? ledger.observations : [];
   const causalIndex = { byId: new Map<any, any>(), childrenById: new Map<any, any>() };
   for (const o of allObsList) {
-    if (o && typeof o === 'object' && o.id) causalIndex.byId.set(o.id, o);
+    if (o && typeof o === 'object' && o.id && o.frame !== 'ooc' && isRecordAuthorizedForCurrentScene(ledger, o)) {
+      causalIndex.byId.set(o.id, o);
+    }
   }
   for (const o of allObsList) {
-    if (!o || typeof o !== 'object' || !o.id || !Array.isArray(o.causedBy)) continue;
+    if (!o || typeof o !== 'object' || !o.id || !causalIndex.byId.has(o.id) || !Array.isArray(o.causedBy)) continue;
     for (const parentId of o.causedBy) {
       if (!parentId || !causalIndex.byId.has(parentId)) continue;
       if (!causalIndex.childrenById.has(parentId)) causalIndex.childrenById.set(parentId, []);
@@ -403,7 +423,7 @@ function buildSearchRecords(ledger, options) {
       }
     }
     for (const obs of allObsList) {
-      if (obs?.visibility === 'inner_only' || obs?.frame === 'ooc') continue;
+      if (obs?.frame === 'ooc' || !isRecordAuthorizedForCurrentScene(ledger, obs)) continue;
       if (!observationMatchesFilters(ledger, obs, { includeArchived, includeSuperseded, peerMatchSet, category, frame })) {
         continue;
       }
@@ -484,7 +504,7 @@ function buildSearchRecords(ledger, options) {
 
   if (enabledTypes.has('threads') && !hasObsOnlyFilter) {
     for (const th of ledger?.threads || []) {
-      if (!th || typeof th !== 'object' || th.visibility === 'inner_only') continue;
+      if (!th || typeof th !== 'object' || !isRecordAuthorizedForCurrentScene(ledger, th)) continue;
       if (peerMatchSet && !matchesPeerInList(th.involvedPeers, peerMatchSet) && !matchesPeerInList(th.knownBy, peerMatchSet)) {
         continue;
       }
@@ -1064,19 +1084,7 @@ function executeReadRawFloors(chat, args, { ledger, nativeRegex, cleanerOptions 
   const effectiveEnd = truncatedToMaxFloors ? clampedStart + MAX_FLOORS_PER_CALL - 1 : clampedEnd;
 
   const blockRules = Array.isArray(ledger?.blockRules) ? ledger.blockRules : [];
-  const maskedSliceChat = chat.slice();
-  for (let f = clampedStart; f <= effectiveEnd; f++) {
-    const msg = maskedSliceChat[f];
-    if (!msg || typeof msg !== 'object') continue;
-    const rawMes = typeof msg.mes === 'string'
-      ? msg.mes
-      : (Array.isArray(msg.swipes) ? String(msg.swipes[msg.swipe_id ?? 0] ?? '') : '');
-    if (!rawMes) continue;
-    const stripped = stripInnerOnlyBlocksFromText(rawMes, blockRules);
-    if (stripped.changed) {
-      maskedSliceChat[f] = { ...msg, mes: stripped.text };
-    }
-  }
+  const { chatCopy: maskedSliceChat } = redactChatSliceInnerOnly(chat, clampedStart, effectiveEnd, blockRules);
 
   const collected = cleaned
     ? cleanChatRange(maskedSliceChat, clampedStart, effectiveEnd, {
@@ -1094,27 +1102,13 @@ function executeReadRawFloors(chat, args, { ledger, nativeRegex, cleanerOptions 
     if (!obsByFloor.has(obs.sourceFloor)) obsByFloor.set(obs.sourceFloor, []);
     obsByFloor.get(obs.sourceFloor).push(obs);
   }
-  const presentPeersRaw = Array.isArray(ledger?.worldState?.sceneState?.presentPeers)
-    ? ledger.worldState.sceneState.presentPeers
-    : [];
-  const presentNpcSet = new Set(presentPeersRaw.filter(pid => pid && pid !== 'user'));
-  const isObsAuthorizedForCurrentScene = (obs: any) => {
-    if (!obs || obs.visibility === 'inner_only') return false;
-    if (obs.visibility === 'private_to_subset') {
-      const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
-      if (kb.length === 0) return false;
-      if (presentNpcSet.size > 0) return Array.from(presentNpcSet).every(pid => kb.includes(pid));
-      return kb.includes('user');
-    }
-    return true;
-  };
 
   const safeCollected = collected.map(row => {
     const floorObs = obsByFloor.get(row.floor) || [];
-    const hasUnauthorized = floorObs.some(o => !isObsAuthorizedForCurrentScene(o));
+    const hasUnauthorized = floorObs.some(o => !isRecordAuthorizedForCurrentScene(ledger, o));
     if (!hasUnauthorized) return row;
     const visibleFacts = floorObs
-      .filter(o => !o.supersededBy && isObsAuthorizedForCurrentScene(o) && typeof o.fact === 'string' && o.fact.trim())
+      .filter(o => !o.supersededBy && isRecordAuthorizedForCurrentScene(ledger, o) && typeof o.fact === 'string' && o.fact.trim())
       .map(o => o.fact.trim());
     return {
       ...row,

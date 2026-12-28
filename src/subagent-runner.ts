@@ -15,7 +15,7 @@
 
 import { createReadTools } from './read-tools.js';
 import { cleanChatRange } from './regex-cleaner.js';
-import { stripInnerOnlyBlocksFromText } from './block-classifier.js';
+import { redactChatSliceInnerOnly, resolveChatMessageRawText } from './block-classifier.js';
 import { callSecondaryLLM, parseRobustJson, assertNotTruncated, FOXFOLIO_ENVELOPE_RULE } from './llm-agents.js';
 import { normalizeTextForCompare } from './message-key.js';
 import { buildContextualizedQuery } from './local-search.js';
@@ -312,15 +312,7 @@ function buildUnarchivedFloorsContext({
   if (startFloor > endFloor) return [];
 
   const blockRules = Array.isArray(cleanerOptions?.blockRules) ? cleanerOptions.blockRules : [];
-  const maskedChat = chat.slice();
-  for (let f = startFloor; f <= endFloor; f++) {
-    const m = maskedChat[f];
-    if (!m || typeof m !== 'object' || typeof m.mes !== 'string' || !m.mes) continue;
-    const stripped = stripInnerOnlyBlocksFromText(m.mes, blockRules);
-    if (stripped.changed) {
-      maskedChat[f] = { ...m, mes: stripped.text };
-    }
-  }
+  const { chatCopy: maskedChat } = redactChatSliceInnerOnly(chat, startFloor, endFloor, blockRules);
 
   let cleanedRows;
   try {
@@ -337,7 +329,7 @@ function buildUnarchivedFloorsContext({
         floor: f,
         role: m.is_user ? 'user' : 'assistant',
         name: m.name || '',
-        text: String(m.mes || ''),
+        text: resolveChatMessageRawText(m),
       });
     }
   }
