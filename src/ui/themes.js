@@ -77,7 +77,8 @@ export function escapeHtml(value) {
 export function resolveUiAssetUrl(relPath) {
   const clean = String(relPath || '').replace(/^\.?\//, '');
   try {
-    return new URL(`../../${clean}`, import.meta.url).href;
+    const base = String(import.meta.url || '').replace(/\/(?:dist\/[^/?#]+|src\/[^?#]+|index\.js)(?:[?#].*)?$/, '/');
+    return new URL(clean, base || import.meta.url).href;
   } catch {
     return `./${clean}`;
   }

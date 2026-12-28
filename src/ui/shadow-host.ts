@@ -66,7 +66,8 @@ export function ensureShadowHost(themeId = ''): {
       const existingDocLink = [...document.querySelectorAll('link[rel="stylesheet"]')].find(
         (el) => (el as HTMLLinkElement).href?.includes('/st-arc-ledger/style.css') || (el as HTMLLinkElement).href?.includes('/st-fox-folio/style.css'),
       ) as HTMLLinkElement | undefined;
-      linkEl.href = existingDocLink?.href || new URL('../../style.css', import.meta.url).href;
+      const base = String(import.meta.url || '').replace(/\/(?:dist\/[^/?#]+|src\/[^?#]+|index\.js)(?:[?#].*)?$/, '/');
+      linkEl.href = existingDocLink?.href || new URL('style.css', base || import.meta.url).href;
     } catch {
       linkEl.href = './style.css';
     }

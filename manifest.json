@@ -3,11 +3,11 @@
   "loading_order": 15,
   "requires": [],
   "optional": [],
-  "js": "index.js",
+  "js": "dist/index.js",
   "css": "style.css",
   "author": "ArcLedger Team",
-  "version": "0.1测试版",
-  "build": "20261228-3",
+  "version": "3.0.0-beta.1",
+  "build": "20261228-v3-1",
   "homePage": "https://github.com/stasrsda/st-fox-folio",
   "generate_interceptor": "arcLedgerGenerateInterceptor"
 }

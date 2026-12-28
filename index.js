@@ -3618,7 +3618,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261228-3';
+  const UI_BUILD_ID = '20261228-v3-1';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -3728,7 +3728,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   function ensureFreshStylesheet() {
     try {
-      const freshHref = new URL(`./style.css?v=${UI_BUILD_ID}`, import.meta.url).href;
+      const base = String(import.meta.url || '').replace(/\/(?:dist\/[^/?#]+|src\/[^?#]+|index\.js)(?:[?#].*)?$/, '/');
+      const freshHref = new URL(`style.css?v=${UI_BUILD_ID}`, base || import.meta.url).href;
       const links = [...document.querySelectorAll('link[rel="stylesheet"]')];
       const existing = links.find(
         l => /\/style\.css(\?|$)/i.test(l.getAttribute('href') || '')
