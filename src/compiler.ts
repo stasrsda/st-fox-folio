@@ -51,7 +51,7 @@ const RAW_FLOOR_NON_STORY_STRIP_PATTERNS = [
   /<script(?:\s[^>]*)?>[\s\S]*?<\/script>/gi,
 ];
 
-function resolveBudgetTokens(options = {}) {
+function resolveBudgetTokens(options: Record<string, any> = {}) {
   if (Number.isFinite(options?.budgetTokens) && Number(options.budgetTokens) > 0) {
     return Math.floor(Number(options.budgetTokens));
   }
@@ -74,17 +74,17 @@ function formatPeerList(ledger, ids) {
   return ids.map(id => resolvePeerLabel(ledger, id)).filter(Boolean).join(', ');
 }
 
-function buildMvuTrackedSets(ledger, options = {}) {
+function buildMvuTrackedSets(ledger, options: Record<string, any> = {}) {
   if (options?.mvuDedup === false) {
-    return { exactSet: new Set(), leafSet: new Set() };
+    return { exactSet: new Set<any>(), leafSet: new Set<any>() };
   }
   const rawKeys = [
     ...(Array.isArray(ledger?.mvuMirror?.trackedKeys) ? ledger.mvuMirror.trackedKeys : []),
     ...(Array.isArray(options?.mvuTrackedKeys) ? options.mvuTrackedKeys : []),
     ...(Array.isArray(options?.mvuMirror?.trackedKeys) ? options.mvuMirror.trackedKeys : []),
   ];
-  const exactSet = new Set();
-  const leafSet = new Set();
+  const exactSet = new Set<any>();
+  const leafSet = new Set<any>();
   for (const raw of rawKeys) {
     if (typeof raw !== 'string') continue;
     const norm = raw.trim().toLowerCase();
@@ -121,7 +121,7 @@ function formatClaimText(claim) {
 function formatBeliefOverridesSegment(ledger, beliefOverrides) {
   if (!beliefOverrides || typeof beliefOverrides !== 'object') return '';
   const parts = [];
-  for (const [pid, entry] of Object.entries(beliefOverrides)) {
+  for (const [pid, entry] of (Object.entries(beliefOverrides) as [string, any][])) {
     if (!entry || typeof entry !== 'object' || !entry.content) continue;
     const peerName = ledger?.peers?.[pid]?.name || pid;
     const sourceType = entry.sourceType || 'distorted';
@@ -133,7 +133,7 @@ function formatBeliefOverridesSegment(ledger, beliefOverrides) {
 function formatConflictRumorsSegment(ledger, conflictRumors) {
   if (!conflictRumors || typeof conflictRumors !== 'object') return '';
   const parts = [];
-  for (const [pid, list] of Object.entries(conflictRumors)) {
+  for (const [pid, list] of (Object.entries(conflictRumors) as [string, any][])) {
     if (!Array.isArray(list) || list.length === 0) continue;
     const peerName = ledger?.peers?.[pid]?.name || pid;
     for (const item of list) {
@@ -144,7 +144,7 @@ function formatConflictRumorsSegment(ledger, conflictRumors) {
   return parts.length > 0 ? ` [冲突传闻: ${parts.join('；')}]` : '';
 }
 
-function formatObservationLine(ledger, obs, { maxQuotes = Infinity, maxQuoteChars = Infinity, includePrivateMeta = true } = {}) {
+function formatObservationLine(ledger, obs, { maxQuotes = Infinity, maxQuoteChars = Infinity, includePrivateMeta = true }: Record<string, any> = {}) {
   const floorTag = obs.sourceFloor != null ? `#${obs.sourceFloor}楼` : '全局';
   const frameTag = obs.frame && obs.frame !== 'present' ? `|框架:${obs.frame}` : '';
   const timeTag = obs.storyTime ? `|${obs.storyTime}` : '';
@@ -193,7 +193,7 @@ function resolveUserRelationLabel(ledger, peerId) {
 
 const BLIND_SPOT_NOTE_RE = /不知|未知|误以为|误信|错认|瞒|隐瞒|未察觉|没察觉|尚不知|并不知|蒙在鼓里|盲区|被骗|未得知|还没听说|仍以为|只知.*不知/;
 
-function extractBlindSpotNotes(peer, { maxNotes = 2, maxChars = 60 } = {}) {
+function extractBlindSpotNotes(peer, { maxNotes = 2, maxChars = 60 }: Record<string, any> = {}) {
   if (!Array.isArray(peer?.epistemicNotes) || maxNotes <= 0) return [];
   const out = [];
   for (let i = peer.epistemicNotes.length - 1; i >= 0; i--) {
@@ -300,7 +300,7 @@ function formatActivePeerLine(peer, ledger = null, currentFloor = null) {
   return `- [角色:${peer.name}(${peer.id})|${peer.tier}${roleTag}${relTag}${aliasText}]${locText}${appearanceText}${summaryText}${goalsText}${redLinesText}${mindsetText}`;
 }
 
-function formatRelationLine(ledger, rel, { includeSharedHabits = true, surfaceOnly = false } = {}) {
+function formatRelationLine(ledger, rel, { includeSharedHabits = true, surfaceOnly = false }: Record<string, any> = {}) {
   const fromLabel = resolvePeerLabel(ledger, rel.fromId);
   const toLabel = resolvePeerLabel(ledger, rel.toId);
   const parts = [];
@@ -402,7 +402,7 @@ function collectPeerCustomTableLines(ledger, peerId, mvuSets) {
   }
 
   const lines = [];
-  for (const table of Object.values(customTables)) {
+  for (const table of (Object.values(customTables) as any[])) {
     const schema = table?.schema;
     if (!schema || !Array.isArray(table.rows) || table.rows.length === 0) continue;
     const pkKey = String(schema.primaryKey || '').trim();
@@ -512,7 +512,7 @@ function renderStaticPrefixText(acceptedBlocks) {
  * @param {object} [options]
  * @returns {{ text: string, checkpointFloor: number, tokenEstimate: number, generatedAt: number, reusedTurns: number }}
  */
-export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
+export function compileStaticPrefixSnapshot(ledger: Record<string, any> = {}, options: Record<string, any> = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
   const budgetTokens = resolveBudgetTokens(options);
   const recentWindow = Number.isFinite(options?.recentWindow)
@@ -590,7 +590,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
   }
 
   // Priority 2.5 (core/recurring peers & directed relations, guaranteed ahead of mundane observations)
-  const allPeers = Object.values(safeLedger.peers || {}).filter(p => p && typeof p === 'object' && p.status !== 'merged');
+  const allPeers = (Object.values(safeLedger.peers || {}) as any[]).filter(p => p && typeof p === 'object' && p.status !== 'merged');
   const activeCorePeers = allPeers.filter(
     p => p.status !== 'dormant' && p.status !== 'deceased' && (p.tier === 'core' || p.tier === 'recurring'),
   );
@@ -610,7 +610,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
   }
 
   const inactivePeerIds = new Set(
-    Object.values(safeLedger.peers || {})
+    (Object.values(safeLedger.peers || {}) as any[])
       .filter(p => p && (p.status === 'merged' || p.status === 'dormant'))
       .map(p => p.id),
   );
@@ -692,7 +692,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
     }
   }
 
-  for (const table of Object.values(safeLedger.customTables || {})) {
+  for (const table of (Object.values(safeLedger.customTables || {}) as any[])) {
     for (const line of formatCustomTableRows(table, mvuSets)) {
       candidates.push({ priority: 5, subPriority: 1, orderIndex: orderSeq++, section: 'world', text: line });
     }
@@ -744,7 +744,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
  * @param {object} [options]
  * @returns {{ snapshot: object, rebuilt: boolean }}
  */
-export function getOrRefreshStaticPrefix(ledger, options = {}) {
+export function getOrRefreshStaticPrefix(ledger, options: Record<string, any> = {}) {
   const existing = ledger?.staticPrefixSnapshot;
   const lastArchived = Number.isFinite(ledger?.lastArchivedFloor) ? Math.floor(Number(ledger.lastArchivedFloor)) : -1;
   const oldCheckpoint = existing && typeof existing === 'object'
@@ -795,7 +795,7 @@ function buildEpistemicWarningForKnownBy(ledger, knownBy, presentPeers, beliefOv
   return warning;
 }
 
-function selectMode1BriefingItems({ ledger, latestUserText, currentFloor, presentPeers, mutateHabitCooldown }) {
+function selectMode1BriefingItems({ ledger, latestUserText, currentFloor, presentPeers, mutateHabitCooldown }: Record<string, any>) {
   const queryGrams = extractSearchGrams(latestUserText);
   const presentSet = new Set(presentPeers || []);
   const candidates = [];
@@ -824,7 +824,7 @@ function selectMode1BriefingItems({ ledger, latestUserText, currentFloor, presen
   // 2. Open emotional knots on active relations
   const intensityRank = { high: 3.0, medium: 1.8, low: 0.8 };
   const mergedPeerIds = new Set(
-    Object.values(ledger?.peers || {}).filter(p => p && p.status === 'merged').map(p => p.id),
+    (Object.values(ledger?.peers || {}) as any[]).filter(p => p && p.status === 'merged').map(p => p.id),
   );
   for (const rel of Array.isArray(ledger?.relations) ? ledger.relations : []) {
     if (!rel || typeof rel !== 'object') continue;
@@ -922,7 +922,7 @@ function formatSubagentBriefingItems(subagentBriefing) {
   return lines;
 }
 
-function cleanRawFloorStoryText(msg, { floor, chatLength, cleanerOptions = {}, nativeRegex = null } = {}) {
+function cleanRawFloorStoryText(msg, { floor, chatLength, cleanerOptions = {}, nativeRegex = null }: Record<string, any> = {}) {
   if (!msg || typeof msg !== 'object' || (msg.is_system === true && msg.extra?.foxfolioAutoHidden !== true)) return '';
   const activeSwipe = Array.isArray(msg.swipes) ? msg.swipes[msg.swipe_id ?? 0] : undefined;
   const rawText = String(msg.mes ?? activeSwipe ?? msg.text ?? '');
@@ -955,7 +955,7 @@ function resolveCanonicalPeerId(ledger, rawPeerId) {
   const peers = ledger?.peers && typeof ledger.peers === 'object' ? ledger.peers : null;
   if (!peers) return trimmed;
   let cur = trimmed;
-  const visited = new Set();
+  const visited = new Set<any>();
   while (
     Object.prototype.hasOwnProperty.call(peers, cur) &&
     peers[cur]?.status === 'merged' &&
@@ -997,7 +997,7 @@ export function selectRawFloorExcerpts({
   minScore = 0.85,
   cleanerOptions = {},
   nativeRegex = null,
-} = {}) {
+}: Record<string, any> = {}) {
   if (
     !Array.isArray(chat) ||
     chat.length === 0 ||
@@ -1033,7 +1033,7 @@ export function selectRawFloorExcerpts({
   });
   if (!Array.isArray(hits) || hits.length === 0) return [];
 
-  const floorGroups = new Map();
+  const floorGroups = new Map<any, any>();
   for (const hit of hits) {
     const obs = hit?.obs;
     const floor = obs?.sourceFloor;
@@ -1054,7 +1054,7 @@ export function selectRawFloorExcerpts({
 
   // Index ALL ledger observations for candidate floors (not just the subset in `hits`)
   // so mixed public+inner_only or public+secret floors are gated by the entire floor.
-  const allObservationsByFloor = new Map();
+  const allObservationsByFloor = new Map<any, any>();
   if (Array.isArray(safeLedger.observations)) {
     for (const obs of safeLedger.observations) {
       if (!obs || typeof obs !== 'object' || obs.supersededBy) continue;
@@ -1087,7 +1087,7 @@ export function selectRawFloorExcerpts({
 
     for (const obs of floorObs) {
       const obsKnown = [];
-      const obsKnownSet = new Set();
+      const obsKnownSet = new Set<any>();
       if (Array.isArray(obs.knownBy)) {
         for (const pid of obs.knownBy) {
           if (typeof pid !== 'string') continue;
@@ -1104,7 +1104,7 @@ export function selectRawFloorExcerpts({
       }
 
       if (obs.beliefOverrides && typeof obs.beliefOverrides === 'object') {
-        for (const [rawPid, entry] of Object.entries(obs.beliefOverrides)) {
+        for (const [rawPid, entry] of (Object.entries(obs.beliefOverrides) as [string, any][])) {
           if (rawPid === '__proto__' || rawPid === 'constructor' || rawPid === 'prototype') continue;
           if (entry && typeof entry === 'object' && entry.content) {
             const cleanPid = resolveCanonicalPeerId(safeLedger, rawPid);
@@ -1229,7 +1229,7 @@ function stripZeroWidth(str) {
  * - When `allowUnclosedOpeningQuote` is true (AI-authored prose split across sentences), an unclosed
  *   opening quote (`……，“台词前半句。`) cleanly extracts the dialogue after the opening quote.
  */
-function cleanAnchorDisplayText(rawText, { requirePairedQuotes = false, allowUnclosedOpeningQuote = true } = {}) {
+function cleanAnchorDisplayText(rawText, { requirePairedQuotes = false, allowUnclosedOpeningQuote = true }: Record<string, any> = {}) {
   const clean = stripZeroWidth(rawText).replace(IMG_TAG_STRIP_RE, '').trim();
   if (!clean) return '';
 
@@ -1303,7 +1303,7 @@ function buildPeerMatchIndex(ledger, userName = '') {
     peerTerms.push({ id: 'user', terms: [...new Set(userTerms)] });
   }
 
-  for (const p of Object.values(ledger?.peers || {})) {
+  for (const p of (Object.values(ledger?.peers || {}) as any[])) {
     if (!p || !p.id || p.status === 'merged' || p.id === 'user') continue;
     const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases : [])]
       .map(t => stripZeroWidth(t).trim())
@@ -1349,7 +1349,7 @@ function resolveQuoteSpeakerPeerId(ledger, quote, index) {
   const startsWithThirdPersonPronoun = /^(?:而|但|可|于是|这时|此时|随即|随后)?\s*[他她它](?![的之])/.test(prefix);
 
   // Vocative anti-self-attribution: if the dialogue opens with "<Name>，/！/？", that person is the addressee, not the speaker.
-  const vocativeExcludedIds = new Set();
+  const vocativeExcludedIds = new Set<any>();
   for (const pt of index.peerTerms) {
     for (const term of pt.terms) {
       if (quotedOpening.startsWith(term)) {
@@ -1421,7 +1421,7 @@ function resolveQuoteSpeakerPeerId(ledger, quote, index) {
  * @param {{ maxQuotes?: number, userName?: string }} [options]
  * @returns {Array<{ text: string, floor: number|null, score: number }>}
  */
-export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
+export function selectPeerVoiceAnchors(ledger, peerId, options: Record<string, any> = {}) {
   if (!ledger || typeof ledger !== 'object' || !peerId) return [];
   const canonicalTarget = peerId === 'user' ? 'user' : resolveCanonicalPeerId(ledger, peerId);
   if (!canonicalTarget) return [];
@@ -1555,7 +1555,7 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
     }
   }
 
-  return selected.map(({ obsId, quoteIndex, text, fullText, floor, score, archived }) => ({
+  return selected.map(({ obsId, quoteIndex, text, fullText, floor, score, archived }: Record<string, any>) => ({
     obsId,
     quoteIndex,
     text,
@@ -1576,7 +1576,7 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
  * @param {{ activeCount?: number }} [options]
  * @returns {Array<{ obsId: string, quoteIndex: number, text: string, fullText: string, floor: number|null, score: number, archived: boolean, isActiveAnchor: boolean }>}
  */
-export function listPeerVoiceCorpus(ledger, peerId, options = {}) {
+export function listPeerVoiceCorpus(ledger, peerId, options: Record<string, any> = {}) {
   if (!ledger || typeof ledger !== 'object' || !peerId) return [];
   const canonicalTarget = peerId === 'user' ? 'user' : resolveCanonicalPeerId(ledger, peerId);
   if (!canonicalTarget) return [];
@@ -1688,7 +1688,7 @@ export function compileDynamicInjection({
   mvuMirror = null,
   chat = null,
   options = {},
-} = {}) {
+}: Record<string, any> = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
   // Section 1: Header (Current Scene + Post-Checkpoint Delta + MVU Recent Deltas)
   const ss = safeLedger.worldState?.sceneState || {};
@@ -1820,8 +1820,8 @@ export function compileDynamicInjection({
     })
     : [];
 
-function collectSpotlightPeers(ledger, presentPeers = [], latestUserText = '', chat = null, maxPeers = 6) {
-  const seen = new Set();
+function collectSpotlightPeers(ledger, presentPeers: any[] = [], latestUserText = '', chat = null, maxPeers = 6) {
+  const seen = new Set<any>();
   const out = [];
   const add = pid => {
     if (!pid || pid === 'user' || seen.has(pid) || out.length >= maxPeers) return;
@@ -1842,7 +1842,7 @@ function collectSpotlightPeers(ledger, presentPeers = [], latestUserText = '', c
     }
     const probe = recentPieces.join('\n').toLowerCase();
     if (probe.trim()) {
-      const candidates = Object.values(ledger?.peers || {})
+      const candidates = (Object.values(ledger?.peers || {}) as any[])
         .filter(p => p && p.id !== 'user' && p.status !== 'merged' && !seen.has(p.id))
         .sort((a, b) => ((a.tier === 'core' ? 0 : 1) - (b.tier === 'core' ? 0 : 1)) || ((b.lastSeenFloor ?? 0) - (a.lastSeenFloor ?? 0)));
       for (const p of candidates) {
@@ -1859,7 +1859,7 @@ function collectSpotlightPeers(ledger, presentPeers = [], latestUserText = '', c
   return out;
 }
 
-function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2, maxUserVoiceAnchors = 5, userName = '', currentFloor = null, mvuSets = null } = {}) {
+function buildSpotlightPeerDossiers(ledger, spotlightPeerIds: any[] = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2, maxUserVoiceAnchors = 5, userName = '', currentFloor = null, mvuSets = null }: Record<string, any> = {}) {
   const lines = [];
   const userPeer = ledger?.peers?.user;
   const userAnchors = enableVoiceAnchors !== false
@@ -1877,7 +1877,7 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoice
         .join(' / ');
       lines.push(`  主角过往语态示例：${anchorText}`);
     }
-    const userTableLines = collectPeerCustomTableLines(ledger, 'user', mvuSets || { exactSet: new Set(), leafSet: new Set() });
+    const userTableLines = collectPeerCustomTableLines(ledger, 'user', mvuSets || { exactSet: new Set<any>(), leafSet: new Set<any>() });
     for (const tl of userTableLines.slice(0, 4)) {
       lines.push(tl);
     }
@@ -1899,7 +1899,7 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoice
         lines.push(`  原声锚点(语感参考)：${anchorText}`);
       }
     }
-    const peerTableLines = collectPeerCustomTableLines(ledger, pid, mvuSets || { exactSet: new Set(), leafSet: new Set() });
+    const peerTableLines = collectPeerCustomTableLines(ledger, pid, mvuSets || { exactSet: new Set<any>(), leafSet: new Set<any>() });
     for (const tl of peerTableLines.slice(0, 4)) {
       lines.push(tl);
     }
@@ -1910,7 +1910,7 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoice
       lines.push(`  ${formatRelationLine(ledger, rel, { includeSharedHabits: false, surfaceOnly: isIncoming })}`);
     }
     const peerBeliefs = [];
-    const seenBeliefs = new Set();
+    const seenBeliefs = new Set<any>();
     for (const obs of Array.isArray(ledger?.observations) ? ledger.observations : []) {
       if (!obs || obs.supersededBy) continue;
       const ov = obs.beliefOverrides && Object.prototype.hasOwnProperty.call(obs.beliefOverrides, pid)

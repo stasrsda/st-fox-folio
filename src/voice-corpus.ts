@@ -29,7 +29,7 @@ function resolveCanonicalPeerId(ledger, rawId) {
   if (id === 'user') return 'user';
   const peers = ledger?.peers && typeof ledger.peers === 'object' ? ledger.peers : {};
   let cur = id;
-  const visited = new Set();
+  const visited = new Set<any>();
   while (peers[cur]?.status === 'merged' && peers[cur]?.mergedInto && !visited.has(cur)) {
     visited.add(cur);
     cur = peers[cur].mergedInto;
@@ -116,7 +116,7 @@ function buildPeerTermsForRouting(ledger, userName = '') {
   if (userTerms.length > 0) {
     entries.push({ id: 'user', terms: [...new Set(userTerms)] });
   }
-  for (const p of Object.values(ledger?.peers || {})) {
+  for (const p of (Object.values(ledger?.peers || {}) as any[])) {
     if (!p || !p.id || p.status === 'merged' || p.id === 'user') continue;
     const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases : [])]
       .map(t => stripZeroWidth(t).trim())
@@ -145,7 +145,7 @@ function isVocativelyAddressed(quoteText, terms) {
  *   - `{ confidence: 'high', speaker: string }`
  *   - `{ confidence: 'pending', candidateSpeakers: string[] }`
  */
-function classifyUnitSpeaker(unit, quoteStartIdx, quoteText, peerEntries, { isUser = false } = {}) {
+function classifyUnitSpeaker(unit, quoteStartIdx, quoteText, peerEntries, { isUser = false }: Record<string, any> = {}) {
   if (isUser) {
     return { confidence: 'high', speaker: 'user' };
   }
@@ -174,7 +174,7 @@ function classifyUnitSpeaker(unit, quoteStartIdx, quoteText, peerEntries, { isUs
   }
 
   // 3. Scan ALL peer name occurrences in prefix (both subject and non-subject)
-  const mentionedPeerIds = new Set();
+  const mentionedPeerIds = new Set<any>();
   const sentenceStartSubjects = [];
   let hasPrepositionConflict = false;
 
@@ -239,14 +239,14 @@ export function extractAndRouteFloorQuotes({
   isUser = false,
   cleanText = '',
   userName = '',
-} = {}) {
+}: Record<string, any> = {}) {
   const verified = [];
   const pending = [];
   if (!cleanText || typeof cleanText !== 'string') return { verified, pending };
 
   const peerEntries = buildPeerTermsForRouting(ledger, userName);
   const units = splitProseIntoUnits(cleanText);
-  const seenKeys = new Set();
+  const seenKeys = new Set<any>();
 
   for (let uIdx = 0; uIdx < units.length; uIdx++) {
     const unit = units[uIdx];
@@ -302,7 +302,7 @@ export function extractAndRouteFloorQuotes({
 
 function pruneVoiceCorpusPerPeer(ledger) {
   if (!Array.isArray(ledger?.voiceCorpus)) return;
-  const bySpeaker = new Map();
+  const bySpeaker = new Map<any, any>();
   for (const item of ledger.voiceCorpus) {
     if (!item || !item.speaker || !item.text) continue;
     const key = String(item.speaker);
@@ -327,7 +327,7 @@ function pruneVoiceCorpusPerPeer(ledger) {
 /**
  * Ingests locally extracted high-confidence and pending voice quotes from a floor into the ledger.
  */
-export function ingestFloorVoiceQuotes(ledger, { floor, isUser = false, cleanText = '', userName = '' } = {}) {
+export function ingestFloorVoiceQuotes(ledger, { floor, isUser = false, cleanText = '', userName = '' }: Record<string, any> = {}) {
   if (!ledger || typeof ledger !== 'object') return { addedVerified: 0, addedPending: 0 };
   if (!Array.isArray(ledger.voiceCorpus)) ledger.voiceCorpus = [];
   if (!Array.isArray(ledger.pendingVoiceQuotes)) ledger.pendingVoiceQuotes = [];
@@ -375,7 +375,7 @@ export function selectPendingVoiceBatch(ledger, {
   staleFloors = 5,
   maxItems = 15,
   force = false,
-} = {}) {
+}: Record<string, any> = {}) {
   const pending = Array.isArray(ledger?.pendingVoiceQuotes) ? ledger.pendingVoiceQuotes : [];
   if (pending.length === 0) return [];
   if (!force && pending.length < minBatch) {
@@ -404,7 +404,7 @@ export function selectPendingVoiceBatch(ledger, {
  * - "DROP" / "none" / invalid non-peer -> drops cleanly
  * - Removes all resolved IDs from ledger.pendingVoiceQuotes
  */
-export function applyVoiceAttributionResults(ledger, attributions = {}) {
+export function applyVoiceAttributionResults(ledger, attributions: Record<string, any> = {}) {
   if (!ledger || typeof ledger !== 'object' || !attributions || typeof attributions !== 'object') {
     return { promoted: 0, dropped: 0 };
   }
@@ -417,12 +417,12 @@ export function applyVoiceAttributionResults(ledger, attributions = {}) {
   const existingCorpusKeys = new Set(
     ledger.voiceCorpus.map(x => `${x.speaker}::${normalizeQuoteKey(x.text)}`),
   );
-  const handledIds = new Set();
+  const handledIds = new Set<any>();
   let promoted = 0;
   let dropped = 0;
 
-  for (const [vqId, rawTarget] of Object.entries(attributions)) {
-    const pendingItem = pendingById.get(vqId);
+  for (const [vqId, rawTarget] of (Object.entries(attributions) as [string, any][])) {
+    const pendingItem: any = pendingById.get(vqId);
     if (!pendingItem) continue;
     handledIds.add(vqId);
     const target = String(rawTarget || '').trim();
@@ -444,7 +444,7 @@ export function applyVoiceAttributionResults(ledger, attributions = {}) {
         resolvedSpeaker = canon;
       } else {
         // Fallback: match by exact peer display name
-        const byName = Object.values(ledger.peers || {}).find(
+        const byName = (Object.values(ledger.peers || {}) as any[]).find(
           p => p && p.status !== 'merged' && (p.name === target || (Array.isArray(p.aliases) && p.aliases.includes(target))),
         );
         if (byName?.id && !UNSAFE_KEYS.has(byName.id)) resolvedSpeaker = byName.id;

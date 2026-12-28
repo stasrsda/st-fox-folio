@@ -11,13 +11,13 @@ import { ensureBranchKey, isOpInvalidatedByEdit, generateShortUid } from './mess
  * Collects every event/thread id ever issued in this store (all branches, including orphans).
  */
 export function collectIssuedIds(store) {
-  const ids = new Set();
+  const ids = new Set<any>();
   const take = op => {
     for (const e of op?.new_events || []) if (e?.id) ids.add(String(e.id));
     for (const t of op?.new_threads || []) if (t?.id) ids.add(String(t.id));
   };
   take(store?.bootstrapOp);
-  for (const op of Object.values(store?.ops || {})) take(op);
+  for (const op of (Object.values(store?.ops || {}) as any[])) take(op);
   for (const op of store?.maintenanceOps || []) take(op);
   for (const e of store?.overrides?.manualEvents || []) if (e?.id) ids.add(String(e.id));
   for (const t of store?.overrides?.manualThreads || []) if (t?.id) ids.add(String(t.id));
@@ -28,11 +28,11 @@ export function collectIssuedIds(store) {
  * Rewrites ids of newly created events/threads inside an op so they never collide with `takenIds`
  * (or with each other), and rewrites all intra-op references accordingly. Mutates and returns op.
  */
-export function remapOpIdsForUniqueness(op, takenIds = new Set()) {
+export function remapOpIdsForUniqueness(op, takenIds = new Set<any>()) {
   if (!op || typeof op !== 'object') return op;
   const taken = new Set(takenIds);
-  const evMap = new Map();
-  const thMap = new Map();
+  const evMap = new Map<any, any>();
+  const thMap = new Map<any, any>();
 
   const uniq = (rawId, prefix) => {
     let id = String(rawId);
@@ -185,7 +185,7 @@ export function createEmptyLedgerStore(templateId = 'romance') {
 /**
  * Extracts the active visible message path from SillyTavern's chat array.
  */
-export function buildVisiblePath(chat = []) {
+export function buildVisiblePath(chat: any[] = []) {
   const path = [];
   for (let i = 0; i < chat.length; i++) {
     const msg = chat[i];
@@ -228,16 +228,16 @@ function registerCharacterAliases(charObj, aliasLookup) {
 /**
  * Folds the entire current memory state deterministically along the visible chat path.
  */
-export function foldState(visiblePath, store, options = {}) {
+export function foldState(visiblePath, store, options: Record<string, any> = {}) {
   const editThreshold = options.editThreshold ?? 0.15;
   const threadDormantGap = options.threadDormantGap ?? 45;
   const maxAutoPinned = options.maxAutoPinned ?? 5;
   const maxSharedDynamics = options.maxSharedDynamics ?? 8;
 
-  const eventsMap = new Map();
-  const threadsMap = new Map();
-  const charactersMap = new Map();
-  const aliasLookup = new Map();
+  const eventsMap = new Map<any, any>();
+  const threadsMap = new Map<any, any>();
+  const charactersMap = new Map<any, any>();
+  const aliasLookup = new Map<any, any>();
   const epochs = [];
 
   const tpl = PRESET_TABLE_TEMPLATES[store.stateTableSchema?.templateId] || PRESET_TABLE_TEMPLATES.romance;
@@ -296,12 +296,12 @@ export function foldState(visiblePath, store, options = {}) {
     //    from a DIFFERENT op is renamed deterministically instead of silently overwriting older memory.
     const anchorKey = branchUid || 'bootstrap';
     const anchorTag = String(anchorKey).slice(-6);
-    const localEvtMap = new Map();
-    const localThMap = new Map();
+    const localEvtMap = new Map<any, any>();
+    const localThMap = new Map<any, any>();
     const evtIdByIndex = [];
     const thIdByIndex = [];
-    const seenEvt = new Set();
-    const seenTh = new Set();
+    const seenEvt = new Set<any>();
+    const seenTh = new Set<any>();
 
     (op.new_events || []).forEach((rawEvt, i) => {
       if (!rawEvt?.id) return;
@@ -521,8 +521,8 @@ export function foldState(visiblePath, store, options = {}) {
         if (!rowsMap.has(row_id)) {
           rowsMap.set(row_id, { id: row_id, cells: {} });
         }
-        const row = rowsMap.get(row_id);
-        for (const [ck, cv] of Object.entries(row_cells)) {
+        const row: any = rowsMap.get(row_id);
+        for (const [ck, cv] of (Object.entries(row_cells) as [string, any][])) {
           const cellKey = `${row_id}.${ck}`;
           if (store.stateTableSchema?.mvuBind?.[cellKey]) continue;
           if (store.overrides?.lockedCells?.[cellKey] !== undefined) continue;
@@ -535,7 +535,7 @@ export function foldState(visiblePath, store, options = {}) {
         if (!rowsMap.has(row_id)) {
           rowsMap.set(row_id, { id: row_id, cells: {} });
         }
-        rowsMap.get(row_id).cells[col_key] = String(value ?? '');
+        (rowsMap.get(row_id) as any).cells[col_key] = String(value ?? '');
       }
     }
 
@@ -585,7 +585,7 @@ export function foldState(visiblePath, store, options = {}) {
   // anchor via `mergedInto`); if ANY member of a batch was materially edited, the whole batch is redone,
   // so stale events extracted from the edited text cannot survive in the anchor op.
   const groupOf = uid => store.ops?.[uid]?.mergedInto || uid;
-  const badGroups = new Set();
+  const badGroups = new Set<any>();
   for (const item of visiblePath) {
     const op = store.ops?.[item.branchUid];
     if (op && isOpInvalidatedByEdit(op, item.cleanText, editThreshold, item.branchUid)) {
@@ -640,14 +640,14 @@ export function foldState(visiblePath, store, options = {}) {
   for (const mEvt of store.overrides?.manualEvents || []) {
     eventsMap.set(mEvt.id, structuredClone(mEvt));
   }
-  for (const [eId, patch] of Object.entries(store.overrides?.events || {})) {
+  for (const [eId, patch] of (Object.entries(store.overrides?.events || {}) as [string, any][])) {
     if (patch?._deleted) {
       eventsMap.delete(eId);
     } else if (eventsMap.has(eId)) {
       Object.assign(eventsMap.get(eId), structuredClone(patch));
     }
   }
-  for (const [eId, pinnedVal] of Object.entries(store.overrides?.pinnedEventIds || {})) {
+  for (const [eId, pinnedVal] of (Object.entries(store.overrides?.pinnedEventIds || {}) as [string, any][])) {
     if (eventsMap.has(eId)) {
       eventsMap.get(eId).pinned = Boolean(pinnedVal);
     }
@@ -656,7 +656,7 @@ export function foldState(visiblePath, store, options = {}) {
   for (const mTh of store.overrides?.manualThreads || []) {
     threadsMap.set(mTh.id, structuredClone(mTh));
   }
-  for (const [tId, patch] of Object.entries(store.overrides?.threads || {})) {
+  for (const [tId, patch] of (Object.entries(store.overrides?.threads || {}) as [string, any][])) {
     if (patch?._deleted) {
       threadsMap.delete(tId);
     } else if (threadsMap.has(tId)) {
@@ -667,7 +667,7 @@ export function foldState(visiblePath, store, options = {}) {
   for (const mCh of store.overrides?.manualCharacters || []) {
     charactersMap.set(mCh.id, structuredClone(mCh));
   }
-  for (const [cId, patch] of Object.entries(store.overrides?.characters || {})) {
+  for (const [cId, patch] of (Object.entries(store.overrides?.characters || {}) as [string, any][])) {
     if (patch?._deleted) {
       charactersMap.delete(cId);
     } else if (charactersMap.has(cId)) {
@@ -676,20 +676,20 @@ export function foldState(visiblePath, store, options = {}) {
   }
 
   // Apply locked table cells
-  for (const [cellKey, lockedVal] of Object.entries(store.overrides?.lockedCells || {})) {
+  for (const [cellKey, lockedVal] of (Object.entries(store.overrides?.lockedCells || {}) as [string, any][])) {
     const dotIdx = cellKey.indexOf('.');
     if (dotIdx > 0) {
       const rId = cellKey.slice(0, dotIdx);
       const cKey = cellKey.slice(dotIdx + 1);
       if (rowsMap.has(rId)) {
-        rowsMap.get(rId).cells[cKey] = lockedVal;
+        (rowsMap.get(rId) as any).cells[cKey] = lockedVal;
       }
     }
   }
 
   // Step 6: Live Read-Only MVU Sync (0ms local mirror)
   if (latestMvuStatData) {
-    for (const [cellKey, jsonPath] of Object.entries(store.stateTableSchema?.mvuBind || {})) {
+    for (const [cellKey, jsonPath] of (Object.entries(store.stateTableSchema?.mvuBind || {}) as [string, any][])) {
       const dotIdx = cellKey.indexOf('.');
       if (dotIdx <= 0) continue;
       const rId = cellKey.slice(0, dotIdx);
@@ -697,10 +697,10 @@ export function foldState(visiblePath, store, options = {}) {
       const res = resolveJsonPath(latestMvuStatData, jsonPath);
       if (res.exists) {
         if (!rowsMap.has(rId)) rowsMap.set(rId, { id: rId, cells: {} });
-        rowsMap.get(rId).cells[cKey] = formatMvuCellValue(res.value);
+        (rowsMap.get(rId) as any).cells[cKey] = formatMvuCellValue(res.value);
       }
     }
-    for (const [charId, inScenePath] of Object.entries(store.stateTableSchema?.characterInSceneBind || {})) {
+    for (const [charId, inScenePath] of (Object.entries(store.stateTableSchema?.characterInSceneBind || {}) as [string, any][])) {
       if (charactersMap.has(charId)) {
         const res = resolveJsonPath(latestMvuStatData, inScenePath);
         if (res.exists) {
@@ -711,7 +711,7 @@ export function foldState(visiblePath, store, options = {}) {
   }
 
   // Step 7: Compute Auto-Pinned Milestones
-  const stageAnchorEventIds = new Set();
+  const stageAnchorEventIds = new Set<any>();
   for (const ch of charactersMap.values()) {
     for (const st of ch.stages || []) {
       if (st.from_event) stageAnchorEventIds.add(st.from_event);
@@ -743,7 +743,7 @@ export function foldState(visiblePath, store, options = {}) {
   }
 
   // Canonicalize known_by names using alias map for downstream epistemic checking
-  const charactersObj = {};
+  const charactersObj: Record<string, any> = {};
   for (const [id, ch] of charactersMap.entries()) {
     charactersObj[id] = ch;
   }
@@ -782,7 +782,7 @@ export function gcOrphanOps(chat, store, retainBuffer = 50) {
     }
   }
 
-  const allOpEntries = Object.entries(store.ops || {});
+  const allOpEntries = (Object.entries(store.ops || {}) as [string, any][]);
   const orphans = allOpEntries.filter(([uid]) => !allSurvivingUids.has(uid));
   if (orphans.length <= retainBuffer) {
     return { removedCount: 0, remainingOps: allOpEntries.length };

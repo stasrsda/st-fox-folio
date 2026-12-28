@@ -57,7 +57,7 @@ const SAFETY_STATUS_BODY_RE = /(safety|policy|blocked|prohibited|moderation|cont
 function sleepWithSignal(ms, signal) {
   if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve();
   if (signal?.aborted) return Promise.resolve();
-  return new Promise(resolve => {
+  return new Promise<void>(resolve => {
     const onAbort = () => {
       clearTimeout(timer);
       resolve();
@@ -70,7 +70,7 @@ function sleepWithSignal(ms, signal) {
   });
 }
 
-export function buildSlotDiagnostic({ slot, status = null, category, message, rawSnippet = '' }) {
+export function buildSlotDiagnostic({ slot, status = null, category, message, rawSnippet = '' }: Record<string, any>) {
   return {
     slot,
     status: typeof status === 'number' ? status : null,
@@ -82,12 +82,12 @@ export function buildSlotDiagnostic({ slot, status = null, category, message, ra
 }
 
 export function createStrictHaltError(diag) {
-  const err = new Error(`STRICT_SLOT_HALT: [${diag.slot}] ${diag.category} — ${diag.message}`);
+  const err: Error & { diagnostic?: any } = new Error(`STRICT_SLOT_HALT: [${diag.slot}] ${diag.category} — ${diag.message}`);
   err.diagnostic = diag;
   return err;
 }
 
-export function resolveSlotFailure({ diag, strictHaltOnError, onError, buildFallback }) {
+export function resolveSlotFailure({ diag, strictHaltOnError, onError, buildFallback }: Record<string, any>) {
   if (typeof onError === 'function') {
     onError(diag);
   }
@@ -151,7 +151,7 @@ export async function executeSlotJsonRequest({
   backoffBaseMs = DEFAULT_BACKOFF_BASE_MS,
   fetchImpl,
   signal,
-}) {
+}: Record<string, any>) {
   if (signal?.aborted) {
     return { ok: false, aborted: true };
   }
@@ -303,9 +303,9 @@ function buildRouterTransport(cfg, systemPrompt, userPrompt, nativeDecisionsSpec
     const endpoint = cleanBase.endsWith('/chat/completions')
       ? cleanBase
       : `${cleanBase}/chat/completions`;
-    const headers = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const body = {
+    const body: Record<string, any> = {
       model,
       temperature: 0,
       max_tokens: 1200,
@@ -365,11 +365,11 @@ export function extractNativeDecisionsPayload(answers, status, rawText) {
   if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
     return { ok: true, payload: { decisions: {} } };
   }
-  const mapped = {};
+  const mapped: Record<string, any> = {};
   let totalAnswers = 0;
   let refusedCount = 0;
 
-  for (const [qid, ans] of Object.entries(answers)) {
+  for (const [qid, ans] of (Object.entries(answers) as [string, any][])) {
     if (!ans || typeof ans !== 'object') continue;
     totalAnswers += 1;
     if (ans.refused === true || ans.type === 'refusal') {
@@ -555,7 +555,7 @@ function parseScoreDecision(val) {
 function normalizeCandidateList(candidates) {
   if (!Array.isArray(candidates)) return [];
   const out = [];
-  const seen = new Set();
+  const seen = new Set<any>();
   for (const item of candidates) {
     const id = typeof item === 'string' ? item.trim() : String(item?.id ?? '').trim();
     if (!id || seen.has(id)) continue;
@@ -569,7 +569,7 @@ function normalizeCandidateList(candidates) {
 }
 
 function extractCandidateScores(root, normalizedCandidates) {
-  const scores = {};
+  const scores: Record<string, any> = {};
   const idSet = new Set(normalizedCandidates.map(c => c.id));
   const rawScoresObj = root.scores && typeof root.scores === 'object' ? root.scores : {};
 
@@ -586,7 +586,7 @@ function extractCandidateScores(root, normalizedCandidates) {
   });
 
   // Also capture any cand_<id> keys matching candidates
-  for (const [k, v] of Object.entries(root)) {
+  for (const [k, v] of (Object.entries(root) as [string, any][])) {
     if (!k.startsWith('cand_')) continue;
     const suffix = k.slice(5);
     if (idSet.has(suffix) && scores[suffix] === undefined) {
@@ -620,12 +620,12 @@ function rankCandidateIdsByScores(normalizedCandidates, scores) {
  * @param {object} [config]
  * @param {object} [deps]
  */
-export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffBaseMs } = {}) {
-  const cfg = { ...DEFAULT_DECISION_ROUTER_CONFIG, ...(config || {}) };
+export function createDecisionRouter(config: Record<string, any> = {}, { fetchImpl, onError, backoffBaseMs }: Record<string, any> = {}) {
+  const cfg: Record<string, any> = { ...DEFAULT_DECISION_ROUTER_CONFIG, ...(config || {}) };
 
   const isEnabled = () => Boolean(cfg.enabled);
 
-  async function runPrompt({ systemPrompt, userPrompt, nativeDecisionsSpec = null, isBackfill = false, signal, buildFallback }) {
+  async function runPrompt({ systemPrompt, userPrompt, nativeDecisionsSpec = null, isBackfill = false, signal, buildFallback }: Record<string, any>) {
     const transport = buildRouterTransport(cfg, systemPrompt, userPrompt, nativeDecisionsSpec);
     const httpRes = await executeSlotJsonRequest({
       slot: 'decision_router',
@@ -659,7 +659,7 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
       return {
         ok: false,
         result: resolveSlotFailure({
-          diag: extracted.diagnostic,
+          diag: (extracted as any).diagnostic,
           strictHaltOnError: cfg.strictHaltOnError,
           onError,
           buildFallback,
@@ -673,7 +673,7 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
   return {
     isEnabled,
 
-    async testConnection({ signal } = {}) {
+    async testConnection({ signal }: Record<string, any> = {}) {
       if (!isEnabled()) {
         return { ok: false, latencyMs: 0 };
       }
@@ -702,9 +702,9 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
       return { ok: true, latencyMs: Date.now() - start };
     },
 
-    async evaluateTurnRouting({ contextText = '', candidates = [], isBackfill = false, signal } = {}) {
+    async evaluateTurnRouting({ contextText = '', candidates = [], isBackfill = false, signal }: Record<string, any> = {}) {
       const normalized = normalizeCandidateList(candidates);
-      const makeFallback = (diag, extra) => ({
+      const makeFallback = (diag?: any, extra?: any) => ({
         triggerDeepRecall: false,
         sceneChanged: false,
         rankedCandidateIds: normalized.map(c => c.id),
@@ -797,8 +797,8 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
       };
     },
 
-    async auditWriteDraft({ floorText = '', draft = {}, presentPeers = [], isBackfill = false, signal } = {}) {
-      const makeFallback = (diag, extra) => ({
+    async auditWriteDraft({ floorText = '', draft = {}, presentPeers = [], isBackfill = false, signal }: Record<string, any> = {}) {
+      const makeFallback = (diag?: any, extra?: any) => ({
         ok: true,
         fallback: true,
         ...(diag ? { error: diag } : {}),
@@ -872,14 +872,14 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
         });
       }
 
-      const out = { ok: okVal };
+      const out: Record<string, any> = { ok: okVal };
       if (typeof root.frame === 'string') {
         const normalizedFrame = root.frame.trim().toLowerCase();
         if (VALID_FRAMES.has(normalizedFrame)) out.frame = normalizedFrame;
       }
       if (root.knownByOverrides && typeof root.knownByOverrides === 'object' && !Array.isArray(root.knownByOverrides)) {
-        const sanitized = {};
-        for (const [obsId, peers] of Object.entries(root.knownByOverrides)) {
+        const sanitized: Record<string, any> = {};
+        for (const [obsId, peers] of (Object.entries(root.knownByOverrides) as [string, any][])) {
           if (Array.isArray(peers)) {
             sanitized[obsId] = peers.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim());
           }
@@ -894,7 +894,7 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
       return out;
     },
 
-    async rerankArchived({ queryText = '', candidates = [], topK, signal } = {}) {
+    async rerankArchived({ queryText = '', candidates = [], topK, signal }: Record<string, any> = {}) {
       const normalized = normalizeCandidateList(candidates);
       if (!isEnabled() || normalized.length === 0) {
         return {
@@ -915,7 +915,7 @@ export function createDecisionRouter(config = {}, { fetchImpl, onError, backoffB
       const systemPrompt = cfg.customPrompts?.rerank?.trim() || DEFAULT_DECISION_RERANK_PROMPT;
       const userPrompt = JSON.stringify({ queryText, candidates });
 
-      const rerankQuestions = {};
+      const rerankQuestions: Record<string, any> = {};
       for (const c of normalized.slice(0, 80)) {
         rerankQuestions[`cand_${c.id}`] = {
           type: 'score',

@@ -190,7 +190,7 @@ function resolveCanonicalPeerId(ledger, rawPeerId) {
   let candidateId = trimmed;
 
   if (!peers[candidateId]) {
-    const byName = Object.values(peers).find(
+    const byName = (Object.values(peers) as any[]).find(
       p => p && p.status !== 'merged' && (p.name === trimmed || (Array.isArray(p.aliases) && p.aliases.includes(trimmed))),
     );
     if (!byName) return trimmed;
@@ -198,7 +198,7 @@ function resolveCanonicalPeerId(ledger, rawPeerId) {
   }
 
   let cur = candidateId;
-  const visited = new Set();
+  const visited = new Set<any>();
   while (peers[cur]?.status === 'merged' && peers[cur].mergedInto) {
     if (visited.has(cur)) break;
     visited.add(cur);
@@ -208,11 +208,11 @@ function resolveCanonicalPeerId(ledger, rawPeerId) {
 }
 
 function buildPeerMatchSet(ledger, canonicalPeerId, rawPeerId) {
-  const matchIds = new Set();
+  const matchIds = new Set<any>();
   if (canonicalPeerId) matchIds.add(canonicalPeerId);
   if (rawPeerId) matchIds.add(rawPeerId);
 
-  for (const peer of Object.values(ledger?.peers || {})) {
+  for (const peer of (Object.values(ledger?.peers || {}) as any[])) {
     if (!peer || typeof peer !== 'object') continue;
     if (peer.id === canonicalPeerId || resolveCanonicalPeerId(ledger, peer.id) === canonicalPeerId) {
       matchIds.add(peer.id);
@@ -221,7 +221,7 @@ function buildPeerMatchSet(ledger, canonicalPeerId, rawPeerId) {
   return matchIds;
 }
 
-function getPeerDisplayKeywords(ledger, peerIds = []) {
+function getPeerDisplayKeywords(ledger, peerIds: any[] = []) {
   const out = [];
   const peers = ledger?.peers || {};
   for (const pid of peerIds) {
@@ -241,7 +241,7 @@ function isPopulatedVectorStore(store) {
   return Object.keys(store).some(k => k !== '_meta');
 }
 
-function computeLexicalScore(query, queryGrams, text, keywords = []) {
+function computeLexicalScore(query, queryGrams, text, keywords: any[] = []) {
   if (!query) return 1;
   if (queryGrams.size > 0) {
     return scoreQueryOverlap(queryGrams, text, keywords);
@@ -256,7 +256,7 @@ function matchesPeerInList(list, peerMatchSet) {
   return list.some(id => peerMatchSet.has(id));
 }
 
-function observationMatchesFilters(ledger, obs, { includeArchived, includeSuperseded, peerMatchSet, category, frame }) {
+function observationMatchesFilters(ledger, obs, { includeArchived, includeSuperseded, peerMatchSet, category, frame }: Record<string, any>) {
   if (!obs || typeof obs !== 'object') return false;
   if (!includeArchived && obs.archived === true) return false;
   if (!includeSuperseded && Boolean(obs.supersededBy)) return false;
@@ -370,10 +370,10 @@ function formatCustomTableRowHit(tableId, schema, pkValue, row, score, sources) 
 
 function buildSearchRecords(ledger, options) {
   const { includeArchived, includeSuperseded, peerMatchSet, category, frame, floorRange, enabledTypes } = options;
-  const eligibleRecords = new Map();
+  const eligibleRecords = new Map<any, any>();
   const hasObsOnlyFilter = Boolean(category || frame);
   const allObsList = Array.isArray(ledger?.observations) ? ledger.observations : [];
-  const causalIndex = { byId: new Map(), childrenById: new Map() };
+  const causalIndex = { byId: new Map<any, any>(), childrenById: new Map<any, any>() };
   for (const o of allObsList) {
     if (o && typeof o === 'object' && o.id) causalIndex.byId.set(o.id, o);
   }
@@ -494,7 +494,7 @@ function buildSearchRecords(ledger, options) {
   }
 
   if (enabledTypes.has('customTables') && !hasObsOnlyFilter) {
-    for (const [tableId, table] of Object.entries(ledger?.customTables || {})) {
+    for (const [tableId, table] of (Object.entries(ledger?.customTables || {}) as [string, any][])) {
       if (!table || !Array.isArray(table.rows)) continue;
       const schema = table.schema || { tableId, primaryKey: 'id' };
       const pk = schema.primaryKey || 'id';
@@ -502,7 +502,7 @@ function buildSearchRecords(ledger, options) {
         const row = table.rows[i];
         if (!row || typeof row !== 'object') continue;
         if (peerMatchSet) {
-          const hasPeerVal = Object.entries(row).some(([k, val]) => {
+          const hasPeerVal = (Object.entries(row) as [string, any][]).some(([k, val]) => {
             if (ROW_META_KEYS.has(k)) return false;
             if (typeof val === 'string') return peerMatchSet.has(val);
             if (Array.isArray(val)) return val.some(v => typeof v === 'string' && peerMatchSet.has(v));
@@ -512,7 +512,7 @@ function buildSearchRecords(ledger, options) {
         }
         const pkValue = row[pk] !== undefined ? String(row[pk]) : `row_${i}`;
         const hitId = `${tableId}::${pkValue}`;
-        const cellValues = Object.entries(row)
+        const cellValues = (Object.entries(row) as [string, any][])
           .filter(([k]) => !ROW_META_KEYS.has(k))
           .map(([, val]) => (Array.isArray(val) ? val.join(' ') : String(val ?? '')));
         const text = `${schema.name || tableId} ${cellValues.join(' ')}`;
@@ -551,8 +551,8 @@ function applyRerankResult(candidates, rerankRes) {
     return { candidates, applied: false };
   }
 
-  const byId = new Map(candidates.map(c => [c.id, c]));
-  const seen = new Set();
+  const byId = new Map<string, any>(candidates.map(c => [c.id, c]));
+  const seen = new Set<any>();
   const reordered = [];
 
   for (const item of orderedItems) {
@@ -597,7 +597,7 @@ function executeListMemoryIndex(ledger, chat) {
   const activePeers = [];
   const deceasedPeers = [];
 
-  for (const peer of Object.values(ledger?.peers || {})) {
+  for (const peer of (Object.values(ledger?.peers || {}) as any[])) {
     if (!peer || typeof peer !== 'object' || peer.status === 'merged') continue;
     const summaryObj = {
       id: peer.id,
@@ -613,7 +613,7 @@ function executeListMemoryIndex(ledger, chat) {
     else activePeers.push(summaryObj);
   }
 
-  const customTableSchemas = Object.entries(ledger?.customTables || {}).map(([tableId, table]) => {
+  const customTableSchemas = (Object.entries(ledger?.customTables || {}) as [string, any][]).map(([tableId, table]) => {
     const schema = table?.schema || {};
     return {
       tableId: schema.tableId || tableId,
@@ -664,7 +664,7 @@ function executeListMemoryIndex(ledger, chat) {
   };
 }
 
-async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter, reranker, signal }) {
+async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter, reranker, signal }: Record<string, any>) {
   const query = typeof args?.query === 'string' ? args.query.trim() : '';
   const includeArchived = args?.includeArchived === true;
   const includeSuperseded = args?.includeSuperseded === true;
@@ -692,7 +692,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
   });
 
   const queryGrams = extractSearchGrams(query);
-  const candidateMap = new Map();
+  const candidateMap = new Map<any, any>();
   const lexicalRankPairs = [];
   const hybridRankIds = [];
   const embeddingRankIds = [];
@@ -864,7 +864,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
       if (ceRes && ceRes.applied && Array.isArray(ceRes.rankedIds) && ceRes.rankedIds.length > 0) {
         const byId = new Map(sortedCandidates.map(c => [c.id, c]));
         const reordered = [];
-        const seen = new Set();
+        const seen = new Set<any>();
         for (const id of ceRes.rankedIds) {
           const item = byId.get(id);
           if (!item || seen.has(id)) continue;
@@ -977,7 +977,7 @@ function readRawFloorSlice(chat, startFloor, endFloor) {
   return rows;
 }
 
-function executeReadRawFloors(chat, args, { nativeRegex, cleanerOptions }) {
+function executeReadRawFloors(chat, args, { nativeRegex, cleanerOptions }: Record<string, any>) {
   const cleaned = args?.cleaned !== false;
   if (!Array.isArray(chat) || chat.length === 0) {
     const result = {
@@ -1079,7 +1079,7 @@ function executeReadRawFloors(chat, args, { nativeRegex, cleanerOptions }) {
   };
 }
 
-function executeInspectEntitiesAndTables(ledger, args, { mvuMirror }) {
+function executeInspectEntitiesAndTables(ledger, args, { mvuMirror }: Record<string, any>) {
   const rawPeerIds = Array.isArray(args?.peerIds) ? args.peerIds : [];
   const rawTableIds = Array.isArray(args?.tableIds) ? args.tableIds : [];
   const includeRelations = args?.includeRelations !== false;
@@ -1088,7 +1088,7 @@ function executeInspectEntitiesAndTables(ledger, args, { mvuMirror }) {
 
   const peers = [];
   const missingPeerIds = [];
-  const resolvedPeerIdSet = new Set();
+  const resolvedPeerIdSet = new Set<any>();
 
   for (const rawId of rawPeerIds) {
     if (typeof rawId !== 'string' || !rawId.trim()) continue;
@@ -1116,7 +1116,7 @@ function executeInspectEntitiesAndTables(ledger, args, { mvuMirror }) {
     }
   }
 
-  const tables = {};
+  const tables: Record<string, any> = {};
   const missingTableIds = [];
   for (const rawTid of rawTableIds) {
     if (typeof rawTid !== 'string' || !rawTid.trim()) continue;
@@ -1226,18 +1226,18 @@ export function createReadTools({
   decisionRouter,
   reranker,
   onToolCall,
-} = {}) {
+}: Record<string, any> = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
   const safeChat = Array.isArray(chat) ? chat : [];
 
   const handlers = {
     list_memory_index: async () => executeListMemoryIndex(safeLedger, safeChat),
-    search_ledger: async (args, callOpts = {}) => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter, reranker, signal: callOpts.signal }),
+    search_ledger: async (args, callOpts: Record<string, any> = {}) => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter, reranker, signal: callOpts.signal }),
     read_raw_floors: async args => executeReadRawFloors(safeChat, args, { nativeRegex, cleanerOptions }),
     inspect_entities_and_tables: async args => executeInspectEntitiesAndTables(safeLedger, args, { mvuMirror }),
   };
 
-  async function executeTool(name, rawArgs = {}, callOpts = {}) {
+  async function executeTool(name, rawArgs: Record<string, any> = {}, callOpts: Record<string, any> = {}) {
     const t0 = performance.now();
     const parsed = normalizeToolArgs(rawArgs);
     const traceArgs = parsed.ok ? parsed.args : rawArgs;

@@ -33,7 +33,7 @@ export const DEFAULT_CUSTOM_TABLE_UPDATE_RULE =
 
 function dedupeStrings(arr) {
   if (!Array.isArray(arr)) return [];
-  const seen = new Set();
+  const seen = new Set<any>();
   const out = [];
   for (const item of arr) {
     if (typeof item !== 'string') continue;
@@ -45,13 +45,13 @@ function dedupeStrings(arr) {
   return out;
 }
 
-function flattenLeafKeys(obj, prefix = '', out = []) {
+function flattenLeafKeys(obj, prefix = '', out: any[] = []) {
   if (!obj || typeof obj !== 'object') return out;
   if (Array.isArray(obj)) {
     if (prefix) out.push(prefix);
     return out;
   }
-  const entries = Object.entries(obj);
+  const entries = (Object.entries(obj) as [string, any][]);
   if (entries.length === 0) {
     if (prefix) out.push(prefix);
     return out;
@@ -69,7 +69,7 @@ function flattenLeafKeys(obj, prefix = '', out = []) {
   return dedupeStrings(out);
 }
 
-function buildWorldbookDigest(worldInfoEntries, maxChars = MAX_WORLDBOOK_DIGEST_CHARS, { priorityTerms = [] } = {}) {
+function buildWorldbookDigest(worldInfoEntries, maxChars = MAX_WORLDBOOK_DIGEST_CHARS, { priorityTerms = [] }: Record<string, any> = {}) {
   if (typeof worldInfoEntries === 'string') {
     return worldInfoEntries.trim().slice(0, maxChars);
   }
@@ -190,7 +190,7 @@ function normalizeCustomTableSchema(raw, usedIds, index, defaultCreatedBy = 'ai_
   if (!raw || typeof raw !== 'object') return null;
 
   const rawCols = Array.isArray(raw.columns) ? raw.columns : [];
-  const seenColKeys = new Set();
+  const seenColKeys = new Set<any>();
   const columns = [];
   for (const col of rawCols) {
     if (!col || typeof col !== 'object') continue;
@@ -228,7 +228,7 @@ function normalizeCustomTableSchema(raw, usedIds, index, defaultCreatedBy = 'ai_
 
 function normalizeTableList(rawTables, defaultCreatedBy = 'ai_bootstrap') {
   if (!Array.isArray(rawTables)) return [];
-  const usedIds = new Set();
+  const usedIds = new Set<any>();
   const normalized = [];
   for (let i = 0; i < rawTables.length; i++) {
     const schema = normalizeCustomTableSchema(rawTables[i], usedIds, i, defaultCreatedBy);
@@ -320,7 +320,7 @@ export async function proposeCardSchemas({
   customSystemPrompt = '',
   apiConfig,
   signal,
-} = {}) {
+}: Record<string, any> = {}) {
   let resolvedMvu = mvuResult;
   if (!resolvedMvu && ((Array.isArray(worldInfoEntries) && worldInfoEntries.length > 0) || characterCard)) {
     resolvedMvu = await detectMVUEnvironment({ worldInfoEntries, characterCard });
@@ -337,7 +337,7 @@ export async function proposeCardSchemas({
   const mvuScriptDigest = resolvedMvu?.scriptDigest || charScriptMvu.scriptDigest || '';
 
   const knownPeersList = existingPeers && typeof existingPeers === 'object'
-    ? Object.values(existingPeers)
+    ? (Object.values(existingPeers) as any[])
         .filter(p => p && p.status !== 'merged')
         .map(p => ({ id: p.id, name: p.name, aliases: p.aliases || [] }))
     : [];
@@ -413,9 +413,9 @@ export async function proposeCardSchemas({
   const filterPlainObjects = arr => (Array.isArray(arr) ? arr.filter(x => x && typeof x === 'object' && !Array.isArray(x)) : []);
 
   // Collect initialRows attached to tables[] or initialSeeds.tableRows
-  const tableRows = {};
+  const tableRows: Record<string, any> = {};
   if (rawSeeds.tableRows && typeof rawSeeds.tableRows === 'object') {
-    for (const [tid, rows] of Object.entries(rawSeeds.tableRows)) {
+    for (const [tid, rows] of (Object.entries(rawSeeds.tableRows) as [string, any][])) {
       if (UNSAFE_KEYS.has(tid)) continue;
       const clean = filterPlainObjects(rows);
       if (clean.length > 0) tableRows[tid] = clean;
@@ -456,7 +456,7 @@ export async function proposeCardSchemas({
  * Respects selectedTableIds filtering, records disabledBuiltins, and seeds initial
  * peers/locations/factions without overwriting existing locked entities or locked fields.
  */
-export function applySchemaProposal(ledger, proposal, { mode = 'append', selectedTableIds } = {}) {
+export function applySchemaProposal(ledger, proposal, { mode = 'append', selectedTableIds }: Record<string, any> = {}) {
   if (!ledger || typeof ledger !== 'object') {
     throw new Error('applySchemaProposal requires a valid ledger');
   }
@@ -516,12 +516,12 @@ export function applySchemaProposal(ledger, proposal, { mode = 'append', selecte
 
     const existing =
       (rawId && Object.prototype.hasOwnProperty.call(ledger.peers, rawId) ? ledger.peers[rawId] : null) ||
-      (!rawId && rawName ? Object.values(ledger.peers).find(p => p && p.name === rawName) : null);
+      (!rawId && rawName ? (Object.values(ledger.peers) as any[]).find(p => p && p.name === rawName) : null);
     const id = existing?.id || rawId || generateShortUid('peer');
     const name = rawName || id;
     if (existing) {
       if (existing.userLocked === true) continue;
-      const patch = {};
+      const patch: Record<string, any> = {};
       if (seed.name !== undefined) patch.name = String(seed.name).trim();
       if (Array.isArray(seed.aliases)) patch.aliases = dedupeStrings([...(existing.aliases || []), ...seed.aliases]);
       if (VALID_PEER_TIERS.has(seed.tier)) patch.tier = seed.tier;
@@ -651,7 +651,7 @@ export function applySchemaProposal(ledger, proposal, { mode = 'append', selecte
     if (!raw) return '';
     if (raw === 'user' || raw === '主角' || raw === '{{user}}') return 'user';
     if (ledger.peers[raw]) return raw;
-    const byName = Object.values(ledger.peers).find(
+    const byName = (Object.values(ledger.peers) as any[]).find(
       p => p && (p.name === raw || (Array.isArray(p.aliases) && p.aliases.includes(raw))),
     );
     return byName ? byName.id : raw;
@@ -692,9 +692,9 @@ export function applySchemaProposal(ledger, proposal, { mode = 'append', selecte
   }
 
   // 5. Seed initial rows for custom tables (both from initialSeeds.tableRows and inline tables[].initialRows)
-  const tableRowMap = new Map();
+  const tableRowMap = new Map<any, any>();
   if (seeds.tableRows && typeof seeds.tableRows === 'object') {
-    for (const [tid, rows] of Object.entries(seeds.tableRows)) {
+    for (const [tid, rows] of (Object.entries(seeds.tableRows) as [string, any][])) {
       if (Array.isArray(rows) && rows.length > 0) {
         tableRowMap.set(tid, [...rows]);
       }
@@ -738,7 +738,7 @@ export function applySchemaProposal(ledger, proposal, { mode = 'append', selecte
  * Serializes all custom table schemas (without chat rows) as portable JSON templates.
  */
 export function exportTableTemplates(ledger) {
-  const tables = Object.values(ledger?.customTables || {})
+  const tables = (Object.values(ledger?.customTables || {}) as any[])
     .filter(t => t && t.schema && typeof t.schema === 'object')
     .map(t => ({
       tableId: t.schema.tableId,
@@ -765,7 +765,7 @@ export function exportTableTemplates(ledger) {
 /**
  * Imports table templates JSON into a v2 ledger in 'append' or 'replace' mode.
  */
-export function importTableTemplates(ledger, jsonText, { mode = 'append' } = {}) {
+export function importTableTemplates(ledger, jsonText, { mode = 'append' }: Record<string, any> = {}) {
   if (!ledger || typeof ledger !== 'object') {
     throw new Error('importTableTemplates requires a valid ledger');
   }
@@ -823,8 +823,8 @@ export async function inferPeerRelations({
   customSystemPrompt = '',
   apiConfig,
   signal,
-} = {}) {
-  const peers = Object.values(ledger?.peers || {})
+}: Record<string, any> = {}) {
+  const peers = (Object.values(ledger?.peers || {}) as any[])
     .filter(p => p && p.status !== 'merged')
     .map(p => ({ id: p.id, name: p.name, tier: p.tier, summary: p.summary || '', factionIds: p.factionIds || [] }));
   if (peers.length === 0) return { relations: [] };
@@ -868,10 +868,10 @@ export async function inferPeerRelations({
  * Deterministically harvests character aliases from bound SillyTavern worldbook entry `key`/`keys`
  * whenever an entry's title/keys match an existing peer's name, merging into `peer.aliases[]`.
  */
-export function syncWorldbookAliasesToPeers(ledger, worldInfoEntries = []) {
+export function syncWorldbookAliasesToPeers(ledger, worldInfoEntries: any[] = []) {
   if (!ledger?.peers || !Array.isArray(worldInfoEntries) || worldInfoEntries.length === 0) return 0;
   let added = 0;
-  const peers = Object.values(ledger.peers).filter(p => p && p.status !== 'merged' && p.name);
+  const peers = (Object.values(ledger.peers) as any[]).filter(p => p && p.status !== 'merged' && p.name);
   for (const entry of worldInfoEntries) {
     if (!entry || typeof entry !== 'object') continue;
     const rawKeys = Array.isArray(entry.key)
@@ -912,10 +912,10 @@ export async function seedCustomTableRows({
   customSystemPrompt = '',
   apiConfig,
   signal,
-} = {}) {
+}: Record<string, any> = {}) {
   const table = ledger?.customTables?.[tableId];
   if (!table?.schema) throw new Error(`自定义表不存在: ${tableId}`);
-  const peers = Object.values(ledger?.peers || {})
+  const peers = (Object.values(ledger?.peers || {}) as any[])
     .filter(p => p && p.status !== 'merged')
     .map(p => ({ id: p.id, name: p.name, aliases: p.aliases || [], tier: p.tier, summary: p.summary || '' }));
   const priorityTerms = peers.flatMap(p => [p.name, ...(p.aliases || [])]);

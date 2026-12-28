@@ -218,7 +218,7 @@ export function sanitizeJsonStringAware(str) {
   return out;
 }
 
-export function parseRobustJson(rawOutput, options = {}) {
+export function parseRobustJson(rawOutput, options: Record<string, any> = {}) {
   if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) return rawOutput;
   const requireEnvelope = Boolean(options?.requireEnvelope);
   let s = String(rawOutput ?? '').trim();
@@ -532,7 +532,7 @@ export function detectSafetyRefusal(text) {
  * Fetches sorted unique model IDs from an OpenAI-compatible GET <baseUrl>/models
  * or Google Gemini GET <baseUrl>/models?key=<apiKey> endpoint.
  */
-export async function fetchAvailableModels({ baseUrl, apiKey, provider, subType, fetchImpl, signal } = {}) {
+export async function fetchAvailableModels({ baseUrl, apiKey, provider, subType, fetchImpl, signal }: Record<string, any> = {}) {
   const cleanedBase = String(baseUrl || '')
     .trim()
     .replace(/\/+$/, '')
@@ -553,7 +553,7 @@ export async function fetchAvailableModels({ baseUrl, apiKey, provider, subType,
     throw new Error('当前运行环境缺少 fetch 实现');
   }
 
-  const headers = { Accept: 'application/json' };
+  const headers: Record<string, string> = { Accept: 'application/json' };
   if (isGemini && apiKey) {
     const sep = endpoint.includes('?') ? '&' : '?';
     endpoint = `${endpoint}${sep}key=${encodeURIComponent(apiKey)}`;
@@ -578,7 +578,7 @@ export async function fetchAvailableModels({ baseUrl, apiKey, provider, subType,
     : (Array.isArray(payload?.models)
       ? payload.models
       : (Array.isArray(payload) ? payload : []));
-  const ids = new Set();
+  const ids = new Set<any>();
   for (const item of list) {
     let id = '';
     if (typeof item === 'string') id = item.trim();
@@ -685,7 +685,7 @@ async function readOpenAISseResponse(res) {
   let rawFinishReason = null;
   let sawDone = false;
   let usage = null;
-  const toolCallsByIndex = new Map();
+  const toolCallsByIndex = new Map<any, any>();
 
   const processLine = rawLine => {
     const line = rawLine.trim();
@@ -804,7 +804,7 @@ export async function callSecondaryLLM({
   tools,
   toolChoice,
   returnRawChoice = false,
-}) {
+}: Record<string, any>) {
   const maxRetries = apiConfig.maxRetries ?? 2;
   const timeoutMs = apiConfig.timeoutMs ?? 600000;
   const backoffBaseMs = apiConfig.backoffBaseMs ?? 400;
@@ -879,7 +879,7 @@ export async function callSecondaryLLM({
             profileOpts,
           ),
           timeoutCtrl.signal,
-          'LLM_TIMEOUT',
+          () => 'LLM_TIMEOUT',
         );
         rawResult = resp;
         rawContent = typeof resp === 'string' ? resp : (resp?.content || resp?.choices?.[0]?.message?.content || '');
@@ -887,7 +887,7 @@ export async function callSecondaryLLM({
         const baseUrl = String(apiConfig.baseUrl || '').replace(/\/+$/, '');
         if (!baseUrl) throw new Error('未配置副 API 地址 (baseUrl)');
         const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
-        const headers = { 'Content-Type': 'application/json' };
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (apiConfig.apiKey) headers.Authorization = `Bearer ${apiConfig.apiKey}`;
 
         const modelName = apiConfig.model || 'gpt-4o-mini';
@@ -896,7 +896,7 @@ export async function callSecondaryLLM({
         const explicitMaxTokens = Number.isFinite(Number(apiConfig.maxTokens)) && Number(apiConfig.maxTokens) > 0
           ? Math.floor(Number(apiConfig.maxTokens))
           : undefined;
-        const requestBody = {
+        const requestBody: Record<string, any> = {
           model: modelName,
           temperature: role === 'retriever' ? 0.1 : 0.2,
           ...(explicitMaxTokens !== undefined ? { max_tokens: explicitMaxTokens } : {}),
@@ -1027,7 +1027,7 @@ export async function runBootstrapAgent({
   apiConfig,
   signal,
   raceGuard,
-}) {
+}: Record<string, any>) {
   const systemPrompt = `你是角色扮演记忆系统的「开局架构引导器」。请仅输出合法 JSON，严禁输出文学描写或解释。
 任务：
 1. 根据角色卡设定、玩家选定的开场白、世界书，建立初始角色名册（含别名 aliases、初始情感阶段 stages、表层姿态 mask、内在诉求 desire、两人初始相处细节 shared_dynamics）。
@@ -1091,7 +1091,7 @@ export async function runBootstrapAgent({
     remapOpIdsForUniqueness(parsed, collectIssuedIds(store));
   }
 
-  let validMvuBind = {};
+  let validMvuBind: Record<string, any> = {};
   if (mvuStatData && parsed.mvu_bind) {
     const check = validateMvuBindings(parsed.mvu_bind, mvuStatData);
     validMvuBind = check.valid;
@@ -1115,7 +1115,7 @@ export async function runArchivistAgent({
   apiConfig,
   signal,
   raceGuard,
-}) {
+}: Record<string, any>) {
   if (!itemsToExtract || itemsToExtract.length === 0) return null;
 
   const { annotatedText, sentenceMap } = annotateMessagesForExtraction(itemsToExtract);
@@ -1126,7 +1126,7 @@ export async function runArchivistAgent({
     state.events.length > 0 &&
     state.events.length - (state.epochs.length * 15) >= 15;
 
-  const rosterBrief = Object.values(state.characters || {}).map(c => ({
+  const rosterBrief = (Object.values(state.characters || {}) as any[]).map(c => ({
     id: c.id,
     name: c.name,
     aliases: c.aliases,
@@ -1226,7 +1226,7 @@ export async function runRetrieverAgent({
   forceLLM = false,
   signal,
   raceGuard,
-}) {
+}: Record<string, any>) {
   const validEvents = (state.events || []).filter(
     e => !e.superseded_by && e.certainty !== 'uncertain',
   );
@@ -1264,7 +1264,7 @@ export async function runRetrieverAgent({
       .map(t => `[${t.id}|${t.kind}|状态:${t.status}] ${t.context} (条件:${t.resolve_condition || '无'})`)
       .join('\n');
 
-    const inSceneList = Object.values(state.characters || {})
+    const inSceneList = (Object.values(state.characters || {}) as any[])
       .filter(c => c.in_scene)
       .map(c => {
         const habits = (c.habits || [])
@@ -1306,7 +1306,7 @@ export async function runRetrieverAgent({
         .map(t => t.id),
     );
     const validHabitIdSet = new Set(
-      Object.values(state.characters || {})
+      (Object.values(state.characters || {}) as any[])
         .filter(c => c.in_scene)
         .flatMap(c => (c.habits || []).filter(h => (h.evidence?.length || 0) >= 2).map(h => h.id)),
     );
@@ -1353,7 +1353,7 @@ export async function runRetrieverAgent({
   }
 }
 
-export async function evaluateMemoryProbes({ probes, state, store, apiConfig, disallowDegraded = false }) {
+export async function evaluateMemoryProbes({ probes, state, store, apiConfig, disallowDegraded = false }: Record<string, any>) {
   let hits = 0;
   let degradedCount = 0;
   const details = [];
@@ -1385,7 +1385,7 @@ export async function evaluateMemoryProbes({ probes, state, store, apiConfig, di
       actualThreads: Array.from(recalledThreadIds),
       passed: Boolean(matched),
       degraded: ret.degraded,
-      degradedError: ret.degradedError || null,
+      degradedError: (ret as any).degradedError || null,
     });
   }
 

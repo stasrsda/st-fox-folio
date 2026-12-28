@@ -79,7 +79,7 @@ function extractCandidateText(cand) {
  * @param {object} [config]
  * @param {{ fetchImpl?: Function, onError?: Function }} [deps]
  */
-export function createReranker(config = {}, deps = {}) {
+export function createReranker(config: Record<string, any> = {}, deps: Record<string, any> = {}) {
   const cfg = { ...DEFAULT_RERANKER_CONFIG, ...(config || {}) };
   const fetchImpl = deps?.fetchImpl || globalThis.fetch;
   const onError = typeof deps?.onError === 'function' ? deps.onError : null;
@@ -93,7 +93,7 @@ export function createReranker(config = {}, deps = {}) {
     candidates = [],
     topN,
     signal,
-  } = {}) {
+  }: Record<string, any> = {}) {
     const cleanQuery = String(query || '').trim();
     const list = Array.isArray(candidates) ? candidates : [];
     const fallbackOut = {
@@ -179,8 +179,8 @@ export function createReranker(config = {}, deps = {}) {
     }
 
     const rankedIds = [];
-    const scoresById = {};
-    const seen = new Set();
+    const scoresById: Record<string, any> = {};
+    const seen = new Set<any>();
     for (const item of parsed) {
       const cand = list[item.index];
       if (!cand?.id || seen.has(cand.id)) continue;
@@ -203,7 +203,7 @@ export function createReranker(config = {}, deps = {}) {
     };
   }
 
-  async function testConnection({ signal } = {}) {
+  async function testConnection({ signal }: Record<string, any> = {}) {
     const url = resolveRerankEndpoint(cfg.baseUrl);
     if (!url) {
       const diagnostic = buildSlotDiagnostic({

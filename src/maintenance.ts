@@ -69,7 +69,7 @@ export async function runMaintenancePass({
   apiConfig = null,
   signal,
   raceGuard,
-}) {
+}: Record<string, any>) {
   const batchId = generateShortUid('maint');
   const latestBranchUid = visiblePath.length > 0
     ? visiblePath[visiblePath.length - 1].branchUid
@@ -92,7 +92,7 @@ export async function runMaintenancePass({
   const activeEvents = (state.events || []).filter(
     e => !e.superseded_by && e.certainty !== 'uncertain',
   );
-  const droppedSet = new Set();
+  const droppedSet = new Set<any>();
 
   for (let i = 0; i < activeEvents.length; i++) {
     const a = activeEvents[i];
@@ -113,8 +113,8 @@ export async function runMaintenancePass({
   }
 
   // 2. Deterministic late-bound alias merge
-  const chars = Object.values(state.characters || {});
-  const mergedDupIds = new Set();
+  const chars = (Object.values(state.characters || {}) as any[]);
+  const mergedDupIds = new Set<any>();
   for (let i = 0; i < chars.length; i++) {
     const primary = chars[i];
     if (mergedDupIds.has(primary.id)) continue;

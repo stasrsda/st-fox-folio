@@ -58,7 +58,7 @@ export function computeChangeRatio(oldText, newText) {
 
   const aGrams = toCharBigrams(aNorm);
   const bGrams = toCharBigrams(bNorm);
-  const counts = new Map();
+  const counts = new Map<any, any>();
   for (const g of aGrams) counts.set(g, (counts.get(g) || 0) + 1);
 
   let intersection = 0;
@@ -132,7 +132,7 @@ export function estimateChangeFromSignatures(sigA, sigB) {
  */
 export function computeFingerprint(cleanText) {
   const t = normalizeTextForCompare(cleanText);
-  const fp = { h: fnv1aHash(t), n: t.length };
+  const fp: { h: string; n: number; t?: string; mh?: string } = { h: fnv1aHash(t), n: t.length };
   if (t.length <= FP_TEXT_LIMIT) fp.t = t;
   else fp.mh = encodeSig(computeMinHashSignature(t));
   return fp;
@@ -273,7 +273,7 @@ export function splitIntoSentences(cleanText) {
 }
 
 export function annotateMessagesForExtraction(pathItems) {
-  const sentenceMap = new Map();
+  const sentenceMap = new Map<any, any>();
   const blocks = [];
 
   pathItems.forEach((item, mIdx) => {

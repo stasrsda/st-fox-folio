@@ -37,7 +37,7 @@ function resolveCanonicalPeerId(ledger, rawPeerId) {
   let candidateId = trimmed;
 
   if (!peers[candidateId]) {
-    const byName = Object.values(peers).find(
+    const byName = (Object.values(peers) as any[]).find(
       p => p && p.status !== 'merged' && (p.name === trimmed || (Array.isArray(p.aliases) && p.aliases.includes(trimmed))),
     );
     if (!byName) return trimmed;
@@ -45,7 +45,7 @@ function resolveCanonicalPeerId(ledger, rawPeerId) {
   }
 
   let cur = candidateId;
-  const visited = new Set();
+  const visited = new Set<any>();
   while (peers[cur]?.status === 'merged' && peers[cur].mergedInto) {
     if (visited.has(cur)) break;
     visited.add(cur);
@@ -61,7 +61,7 @@ function getPeerDisplayName(ledger, peerId) {
 }
 
 function dedupeIds(list) {
-  const seen = new Set();
+  const seen = new Set<any>();
   const out = [];
   for (const item of list) {
     if (typeof item !== 'string') continue;
@@ -139,7 +139,7 @@ export function resolveActiveTurnPeers(ledger, latestUserText = '') {
   }
 
   if (cleanLower) {
-    for (const peer of Object.values(safeLedger.peers || {})) {
+    for (const peer of (Object.values(safeLedger.peers || {}) as any[])) {
       if (!peer || typeof peer !== 'object' || peer.status === 'merged') continue;
       const names = [peer.name, ...(Array.isArray(peer.aliases) ? peer.aliases : [])];
       if (textMentionsAnyTerm(cleanLower, names)) {
@@ -167,7 +167,7 @@ export function shouldRunSubagent({
   forceDeepRecall = false,
   gateMode = 'auto',
   enableMvuGate = true,
-} = {}) {
+}: Record<string, any> = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
   const mode = gateMode || 'auto';
 
@@ -187,7 +187,7 @@ export function shouldRunSubagent({
   const threads = Array.isArray(safeLedger.threads) ? safeLedger.threads : [];
   const relations = Array.isArray(safeLedger.relations) ? safeLedger.relations : [];
   const observations = Array.isArray(safeLedger.observations) ? safeLedger.observations : [];
-  const peers = Object.values(safeLedger.peers || {});
+  const peers = (Object.values(safeLedger.peers || {}) as any[]);
 
   // (a) Open/armed urgent thread or high-intensity open knot
   const hasUrgentThread = threads.some(
@@ -303,7 +303,7 @@ function buildUnarchivedFloorsContext({
   nativeRegex = null,
   cleanerOptions = {},
   maxChars = MAX_UNARCHIVED_CONTEXT_CHARS,
-} = {}) {
+}: Record<string, any> = {}) {
   if (!Array.isArray(chat) || chat.length === 0) return [];
   const lastArchived = Number.isInteger(ledger?.lastArchivedFloor) ? ledger.lastArchivedFloor : -1;
   const startFloor = Math.max(0, lastArchived + 1);
@@ -351,8 +351,8 @@ function buildUnarchivedFloorsContext({
 }
 
 function buildCompactLedgerIndex(ledger, mvuMirror = null) {
-  const peers = Object.values(ledger?.peers || {}).filter(p => p && p.status !== 'merged');
-  const tables = Object.entries(ledger?.customTables || {}).map(([tid, t]) => ({
+  const peers = (Object.values(ledger?.peers || {}) as any[]).filter(p => p && p.status !== 'merged');
+  const tables = (Object.entries(ledger?.customTables || {}) as [string, any][]).map(([tid, t]) => ({
     tableId: tid,
     name: t?.schema?.name || tid,
     rows: Array.isArray(t?.rows) ? t.rows.length : 0,
@@ -404,7 +404,7 @@ function buildToolTurnUserPrompt({
   toolHistory,
   turn,
   maxTurns,
-}) {
+}: Record<string, any>) {
   return JSON.stringify({
     latestUserText,
     sceneState: ledger?.worldState?.sceneState || {},
@@ -440,7 +440,7 @@ function buildToolTurnUserPrompt({
   });
 }
 
-function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPeers, unarchivedRecentFloors = [], hydeCueHints = [] }) {
+function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPeers, unarchivedRecentFloors = [], hydeCueHints = [] }: Record<string, any>) {
   const obsCatalog = (Array.isArray(ledger?.observations) ? ledger.observations : [])
     .filter(o => o && typeof o === 'object' && !o.supersededBy && o.visibility !== 'inner_only' && o.frame !== 'ooc')
     .slice(-80)
@@ -551,7 +551,7 @@ export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
     let nonPresentFrame = null;
     let blockedByForbiddenObs = false;
     for (const oid of candObsIds) {
-      const obs = obsMap.get(oid);
+      const obs: any = obsMap.get(oid);
       if (!obs) continue;
       if (obs.supersededBy || obs.visibility === 'inner_only' || obs.frame === 'ooc') {
         blockedByForbiddenObs = true;
@@ -569,7 +569,7 @@ export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
     if (blockedByForbiddenObs) continue;
 
     for (const tid of candThreadIds) {
-      const th = threadMap.get(tid);
+      const th: any = threadMap.get(tid);
       if (!th || th.visibility === 'inner_only') continue;
       validThreadIds.push(tid);
       const rawKnown = Array.isArray(th.knownBy) && th.knownBy.length > 0
@@ -605,7 +605,7 @@ export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
       ? `[${FRAME_TAG_ZH[nonPresentFrame]}] ${summary}`
       : summary;
 
-    const outItem = {
+    const outItem: Record<string, any> = {
       summary: taggedSummary,
       ...(typeof raw.quote === 'string' && raw.quote.trim() ? { quote: raw.quote.trim() } : {}),
       ...(Number.isFinite(Number(raw.quoteFloor)) ? { quoteFloor: Math.trunc(Number(raw.quoteFloor)) } : {}),
@@ -659,7 +659,7 @@ export async function runMemorySubagent({
   timeoutMs,
   customSystemPrompt = '',
   signal,
-} = {}) {
+}: Record<string, any> = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
   const trace = [];
 

@@ -17,7 +17,7 @@ const DEFAULT_PREFIXED_NAMES = Object.freeze(
   READ_TOOL_DEFINITIONS.map(def => `${NATIVE_TOOL_PREFIX}${def.function.name}`),
 );
 
-const REGISTERED_TOOL_NAMES = new Set();
+const REGISTERED_TOOL_NAMES = new Set<any>();
 
 /**
  * Unregisters every `arc_*` function tool registered on the given SillyTavern context.
@@ -54,7 +54,7 @@ export function unregisterAllNativeTools(ctx) {
  * @param {boolean} [params.stealth=false] - Optional ST stealth tool flag
  * @returns {{ active: boolean, fallbackReason?: string, registeredNames: string[] }}
  */
-export function syncNativeMainTools({ ctx, enabled, readTools, stealth = false } = {}) {
+export function syncNativeMainTools({ ctx, enabled, readTools, stealth = false }: Record<string, any> = {}) {
   if (!enabled) {
     unregisterAllNativeTools(ctx);
     return {
@@ -105,7 +105,7 @@ export function syncNativeMainTools({ ctx, enabled, readTools, stealth = false }
       description: def.function.description || '',
       parameters: def.function.parameters || { type: 'object', properties: {} },
       stealth: stealthFlag,
-      action: async (args = {}) => readTools.executeTool(baseName, args),
+      action: async (args: Record<string, any> = {}) => readTools.executeTool(baseName, args),
     });
 
     registeredNames.push(prefixedName);

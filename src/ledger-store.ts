@@ -32,7 +32,7 @@ function deepClone(value) {
 
 function dedupeStrings(arr) {
   if (!Array.isArray(arr)) return [];
-  const seen = new Set();
+  const seen = new Set<any>();
   const out = [];
   for (const item of arr) {
     if (typeof item !== 'string') continue;
@@ -65,7 +65,7 @@ function hasAnyLock(entity) {
 
 function pruneFloorBoundFieldLocks(entity, cutoff) {
   if (!entity || !entity.fieldLockFloors || typeof entity.fieldLockFloors !== 'object') return;
-  for (const [field, lockFloor] of Object.entries(entity.fieldLockFloors)) {
+  for (const [field, lockFloor] of (Object.entries(entity.fieldLockFloors) as [string, any][])) {
     if (lockFloor !== null && lockFloor !== undefined && lockFloor >= cutoff) {
       entity.lockedFields = (entity.lockedFields || []).filter(x => x !== field);
       delete entity.fieldLockFloors[field];
@@ -94,7 +94,7 @@ function applyUnlockedFields(target, patch, allowedFields) {
 function resolveCanonicalPeerId(ledger, peerId, deltaPeerIdMap = null) {
   if (!peerId || typeof peerId !== 'string') return peerId;
   let cur = (deltaPeerIdMap && deltaPeerIdMap.has(peerId)) ? deltaPeerIdMap.get(peerId) : peerId;
-  const visited = new Set();
+  const visited = new Set<any>();
   while (ledger?.peers?.[cur]?.status === 'merged' && ledger.peers[cur].mergedInto) {
     if (visited.has(cur)) break;
     visited.add(cur);
@@ -123,7 +123,7 @@ function resolveBeliefPeerKey(ledger, rawKey, deltaPeerIdMap = null) {
   ) {
     return canonical;
   }
-  const peers = Object.values(ledger?.peers || {});
+  const peers = (Object.values(ledger?.peers || {}) as any[]);
   const matchedActive = peers.find(
     p => p && p.status !== 'merged' && (p.name === trimmed || (Array.isArray(p.aliases) && p.aliases.includes(trimmed))),
   );
@@ -143,8 +143,8 @@ function resolveBeliefPeerKey(ledger, rawKey, deltaPeerIdMap = null) {
 
 function normalizeBeliefOverrides(ledger, raw, floorNum, deltaPeerIdMap = null) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const out = {};
-  for (const [rawKey, entry] of Object.entries(raw)) {
+  const out: Record<string, any> = {};
+  for (const [rawKey, entry] of (Object.entries(raw) as [string, any][])) {
     if (UNSAFE_KEYS.has(rawKey)) continue;
     const peerId = resolveBeliefPeerKey(ledger, rawKey, deltaPeerIdMap);
     if (!peerId || UNSAFE_KEYS.has(peerId)) continue;
@@ -172,8 +172,8 @@ function normalizeBeliefOverrides(ledger, raw, floorNum, deltaPeerIdMap = null) 
 
 function normalizeConflictRumors(ledger, raw, floorNum, deltaPeerIdMap = null) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const out = {};
-  for (const [rawKey, list] of Object.entries(raw)) {
+  const out: Record<string, any> = {};
+  for (const [rawKey, list] of (Object.entries(raw) as [string, any][])) {
     if (UNSAFE_KEYS.has(rawKey)) continue;
     const peerId = resolveBeliefPeerKey(ledger, rawKey, deltaPeerIdMap);
     if (!peerId || UNSAFE_KEYS.has(peerId)) continue;
@@ -205,12 +205,12 @@ function normalizeConflictRumors(ledger, raw, floorNum, deltaPeerIdMap = null) {
 }
 
 function mergeConflictRumorsMaps(existingMap, incomingMap) {
-  const out = {};
-  for (const [pid, list] of Object.entries(existingMap && typeof existingMap === 'object' ? existingMap : {})) {
+  const out: Record<string, any> = {};
+  for (const [pid, list] of (Object.entries(existingMap && typeof existingMap === 'object' ? existingMap : {}) as [string, any][])) {
     if (UNSAFE_KEYS.has(pid) || !Array.isArray(list)) continue;
     out[pid] = list.map(r => ({ ...r }));
   }
-  for (const [pid, list] of Object.entries(incomingMap && typeof incomingMap === 'object' ? incomingMap : {})) {
+  for (const [pid, list] of (Object.entries(incomingMap && typeof incomingMap === 'object' ? incomingMap : {}) as [string, any][])) {
     if (UNSAFE_KEYS.has(pid) || !Array.isArray(list)) continue;
     const existingList = Array.isArray(out[pid]) ? out[pid] : [];
     const seenContent = new Set(existingList.map(r => r?.content));
@@ -346,7 +346,7 @@ function normalizeHabits(rawHabits, floorNum) {
       cue: h.cue ?? '',
       behavior: h.behavior ?? '',
       evidenceFloors: Array.isArray(h.evidenceFloors)
-        ? [...new Set(h.evidenceFloors.filter(Number.isFinite))].sort((a, b) => a - b)
+        ? ([...new Set(h.evidenceFloors.filter(Number.isFinite))] as number[]).sort((a, b) => a - b)
         : (floorNum != null ? [floorNum] : []),
       cooldownFloors: Number.isFinite(h.cooldownFloors) ? h.cooldownFloors : 8,
       lastTriggeredFloor: h.lastTriggeredFloor !== undefined ? h.lastTriggeredFloor : floorNum,
@@ -386,7 +386,7 @@ function bigramDiceSimilarity(a, b) {
   if (!a || !b) return 0;
   if (a === b) return 1;
   if (a.length < 2 || b.length < 2) return 0;
-  const mapA = new Map();
+  const mapA = new Map<any, any>();
   for (let i = 0; i < a.length - 1; i++) {
     const bg = a.slice(i, i + 2);
     mapA.set(bg, (mapA.get(bg) || 0) + 1);
@@ -499,7 +499,7 @@ function mergeHabits(existingHabits, incomingHabits, floorNum) {
       } else if (Number.isFinite(floorNum)) {
         mergedFloors.add(floorNum);
       }
-      existing.evidenceFloors = [...mergedFloors].sort((a, b) => a - b);
+      existing.evidenceFloors = ([...mergedFloors] as number[]).sort((a, b) => a - b);
     } else {
       existingHabits.push(...normalizeHabits([raw], floorNum));
     }
@@ -602,7 +602,7 @@ function upsertRelationInternal(ledger, rawRel, floorNum, deltaPeerIdMap = null)
       secretsChanged = true;
     }
     if (Array.isArray(rawRel.secretsWithheldRemove) && rawRel.secretsWithheldRemove.length > 0) {
-      const remSet = new Set(rawRel.secretsWithheldRemove.map(s => String(s || '').trim().toLowerCase()).filter(Boolean));
+      const remSet = new Set<string>(rawRel.secretsWithheldRemove.map(s => String(s || '').trim().toLowerCase()).filter(Boolean));
       nextSecrets = nextSecrets.filter(s => {
         const lower = String(s || '').trim().toLowerCase();
         for (const r of remSet) {
@@ -626,7 +626,7 @@ function upsertRelationInternal(ledger, rawRel, floorNum, deltaPeerIdMap = null)
       debtsChanged = true;
     }
     if (Array.isArray(rawRel.debtsAndPromisesRemove) && rawRel.debtsAndPromisesRemove.length > 0) {
-      const remSet = new Set(rawRel.debtsAndPromisesRemove.map(s => String(s || '').trim().toLowerCase()).filter(Boolean));
+      const remSet = new Set<string>(rawRel.debtsAndPromisesRemove.map(s => String(s || '').trim().toLowerCase()).filter(Boolean));
       nextDebts = nextDebts.filter(s => {
         const lower = String(s || '').trim().toLowerCase();
         for (const r of remSet) {
@@ -658,9 +658,9 @@ function normalizeThreadTitleKey(title) {
 
 function buildCharBigrams(str) {
   const s = normalizeThreadTitleKey(str);
-  if (!s) return new Set();
+  if (!s) return new Set<any>();
   if (s.length <= 2) return new Set([s]);
-  const out = new Set();
+  const out = new Set<any>();
   for (let i = 0; i < s.length - 1; i++) {
     out.add(s.slice(i, i + 2));
   }
@@ -785,7 +785,7 @@ function upsertWorldCollectionEntry(collection, rawEntry, allowedFields, floorNu
     return;
   }
   if (existing.userLocked === true) return;
-  const changes = {};
+  const changes: Record<string, any> = {};
   for (const f of allowedFields) {
     if (rawEntry[f] === undefined) continue;
     if (isFieldLocked(existing, f)) continue;
@@ -801,7 +801,7 @@ function upsertWorldCollectionEntry(collection, rawEntry, allowedFields, floorNu
     if (!Array.isArray(existing.history)) existing.history = [];
     const lastH = existing.history[existing.history.length - 1];
     if (lastH && lastH.floor === floorNum && lastH.changes && typeof lastH.changes === 'object') {
-      for (const [k, v] of Object.entries(changes)) {
+      for (const [k, v] of (Object.entries(changes) as [string, any][])) {
         if (!lastH.changes[k]) {
           lastH.changes[k] = v;
         } else {
@@ -993,20 +993,20 @@ function peerHasOpenKnotOrActiveThread(ledger, peerId) {
 
 function evaluatePeerPromotions(ledger) {
   const promoted = [];
-  const highPriorityPeers = new Set();
+  const highPriorityPeers = new Set<any>();
   for (const obs of ledger.observations || []) {
     if (obs.priority === 'high' && Array.isArray(obs.knownBy)) {
       for (const pid of obs.knownBy) highPriorityPeers.add(pid);
     }
   }
-  const activeThreadPeers = new Set();
+  const activeThreadPeers = new Set<any>();
   for (const thread of ledger.threads || []) {
     if ((thread.status === 'open' || thread.status === 'armed') && Array.isArray(thread.involvedPeers)) {
       for (const pid of thread.involvedPeers) activeThreadPeers.add(pid);
     }
   }
 
-  for (const peer of Object.values(ledger.peers || {})) {
+  for (const peer of (Object.values(ledger.peers || {}) as any[])) {
     if (!peer || peer.id === 'user' || peer.status === 'merged' || peer.status === 'deceased') continue;
     if (peer.userLocked === true || isFieldLocked(peer, 'tier')) continue;
 
@@ -1060,7 +1060,7 @@ function wakePeerIfDormant(ledger, peerId, floorNum) {
 
 function recomputeLastArchivedFloor(ledger, maxAllowed = Infinity) {
   let maxFloor = -1;
-  for (const [key, entry] of Object.entries(ledger.floorIndex || {})) {
+  for (const [key, entry] of (Object.entries(ledger.floorIndex || {}) as [string, any][])) {
     const f = Number(key);
     if (!Number.isFinite(f) || f > maxAllowed) continue;
     if (entry && (entry.status === 'archived' || entry.status === 'skipped_by_safety')) {
@@ -1071,7 +1071,7 @@ function recomputeLastArchivedFloor(ledger, maxAllowed = Infinity) {
 }
 
 function cloneLedgerStateForUndo(ledger) {
-  const copy = {};
+  const copy: Record<string, any> = {};
   for (const key of Object.keys(ledger)) {
     if (key === 'undoBuffer' || key === 'embeddingIndex' || key === 'staticPrefixSnapshot') continue;
     copy[key] = deepClone(ledger[key]);
@@ -1081,7 +1081,7 @@ function cloneLedgerStateForUndo(ledger) {
 
 /* ==================== Exported Public API ==================== */
 
-export function createEmptyLedger({ ledgerId, boundChatId } = {}) {
+export function createEmptyLedger({ ledgerId, boundChatId }: Record<string, any> = {}) {
   const now = Date.now();
   return {
     schemaVersion: 2,
@@ -1132,7 +1132,7 @@ export function createEmptyLedger({ ledgerId, boundChatId } = {}) {
   };
 }
 
-export function getEligibleArchiveFloor(chatLength, { skipLatestFloor = true } = {}) {
+export function getEligibleArchiveFloor(chatLength, { skipLatestFloor = true }: Record<string, any> = {}) {
   if (!Number.isFinite(chatLength)) return -1;
   const len = Math.floor(chatLength);
   if (skipLatestFloor) {
@@ -1141,7 +1141,7 @@ export function getEligibleArchiveFloor(chatLength, { skipLatestFloor = true } =
   return len < 1 ? -1 : len - 1;
 }
 
-export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLocked = false } = {}) {
+export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLocked = false }: Record<string, any> = {}) {
   const numericFromFloor = Number(fromFloor);
   if (!Number.isFinite(numericFromFloor) || numericFromFloor < 0) {
     return { removedCount: 0, undoToken: undefined };
@@ -1257,7 +1257,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
   }
 
   // 3. Epochs (unarchive surviving observations belonging to removed epochs)
-  const removedEpochIds = new Set();
+  const removedEpochIds = new Set<any>();
   const nextEpochs = [];
   for (const ep of ledger.epochs || []) {
     const epFloor = ep.endFloor !== undefined ? ep.endFloor : ep.sourceFloor;
@@ -1282,7 +1282,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
 
   // 3b. Sagas (roll back sagas whose endFloor >= cutoff and unarchive folded epochs)
   if (Array.isArray(ledger.sagas) && ledger.sagas.length > 0) {
-    const removedSagaIds = new Set();
+    const removedSagaIds = new Set<any>();
     const nextSagas = [];
     for (const sg of ledger.sagas) {
       const sgFloor = sg?.endFloor !== undefined ? sg.endFloor : sg?.sourceFloor;
@@ -1359,7 +1359,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
   ledger.threads = nextThreads;
 
   // 5. Peers
-  for (const [peerId, peer] of Object.entries(ledger.peers || {})) {
+  for (const [peerId, peer] of (Object.entries(ledger.peers || {}) as [string, any][])) {
     const sf = peer?.sourceFloor;
     if (sf !== null && sf !== undefined && sf >= cutoff) {
       if (dropLocked || !hasAnyLock(peer)) {
@@ -1509,7 +1509,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
           const toRevert = item.history.filter(h => h && h.floor >= cutoff).reverse();
           for (const h of toRevert) {
             if (h.changes && typeof h.changes === 'object') {
-              for (const [field, diff] of Object.entries(h.changes)) {
+              for (const [field, diff] of (Object.entries(h.changes) as [string, any][])) {
                 if (dropLocked || !hasGlobalFieldLock(item, field)) {
                   if (diff.from === null || diff.from === undefined) {
                     delete item[field];
@@ -1586,14 +1586,14 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
       if (ss.sourceFloor !== null && ss.sourceFloor !== undefined && ss.sourceFloor >= cutoff) {
         const defaults = { storyTime: '', location: '', presentPeers: [], atmosphere: '', ongoingActivity: '' };
         if (isDelete) {
-          for (const [k, defVal] of Object.entries(defaults)) {
+          for (const [k, defVal] of (Object.entries(defaults) as [string, any][])) {
             if (!hasGlobalFieldLock(ss, k)) {
               ss[k] = defVal;
             }
           }
           ss.sourceFloor = null;
         } else if (resetLocked) {
-          for (const [k, defVal] of Object.entries(defaults)) {
+          for (const [k, defVal] of (Object.entries(defaults) as [string, any][])) {
             ss[k] = defVal;
           }
           ss.lockedFields = [];
@@ -1601,7 +1601,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
           ss.userLocked = false;
           ss.sourceFloor = null;
         } else if (!ss.userLocked) {
-          for (const [k, defVal] of Object.entries(defaults)) {
+          for (const [k, defVal] of (Object.entries(defaults) as [string, any][])) {
             if (!isFieldLocked(ss, k)) {
               ss[k] = defVal;
             }
@@ -1613,7 +1613,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
   }
 
   // 8. Custom Tables (schemas are ALWAYS preserved; global sourceFloor:null rows preserved)
-  for (const table of Object.values(ledger.customTables || {})) {
+  for (const table of (Object.values(ledger.customTables || {}) as any[])) {
     if (!table || !Array.isArray(table.rows)) continue;
     const keptRows = [];
     for (const row of table.rows) {
@@ -1660,7 +1660,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
     ledger.lastReflectorFloor = Math.max(-1, cutoff - 1);
   }
   if (ledger.embeddingIndex && typeof ledger.embeddingIndex === 'object' && !Array.isArray(ledger.embeddingIndex)) {
-    const survivingIds = new Set();
+    const survivingIds = new Set<any>();
     for (const o of ledger.observations || []) if (o?.id) survivingIds.add(o.id);
     for (const e of ledger.epochs || []) if (e?.id) survivingIds.add(e.id);
     for (const t of ledger.threads || []) if (t?.id) survivingIds.add(t.id);
@@ -1684,7 +1684,7 @@ export function restoreLastDeleteUndo(ledger) {
     if (key === 'undoBuffer' || key === 'embeddingIndex') continue;
     if (!(key in restored)) delete ledger[key];
   }
-  for (const [key, val] of Object.entries(restored)) {
+  for (const [key, val] of (Object.entries(restored) as [string, any][])) {
     ledger[key] = val;
   }
   if (!ledger.embeddingIndex || typeof ledger.embeddingIndex !== 'object') {
@@ -1696,7 +1696,7 @@ export function restoreLastDeleteUndo(ledger) {
   return true;
 }
 
-export function syncWaterlineWithChat(ledger, cleanedChatRows = [], { skipLatestFloor = true, chatLength: explicitChatLength = null } = {}) {
+export function syncWaterlineWithChat(ledger, cleanedChatRows: any[] = [], { skipLatestFloor = true, chatLength: explicitChatLength = null }: Record<string, any> = {}) {
   const rows = Array.isArray(cleanedChatRows) ? cleanedChatRows : [];
   const validFloors = rows
     .map(r => Math.floor(Number(r?.floor)))
@@ -1724,8 +1724,8 @@ export function syncWaterlineWithChat(ledger, cleanedChatRows = [], { skipLatest
     truncated = true;
   }
 
-  const dirtySet = new Set();
-  const pendingSet = new Set();
+  const dirtySet = new Set<any>();
+  const pendingSet = new Set<any>();
 
   for (const row of rows) {
     const f = Math.floor(Number(row.floor));
@@ -1753,7 +1753,7 @@ export function syncWaterlineWithChat(ledger, cleanedChatRows = [], { skipLatest
 }
 
 function extractObservationEntityIds(ledger, raw, deltaPeerIdMap = null) {
-  const ids = new Set();
+  const ids = new Set<any>();
   if (Array.isArray(raw?.entityIds)) {
     for (const eid of raw.entityIds) {
       if (typeof eid !== 'string' || !eid.trim()) continue;
@@ -1790,7 +1790,7 @@ function extractObservationEntityIds(ledger, raw, deltaPeerIdMap = null) {
   checkWorldList(ledger?.worldState?.factions, 'fac');
   checkWorldList(ledger?.worldState?.items, 'itm');
 
-  for (const p of Object.values(ledger?.peers || {})) {
+  for (const p of (Object.values(ledger?.peers || {}) as any[])) {
     if (!p || p.status === 'merged' || !p.id) continue;
     const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases.slice(0, 6) : [])]
       .map(t => String(t || '').trim())
@@ -1802,7 +1802,7 @@ function extractObservationEntityIds(ledger, raw, deltaPeerIdMap = null) {
   return Array.from(ids);
 }
 
-export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
+export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {}, options: Record<string, any> = {}) {
   const { floorFingerprint, swipeId = 0, expectedSessionToken, status } = options || {};
   if (expectedSessionToken && ledger.sessionToken && expectedSessionToken !== ledger.sessionToken) {
     return { applied: false, reason: 'stale_session_token' };
@@ -1841,7 +1841,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
   const allowWorldAndTables = !deltaFrameNonPresent && !allObsNonPresent;
 
   // 1. Peer signals (with delta-scoped phantom ID -> canonical ID map)
-  const deltaPeerIdMap = new Map();
+  const deltaPeerIdMap = new Map<any, any>();
   const rawPeerSignals = Array.isArray(safeDelta.peerSignals)
     ? safeDelta.peerSignals
     : (Array.isArray(safeDelta.peer_signals) ? safeDelta.peer_signals : []);
@@ -1857,7 +1857,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     if (rawId !== 'user' && cleanName) {
       const candidateCanonical = rawId ? resolveCanonicalPeerId(ledger, rawId, deltaPeerIdMap) : '';
       if (!candidateCanonical || !Object.prototype.hasOwnProperty.call(ledger.peers || {}, candidateCanonical)) {
-        const matched = Object.values(ledger.peers || {}).find(
+        const matched = (Object.values(ledger.peers || {}) as any[]).find(
           p => p && p.id !== 'user' && p.status !== 'merged' && (p.name === cleanName || (Array.isArray(p.aliases) && p.aliases.includes(cleanName))),
         );
         if (matched) {
@@ -2162,7 +2162,7 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
         }
       }
     } else if (safeDelta.supersedes && typeof safeDelta.supersedes === 'object') {
-      for (const [oldId, newId] of Object.entries(safeDelta.supersedes)) {
+      for (const [oldId, newId] of (Object.entries(safeDelta.supersedes) as [string, any][])) {
         if (!UNSAFE_KEYS.has(oldId) && typeof newId === 'string' && newId.trim()) {
           pendingSupersedes.push({ oldId: oldId.trim(), newId: newId.trim() });
         }
@@ -2374,7 +2374,7 @@ export function applyPeerLifecycleTransitions(ledger, currentFloor, dormancyThre
   const promotedPeers = evaluatePeerPromotions(ledger);
 
   const dormantPeers = [];
-  for (const peer of Object.values(ledger.peers || {})) {
+  for (const peer of (Object.values(ledger.peers || {}) as any[])) {
     if (!peer || peer.status !== 'active') continue;
     if (peer.tier !== 'recurring' && peer.tier !== 'core') continue;
     if (peer.userLocked === true || isFieldLocked(peer, 'status')) continue;
@@ -2394,7 +2394,7 @@ export function applyPeerLifecycleTransitions(ledger, currentFloor, dormancyThre
   return { promotedPeers, dormantPeers };
 }
 
-export function compactOldEpochsIntoSaga(ledger, { minActiveEpochs = 12, foldCount = 6 } = {}) {
+export function compactOldEpochsIntoSaga(ledger, { minActiveEpochs = 12, foldCount = 6 }: Record<string, any> = {}) {
   if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.epochs)) {
     return { createdSagaId: null, foldedEpochIds: [] };
   }
@@ -2431,7 +2431,7 @@ export function compactOldEpochsIntoSaga(ledger, { minActiveEpochs = 12, foldCou
   return { createdSagaId: sagaId, foldedEpochIds };
 }
 
-export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSessionToken } = {}) {
+export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSessionToken }: Record<string, any> = {}) {
   if (expectedSessionToken && ledger?.sessionToken && expectedSessionToken !== ledger.sessionToken) {
     return { applied: false, reason: 'stale_session_token' };
   }
@@ -2502,7 +2502,7 @@ export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSess
   return { applied: true, createdEpochId: epochId };
 }
 
-export function applyReflectorUpdate(ledger, update = {}, options = {}) {
+export function applyReflectorUpdate(ledger, update: Record<string, any> = {}, options: Record<string, any> = {}) {
   const { currentFloor, dormancyThreshold = 40, expectedSessionToken } = options || {};
   if (expectedSessionToken && ledger.sessionToken && expectedSessionToken !== ledger.sessionToken) {
     return { applied: false, reason: 'stale_session_token', promotedPeers: [], dormantPeers: [] };
@@ -2693,7 +2693,7 @@ function findEntityForLock(ledger, kind, id) {
   }
 }
 
-export function setEntityFieldLock(ledger, kind, id, field, value, { locked = true, sourceFloor = null } = {}) {
+export function setEntityFieldLock(ledger, kind, id, field, value, { locked = true, sourceFloor = null }: Record<string, any> = {}) {
   if (!field || typeof field !== 'string' || UNSAFE_KEYS.has(field)) return false;
   const entity = findEntityForLock(ledger, kind, id);
   if (!entity) return false;
@@ -2852,7 +2852,7 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
         delete obs.beliefOverrides[sourcePeerId];
         redirectedCount++;
       }
-      for (const override of Object.values(obs.beliefOverrides)) {
+      for (const override of (Object.values(obs.beliefOverrides) as any[])) {
         if (override && typeof override === 'object' && override.sourcePeerId === sourcePeerId) {
           override.sourcePeerId = canonicalTargetId;
           redirectedCount++;
@@ -2969,7 +2969,7 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
     else untouchedEdges.push(rel);
   }
 
-  const edgeMap = new Map();
+  const edgeMap = new Map<any, any>();
   const mergedRelations = [];
 
   for (const rel of [...untouchedEdges, ...redirectedEdges]) {
@@ -3003,7 +3003,7 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
           .filter(k => !primary.fieldLockFloors || primary.fieldLockFloors[k] === undefined || primary.fieldLockFloors[k] === null),
       );
       const nextLockFloors = { ...(primary.fieldLockFloors || {}) };
-      for (const [k, fl] of Object.entries(rel.fieldLockFloors || {})) {
+      for (const [k, fl] of (Object.entries(rel.fieldLockFloors || {}) as [string, any][])) {
         if (!primaryGlobalLocks.has(k) && nextLockFloors[k] === undefined) {
           nextLockFloors[k] = fl;
         }
@@ -3078,7 +3078,7 @@ export function deleteCustomTableSchema(ledger, tableId) {
   return true;
 }
 
-export function upsertCustomTableRow(ledger, tableId, row, { sourceFloor = null, fromUser = false } = {}) {
+export function upsertCustomTableRow(ledger, tableId, row, { sourceFloor = null, fromUser = false }: Record<string, any> = {}) {
   if (!tableId || UNSAFE_KEYS.has(tableId)) return null;
   const table = ledger?.customTables?.[tableId];
   if (!table || !row || typeof row !== 'object' || Array.isArray(row)) return null;
@@ -3092,8 +3092,8 @@ export function upsertCustomTableRow(ledger, tableId, row, { sourceFloor = null,
   const existing = hasValidPk ? table.rows.find(r => r[pk] === pkVal) : null;
 
   if (!existing) {
-    const cleanRow = {};
-    for (const [k, v] of Object.entries(row)) {
+    const cleanRow: Record<string, any> = {};
+    for (const [k, v] of (Object.entries(row) as [string, any][])) {
       if (UNSAFE_KEYS.has(k) || ROW_META_KEYS.has(k) || v === undefined) continue;
       cleanRow[k] = deepClone(v);
     }
@@ -3117,7 +3117,7 @@ export function upsertCustomTableRow(ledger, tableId, row, { sourceFloor = null,
   const isFloorMutation = !fromUser && sourceFloor !== null && sourceFloor !== undefined && Number.isFinite(Number(sourceFloor));
   const floorNum = isFloorMutation ? Math.floor(Number(sourceFloor)) : null;
 
-  for (const [key, val] of Object.entries(row)) {
+  for (const [key, val] of (Object.entries(row) as [string, any][])) {
     if (UNSAFE_KEYS.has(key) || ROW_META_KEYS.has(key) || val === undefined) continue;
     if (!fromUser && isFieldLocked(existing, key)) continue;
     const prevVal = existing[key];
@@ -3196,7 +3196,7 @@ function extractBigramSetForConsolidation(text) {
   const s = String(text ?? '')
     .toLowerCase()
     .replace(/[\s\p{P}\p{S}]+/gu, '');
-  const set = new Set();
+  const set = new Set<any>();
   if (s.length < 2) {
     if (s) set.add(s);
     return set;
@@ -3231,7 +3231,7 @@ function computeJaccardSets(a, b) {
  * @param {{ minSimilarity?: number, maxSalience?: number }} [options]
  * @returns {{ mergedCount: number, pairs: Array<{ fromId: string, intoId: string, similarity: number }> }}
  */
-export function consolidateRedundantObservations(ledger, options = {}) {
+export function consolidateRedundantObservations(ledger, options: Record<string, any> = {}) {
   const result = { mergedCount: 0, pairs: [] };
   if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.observations) || ledger.observations.length < 2) {
     return result;
@@ -3277,7 +3277,7 @@ export function consolidateRedundantObservations(ledger, options = {}) {
 
   if (eligible.length < 2) return result;
 
-  const byGroup = new Map();
+  const byGroup = new Map<any, any>();
   for (const item of eligible) {
     let list = byGroup.get(item.groupKey);
     if (!list) {
@@ -3341,7 +3341,7 @@ export function consolidateRedundantObservations(ledger, options = {}) {
  * @param {{ quoteIndex?: number, quoteText?: string }} [target]
  * @returns {{ deleted: boolean, removedQuote: object|null }}
  */
-export function deleteObservationQuote(ledger, obsId, target = {}) {
+export function deleteObservationQuote(ledger, obsId, target: Record<string, any> = {}) {
   if (!ledger || typeof ledger !== 'object') {
     return { deleted: false, removedQuote: null };
   }
@@ -3416,9 +3416,9 @@ export function diagnoseAndRepairLedger(ledger) {
   if (!ledger.peers || typeof ledger.peers !== 'object') ledger.peers = {};
 
   // 1. Dangling mergedInto pointers & duplicate active peer names
-  const activeByName = new Map();
+  const activeByName = new Map<any, any>();
   let fixedMerged = 0;
-  for (const [pid, peer] of Object.entries(ledger.peers)) {
+  for (const [pid, peer] of (Object.entries(ledger.peers) as [string, any][])) {
     if (!peer || typeof peer !== 'object') continue;
     if (peer.status === 'merged' && peer.mergedInto) {
       if (!ledger.peers[peer.mergedInto] || peer.mergedInto === pid) {

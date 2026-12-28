@@ -37,7 +37,7 @@ const OPENAI_DEFAULT_BASE = 'https://api.openai.com/v1';
 const EMBED_BATCH_SIZE = 32;
 
 function attachNonEnumerableMeta(target, meta) {
-  for (const [key, value] of Object.entries(meta)) {
+  for (const [key, value] of (Object.entries(meta) as [string, any][])) {
     if (value === undefined) continue;
     Object.defineProperty(target, key, {
       value,
@@ -53,14 +53,14 @@ function isValidVector(vec) {
 }
 
 function cloneExistingStore(existingStore) {
-  const out = {};
+  const out: Record<string, any> = {};
   if (!existingStore || typeof existingStore !== 'object' || Array.isArray(existingStore)) {
     return out;
   }
   if (existingStore._meta && typeof existingStore._meta === 'object' && !Array.isArray(existingStore._meta)) {
     out._meta = { ...existingStore._meta };
   }
-  for (const [id, entry] of Object.entries(existingStore)) {
+  for (const [id, entry] of (Object.entries(existingStore) as [string, any][])) {
     if (id === '_meta') continue;
     if (entry && typeof entry === 'object' && isValidVector(entry.vec) && typeof entry.textHash === 'string') {
       out[id] = { vec: [...entry.vec], textHash: entry.textHash };
@@ -107,9 +107,9 @@ function buildEmbeddingRequest(cfg, texts) {
     const rawBase = String(cfg.baseUrl || '').trim() || OPENAI_DEFAULT_BASE;
     const cleanBase = rawBase.replace(/\/+$/, '');
     const endpoint = cleanBase.endsWith('/embeddings') ? cleanBase : `${cleanBase}/embeddings`;
-    const headers = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const body = {
+    const body: Record<string, any> = {
       model: String(cfg.model || 'text-embedding-3-small').trim(),
       input: texts.length === 1 ? texts[0] : texts,
     };
@@ -127,7 +127,7 @@ function buildEmbeddingRequest(cfg, texts) {
     const endpoint = cleanBase.endsWith(':embedContent')
       ? cleanBase
       : `${cleanBase}/models/${encodeURIComponent(model)}:embedContent`;
-    const body = {
+    const body: Record<string, any> = {
       model: `models/${model}`,
       content: { parts: [{ text: texts[0] }] },
     };
@@ -140,7 +140,7 @@ function buildEmbeddingRequest(cfg, texts) {
     : `${cleanBase}/models/${encodeURIComponent(model)}:batchEmbedContents`;
   const body = {
     requests: texts.map(text => {
-      const req = {
+      const req: Record<string, any> = {
         model: `models/${model}`,
         content: { parts: [{ text }] },
       };
@@ -214,7 +214,7 @@ function parseEmbeddingVectors(provider, data, expectedCount, status, rawText) {
  * @param {object} [config]
  * @param {object} [deps]
  */
-export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoffBaseMs } = {}) {
+export function createEmbeddingRecall(config: Record<string, any> = {}, { fetchImpl, onError, backoffBaseMs }: Record<string, any> = {}) {
   const rawCfg = config && typeof config === 'object' ? config : {};
   const provider = rawCfg.provider === 'openai'
     ? 'openai'
@@ -233,7 +233,7 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
   const isEnabled = () => Boolean(cfg.enabled);
   let dimensionsRejectedByServer = false;
 
-  async function embedBatch(texts, { isBackfill = false, signal, buildFallback }) {
+  async function embedBatch(texts, { isBackfill = false, signal, buildFallback }: Record<string, any>) {
     const effectiveCfg = dimensionsRejectedByServer ? { ...cfg, dimensions: null } : cfg;
     let req = buildEmbeddingRequest(effectiveCfg, texts);
     let httpRes = await executeSlotJsonRequest({
@@ -250,7 +250,7 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
 
     // Self-heal HTTP 400 when a legacy/unsupported `dimensions` parameter is sent
     // (e.g. SiliconFlow `BAAI/bge-m3` rejects `dimensions: 768` with HTTP 400).
-    const failedHttpStatus = httpRes.status || httpRes.diagnostic?.status || httpRes.diagnostic?.httpStatus || 0;
+    const failedHttpStatus = httpRes.status || httpRes.diagnostic?.status || 0;
     if (!httpRes.ok && !httpRes.aborted && failedHttpStatus === 400 && req.hasDimensions) {
       dimensionsRejectedByServer = true;
       req = buildEmbeddingRequest({ ...cfg, dimensions: null }, texts);
@@ -301,7 +301,7 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
   return {
     isEnabled,
 
-    async testConnection({ signal } = {}) {
+    async testConnection({ signal }: Record<string, any> = {}) {
       if (!isEnabled()) {
         return { ok: false, latencyMs: 0 };
       }
@@ -324,7 +324,7 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
       };
     },
 
-    async indexRecords(records = [], { existingStore = {}, isBackfill = false, signal } = {}) {
+    async indexRecords(records: any[] = [], { existingStore = {}, isBackfill = false, signal }: Record<string, any> = {}) {
       if (!isEnabled() || !Array.isArray(records) || records.length === 0) {
         return cloneExistingStore(existingStore);
       }
@@ -343,8 +343,8 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
       const prevStore = metaMismatch ? {} : cloneExistingStore(existingStore);
 
       // Build GC-clean store containing only active record IDs
-      const store = {};
-      const keptRecordsById = new Map();
+      const store: Record<string, any> = {};
+      const keptRecordsById = new Map<any, any>();
       const pending = [];
       let detectedDim = Number.isFinite(prevMeta?.dim) ? prevMeta.dim : null;
 
@@ -418,7 +418,7 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
       return store;
     },
 
-    async searchTopK(queryText = '', vectorStore = {}, { topK = 30, minScore = 0.15, signal } = {}) {
+    async searchTopK(queryText = '', vectorStore: Record<string, any> = {}, { topK = 30, minScore = 0.15, signal }: Record<string, any> = {}) {
       const cleanQuery = String(queryText ?? '').trim();
       if (!isEnabled() || !cleanQuery || !vectorStore || typeof vectorStore !== 'object') {
         return [];
@@ -426,7 +426,7 @@ export function createEmbeddingRecall(config = {}, { fetchImpl, onError, backoff
 
       const entries = vectorStore instanceof Map
         ? Array.from(vectorStore.entries())
-        : Object.entries(vectorStore);
+        : (Object.entries(vectorStore) as [string, any][]);
       const validEntries = entries.filter(([id, entry]) => Boolean(id) && id !== '_meta' && isValidVector(entry?.vec));
       if (validEntries.length === 0) {
         return [];

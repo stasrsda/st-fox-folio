@@ -25,7 +25,7 @@ export function estimateTokens(text) {
 
 export function extractSearchGrams(text) {
   const s = String(text ?? '').toLowerCase();
-  const grams = new Set();
+  const grams = new Set<any>();
 
   // Extract Latin/numeric tokens
   const words = s.match(/[a-z0-9_]{2,}/g) || [];
@@ -45,7 +45,7 @@ export function extractSearchGrams(text) {
   return grams;
 }
 
-export function scoreQueryOverlap(queryGrams, targetText, extraKeywords = []) {
+export function scoreQueryOverlap(queryGrams, targetText, extraKeywords: any[] = []) {
   if (!queryGrams || queryGrams.size === 0) return 0;
   const targetGrams = extractSearchGrams(targetText);
   let hits = 0;
@@ -75,12 +75,12 @@ export function scoreQueryOverlap(queryGrams, targetText, extraKeywords = []) {
  * Local deterministic retrieval for fallback or pre-cropping.
  * Strictly ignores superseded and uncertain events.
  */
-export function localRetrieve(queryContextText, state, options = {}) {
+export function localRetrieve(queryContextText, state, options: Record<string, any> = {}) {
   const maxEvents = options.maxEvents ?? 4;
   const maxThreads = options.maxThreads ?? 2;
   const queryGrams = extractSearchGrams(queryContextText);
   const inSceneNames = new Set(
-    Object.values(state.characters || {})
+    (Object.values(state.characters || {}) as any[])
       .filter(c => c.in_scene)
       .flatMap(c => [c.name, ...(c.aliases || [])]),
   );
@@ -151,7 +151,7 @@ export function localRetrieve(queryContextText, state, options = {}) {
   // Habit: pick the in-scene habit whose stimulus best overlaps the current context (lexical only).
   let habitId = null;
   let bestHabitScore = 0;
-  for (const ch of Object.values(state.characters || {})) {
+  for (const ch of (Object.values(state.characters || {}) as any[])) {
     if (!ch.in_scene) continue;
     for (const hb of ch.habits || []) {
       if ((hb.evidence?.length || 0) < 2) continue;
@@ -175,7 +175,7 @@ export function localRetrieve(queryContextText, state, options = {}) {
   if (activeKnot) {
     stance = `心里仍存有未消解的心结（关联 ${activeKnot.id}：${activeKnot.context}），言行保留相应情绪余波。`;
   } else {
-    const mainChar = Object.values(state.characters || {}).find(c => c.in_scene);
+    const mainChar = (Object.values(state.characters || {}) as any[]).find(c => c.in_scene);
     if (mainChar) {
       const latestStage = mainChar.stages?.[mainChar.stages.length - 1];
       if (latestStage) {
@@ -316,7 +316,7 @@ export function detectTemporalCue(queryText) {
     return { hasTemporalCue: false, terms: [], relativeBias: 'any' };
   }
 
-  const seenLower = new Set();
+  const seenLower = new Set<any>();
   const terms = [];
   let hasRecent = false;
   let hasEarlier = false;
@@ -379,7 +379,7 @@ function resolveCanonicalPeer(ledger, rawPeerId) {
   if (!cur) return '';
   const peers = ledger?.peers;
   if (!peers || typeof peers !== 'object') return cur;
-  const visited = new Set();
+  const visited = new Set<any>();
   while (peers[cur]?.status === 'merged' && peers[cur].mergedInto) {
     if (visited.has(cur)) break;
     visited.add(cur);
@@ -389,14 +389,14 @@ function resolveCanonicalPeer(ledger, rawPeerId) {
 }
 
 function collectLedgerEntityNames(ledger) {
-  const names = new Set();
+  const names = new Set<any>();
   const add = raw => {
     if (typeof raw !== 'string') return;
     const t = raw.trim().toLowerCase();
     if (t.length >= 2) names.add(t);
   };
 
-  for (const peer of Object.values(ledger?.peers || {})) {
+  for (const peer of (Object.values(ledger?.peers || {}) as any[])) {
     if (!peer || typeof peer !== 'object') continue;
     add(peer.name);
     if (Array.isArray(peer.aliases)) {
@@ -425,7 +425,7 @@ function collectLedgerEntityNames(ledger) {
 
 function tokenizeWithTermFreq(text, entityNames) {
   const s = String(text ?? '').toLowerCase();
-  const tf = new Map();
+  const tf = new Map<any, any>();
   let totalTokens = 0;
 
   const inc = (tok, delta = 1) => {
@@ -497,13 +497,13 @@ export function inferObservationSalience(obs) {
  * @param {{ decayRate?: number, salienceWeight?: number }} [options]
  * @returns {number} Finite activation score in [0, 1]
  */
-export function computeActRActivation(obs, currentFloor, options = {}) {
+export function computeActRActivation(obs, currentFloor, options: Record<string, any> = {}) {
   const safeOpts = options && typeof options === 'object' ? options : {};
   const decayRate = Math.max(0, toFiniteNumber(safeOpts.decayRate, 0.5));
   const salienceWeight = Math.min(1, Math.max(0, toFiniteNumber(safeOpts.salienceWeight, 0.45)));
   const safeCurrentFloor = toFiniteNumber(currentFloor, 0);
 
-  const floorSet = new Set();
+  const floorSet = new Set<any>();
   const rawFloors = [
     obs?.sourceFloor,
     ...(Array.isArray(obs?.recallFloors) ? obs.recallFloors : []),
@@ -542,11 +542,11 @@ export function computeActRActivation(obs, currentFloor, options = {}) {
  * @param {{ k?: number, weights?: number[] }} [options]
  * @returns {Array<{ id: string, rrfScore: number, ranks: number[] }>}
  */
-export function reciprocalRankFusion(rankedLists = [], options = {}) {
+export function reciprocalRankFusion(rankedLists: any[] = [], options: Record<string, any> = {}) {
   if (!Array.isArray(rankedLists) || rankedLists.length === 0) return [];
   const k = Math.max(1, toFiniteNumber(options?.k, 60));
   const weights = Array.isArray(options?.weights) ? options.weights : [];
-  const scoreMap = new Map();
+  const scoreMap = new Map<any, any>();
 
   for (let listIdx = 0; listIdx < rankedLists.length; listIdx++) {
     const list = rankedLists[listIdx];
@@ -554,7 +554,7 @@ export function reciprocalRankFusion(rankedLists = [], options = {}) {
     const weight = Math.max(0, toFiniteNumber(weights[listIdx], 1));
     if (weight <= 0) continue;
 
-    const seenInList = new Set();
+    const seenInList = new Set<any>();
     let rank = 0;
     for (const item of list) {
       const id = typeof item === 'string' ? item.trim() : String(item?.id || '').trim();
@@ -598,13 +598,13 @@ export function expandHydeLiteCues({
   presentPeers = [],
   resolvedPeerIds = [],
   maxCues = 3,
-} = {}) {
+}: Record<string, any> = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
   const trimmed = String(latestUserText || '').trim();
   const isShortOrPronoun = trimmed.length <= 24 || RP_PRONOUN_CUE_RE.test(trimmed);
   if (!isShortOrPronoun) return [];
 
-  const targetPeers = new Set();
+  const targetPeers = new Set<any>();
   for (const rawPid of [...(Array.isArray(presentPeers) ? presentPeers : []), ...(Array.isArray(resolvedPeerIds) ? resolvedPeerIds : [])]) {
     const pid = resolveCanonicalPeer(safeLedger, rawPid);
     if (pid && pid !== 'user') targetPeers.add(pid);
@@ -654,7 +654,7 @@ export function expandHydeLiteCues({
 
   scoredCues.sort((a, b) => b.score - a.score);
   const out = [];
-  const seen = new Set();
+  const seen = new Set<any>();
   for (const c of scoredCues) {
     if (out.length >= Math.max(0, maxCues)) break;
     const key = c.text.toLowerCase();
@@ -680,7 +680,7 @@ export function buildContextualizedQuery({
   presentPeers = [],
   maxPrevChars = 240,
   includeHydeCues = true,
-} = {}) {
+}: Record<string, any> = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
   const primaryText = stripRecentNoiseForQuery(latestUserText);
   const primaryLower = primaryText.toLowerCase();
@@ -704,7 +704,7 @@ export function buildContextualizedQuery({
     .map(s => (s.length > maxPrevChars ? s.slice(-maxPrevChars) : s));
 
   const canonicalPresent = [];
-  const seenPresent = new Set();
+  const seenPresent = new Set<any>();
   const rawPresent = Array.isArray(presentPeers) && presentPeers.length > 0
     ? presentPeers
     : (Array.isArray(safeLedger.worldState?.sceneState?.presentPeers) ? safeLedger.worldState.sceneState.presentPeers : []);
@@ -724,7 +724,7 @@ export function buildContextualizedQuery({
     }
   };
   const recentCombinedLower = prevSnippets.join(' ').toLowerCase();
-  const allActivePeers = Object.values(safeLedger.peers || {}).filter(p => p && typeof p === 'object' && p.status !== 'merged');
+  const allActivePeers = (Object.values(safeLedger.peers || {}) as any[]).filter(p => p && typeof p === 'object' && p.status !== 'merged');
 
   for (const p of allActivePeers) {
     const terms = [p.name, ...(Array.isArray(p.aliases) ? p.aliases : [])]
@@ -770,7 +770,7 @@ export function buildContextualizedQuery({
     : [];
 
   // Build weighted term map (primary 1.0, recent floor 0.4, entity/location 0.3, hyde cues 0.35)
-  const weightedTerms = new Map();
+  const weightedTerms = new Map<any, any>();
   const entityNames = collectLedgerEntityNames(safeLedger);
   const addWeightedText = (txt, weight) => {
     if (!txt || weight <= 0) return;
@@ -819,7 +819,7 @@ export function buildContextualizedQuery({
  * + ACT-R Activation & Flashbulb Salience + Reciprocal Rank Fusion (RRF)
  * + Temporal Protection + Carbonell & Goldstein MMR + Recent Spine Guarantee.
  */
-export function hybridLocalRetrieveObservations(queryText, ledger, options = {}) {
+export function hybridLocalRetrieveObservations(queryText, ledger, options: Record<string, any> = {}) {
   if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.observations) || ledger.observations.length === 0) {
     return [];
   }
@@ -866,7 +866,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   const temporal = detectTemporalCue(effectiveQueryText);
   const entityNames = collectLedgerEntityNames(ledger);
   const queryLower = effectiveQueryText.toLowerCase();
-  const queryTermWeights = new Map();
+  const queryTermWeights = new Map<any, any>();
   if (contextual && contextual.weightedTerms.size > 0) {
     for (const [term, w] of contextual.weightedTerms.entries()) {
       queryTermWeights.set(term, w);
@@ -894,7 +894,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   const defaultFloorBase = Math.max(archivedFloor >= 0 ? archivedFloor : 0, maxObsFloor);
   const currentFloor = toFiniteNumber(safeOpts.currentFloor, defaultFloorBase + 1);
 
-  const presentPeerSet = new Set();
+  const presentPeerSet = new Set<any>();
   if (
     safeOpts.presentPeers &&
     typeof safeOpts.presentPeers !== 'string' &&
@@ -907,7 +907,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   }
 
   // 1. Tokenize candidate observations and compute corpus DF / avgdl for BM25
-  const queryEntityNames = new Set();
+  const queryEntityNames = new Set<any>();
   for (const ent of entityNames) {
     if (queryTermWeights.has(ent)) queryEntityNames.add(ent);
   }
@@ -915,7 +915,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
   const docTokenSets = new Array(N);
   const docLengths = new Array(N);
   const docPeers = new Array(N);
-  const docFreq = new Map();
+  const docFreq = new Map<any, any>();
   let totalDl = 0;
 
   for (let i = 0; i < N; i++) {
@@ -923,7 +923,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
     const knownPeers = [];
     const peerNames = [];
     const rawKnownBy = Array.isArray(obs.knownBy) ? obs.knownBy : [];
-    const seenPeers = new Set();
+    const seenPeers = new Set<any>();
 
     for (const rawPid of rawKnownBy) {
       const pid = resolveCanonicalPeer(ledger, rawPid);
@@ -996,10 +996,10 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
 
   if (sumLex > 0 && N > 1) {
     const rareDfCap = Math.max(3, Math.ceil(N * 0.25));
-    const rarePostings = new Map();
-    const peerPostings = new Map();
-    const entityPostings = new Map();
-    const obsIdToIdx = new Map();
+    const rarePostings = new Map<any, any>();
+    const peerPostings = new Map<any, any>();
+    const entityPostings = new Map<any, any>();
+    const obsIdToIdx = new Map<any, any>();
 
     // Pre-build world entity lookup for legacy observations without persisted entityIds
     const worldEntityMatchers = [];
@@ -1040,7 +1040,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
         list.push(i);
       }
       // HippoRAG 2 bipartite entity-event links (persisted entityIds + legacy world entity fallback)
-      const entKeys = new Set();
+      const entKeys = new Set<any>();
       if (Array.isArray(obs?.entityIds)) {
         for (const eid of obs.entityIds) {
           if (typeof eid === 'string' && eid.trim()) entKeys.add(eid.trim());
@@ -1200,7 +1200,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
     [lexRankedIds.map(x => String(x.idx)), graphRankedIds.map(x => String(x.idx))],
     { k: 30, weights: [1.0, 0.7] },
   );
-  const rrfByIdx = new Map();
+  const rrfByIdx = new Map<any, any>();
   let maxRrf = 0;
   for (const r of rrfFused) {
     const idxNum = Number(r.id);
@@ -1293,7 +1293,7 @@ export function hybridLocalRetrieveObservations(queryText, ledger, options = {})
 
   // 5. Protected Temporal Slots + Carbonell & Goldstein MMR Greedy Selection
   const selected = [];
-  const selectedIdx = new Set();
+  const selectedIdx = new Set<any>();
 
   if (temporal.hasTemporalCue && temporalProtectedSlots > 0) {
     const temporalQuota = Math.min(temporalProtectedSlots, topK);

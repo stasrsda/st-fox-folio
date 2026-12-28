@@ -41,7 +41,7 @@ function extractOpeningSignature(text) {
  *   diagnostics: { microExprHits: string[], repeatedPhrases: string[], repeatedOpenings: string[] }
  * }}
  */
-export function detectRecentRepetition(recentFloors = [], options = {}) {
+export function detectRecentRepetition(recentFloors: any[] = [], options: Record<string, any> = {}) {
   const windowFloors = Number.isFinite(Number(options?.windowFloors))
     ? Math.max(3, Math.min(10, Math.floor(Number(options.windowFloors))))
     : 6;
@@ -62,7 +62,7 @@ export function detectRecentRepetition(recentFloors = [], options = {}) {
   if (aiFloors.length < minFloorHits) return empty;
 
   // 1. Micro-expression / physiological cliché cluster across distinct floors
-  const microFloorCount = new Map();
+  const microFloorCount = new Map<any, any>();
   let totalMicroFloors = 0;
   for (const row of aiFloors) {
     let floorHadMicro = false;
@@ -86,7 +86,7 @@ export function detectRecentRepetition(recentFloors = [], options = {}) {
     .map(([phrase, cnt]) => `${phrase}(${cnt}楼)`);
 
   // 2. Repeated opening signatures across consecutive AI floors
-  const openingCount = new Map();
+  const openingCount = new Map<any, any>();
   for (const row of aiFloors) {
     const sig = extractOpeningSignature(row.text);
     if (!sig) continue;
@@ -99,9 +99,9 @@ export function detectRecentRepetition(recentFloors = [], options = {}) {
     .map(([sig, cnt]) => `${sig}…(${cnt}楼)`);
 
   // 3. Repeated 4-7 char CJK phrases appearing in >= minFloorHits distinct AI floors
-  const phraseFloors = new Map();
+  const phraseFloors = new Map<any, any>();
   for (const row of aiFloors) {
-    const seenInFloor = new Set();
+    const seenInFloor = new Set<any>();
     const runs = row.text.match(/[\u4e00-\u9fff]{4,}/g) || [];
     for (const run of runs) {
       if (run.length <= 7) {

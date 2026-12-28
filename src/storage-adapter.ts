@@ -151,8 +151,8 @@ function idbRequestToPromise(req) {
 }
 
 function createMemoryBackedStores() {
-  const ledgers = new Map();
-  const templates = new Map();
+  const ledgers = new Map<any, any>();
+  const templates = new Map<any, any>();
   return {
     async getLedger(key) {
       return ledgers.has(key) ? cloneValue(ledgers.get(key)) : undefined;
@@ -185,7 +185,7 @@ function createNativeIdbBackend() {
       try {
         const req = globalThis.indexedDB.open(IDB_NAME, IDB_VERSION);
         req.onupgradeneeded = event => {
-          const db = event.target.result;
+          const db = (event.target as IDBOpenDBRequest).result;
           if (!db.objectStoreNames.contains(LEDGER_STORE)) {
             db.createObjectStore(LEDGER_STORE);
           }
@@ -220,7 +220,7 @@ function createNativeIdbBackend() {
     try {
       const tx = db.transaction(storeName, mode);
       const txDone = mode === 'readwrite'
-        ? new Promise((resolve, reject) => {
+        ? new Promise<void>((resolve, reject) => {
           tx.oncomplete = () => resolve();
           tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
           tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
@@ -239,7 +239,7 @@ function createNativeIdbBackend() {
     }
   }
 
-  const fallbackKeys = new Set();
+  const fallbackKeys = new Set<any>();
 
   return {
     getLedger(key) {
@@ -269,7 +269,7 @@ function createNativeIdbBackend() {
             try {
               const slim = { ...value, embeddingIndex: {} };
               const tx = db.transaction(LEDGER_STORE, 'readwrite');
-              const done = new Promise((resolve, reject) => {
+              const done = new Promise<void>((resolve, reject) => {
                 tx.oncomplete = () => resolve();
                 tx.onerror = () => reject(tx.error || new Error('IDB retry failed'));
                 tx.onabort = () => reject(tx.error || new Error('IDB retry aborted'));
@@ -318,7 +318,7 @@ function resolveStoreBackend(customIdb) {
   if (!customIdb) {
     return createNativeIdbBackend();
   }
-  const templateFallback = new Map();
+  const templateFallback = new Map<any, any>();
   return {
     async getLedger(key) {
       return customIdb.get(key);
@@ -377,14 +377,14 @@ export function createStorageAdapter({
   fetchImpl = undefined,
   getRequestHeaders = null,
   debounceMs = DEFAULT_DEBOUNCE_MS,
-} = {}) {
+}: Record<string, any> = {}) {
   const store = resolveStoreBackend(idb);
   const fetchFn = fetchImpl !== undefined
     ? fetchImpl
     : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
-  const pendingTimers = new Map();
+  const pendingTimers = new Map<any, any>();
 
-  function buildHeaders(extra = {}) {
+  function buildHeaders(extra: Record<string, any> = {}) {
     const base = typeof getRequestHeaders === 'function' ? (getRequestHeaders() || {}) : {};
     return { ...base, ...extra };
   }
@@ -551,7 +551,7 @@ export function createStorageAdapter({
    * pointer to `chatMetadata.arc_ledger_ref`, and syncs UTF-8 Base64 JSON to
    * `/api/files/upload` (immediately or debounced).
    */
-  async function saveLedger(ledger, { chatMetadata = null, currentChatId = undefined, immediate = false } = {}) {
+  async function saveLedger(ledger, { chatMetadata = null, currentChatId = undefined, immediate = false }: Record<string, any> = {}) {
     if (!isPlainObject(ledger)) {
       throw new Error('saveLedger requires a valid ledger object');
     }

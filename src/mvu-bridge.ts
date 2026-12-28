@@ -103,7 +103,7 @@ export function extractMvuFromCharacterScripts(characterCard, maxDigestChars = 3
   if (scripts.length === 0) return empty;
 
   let detected = false;
-  const keySet = new Set();
+  const keySet = new Set<any>();
   const digestParts = [];
   let digestLen = 0;
 
@@ -148,7 +148,7 @@ export function extractMvuFromCharacterScripts(characterCard, maxDigestChars = 3
  * World Info [InitVar], character card 酒馆助手角色脚本栏, and <UpdateVariable>)
  * to detect whether the active card/chat uses MVU.
  */
-export async function detectMVUEnvironment({ chat = [], chatMetadata = {}, worldInfoEntries = [], characterCard = null, globalScope = globalThis } = {}) {
+export async function detectMVUEnvironment({ chat = [], chatMetadata = {}, worldInfoEntries = [], characterCard = null, globalScope = globalThis }: Record<string, any> = {}) {
   let latestStatData = null;
   let source = null;
 
@@ -245,12 +245,12 @@ export async function detectMVUEnvironment({ chat = [], chatMetadata = {}, world
  * Strips invalid paths so broken bindings never pollute the state table.
  */
 export function validateMvuBindings(proposedBindings, statDataSample) {
-  const valid = {};
+  const valid: Record<string, any> = {};
   const rejected = [];
   if (!proposedBindings || typeof proposedBindings !== 'object' || !statDataSample) {
     return { valid, rejected };
   }
-  for (const [colKey, jsonPath] of Object.entries(proposedBindings)) {
+  for (const [colKey, jsonPath] of (Object.entries(proposedBindings) as [string, any][])) {
     const res = resolveJsonPath(statDataSample, jsonPath);
     if (res.exists) {
       valid[colKey] = jsonPath;

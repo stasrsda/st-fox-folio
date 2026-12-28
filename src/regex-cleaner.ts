@@ -57,7 +57,7 @@ const HAS_ZH_TAG_RE = /<(?:ta|tw)_zh\b[^>]*>/i;
  */
 export function stripTransAmAndMetaMarkup(input) {
   let text = typeof input === 'string' ? input : String(input ?? '');
-  const stripped = new Set();
+  const stripped = new Set<any>();
   if (!text) return { text: '', strippedTags: [] };
 
   // 1. Restore distorted HTML-escaped / fullwidth TRANS-AM tags so rules match cleanly
@@ -96,7 +96,7 @@ export function stripTransAmAndMetaMarkup(input) {
  * @param {string} input
  * @returns {string}
  */
-export function stripLeakedMarkupTags(input, options = {}) {
+export function stripLeakedMarkupTags(input, options: Record<string, any> = {}) {
   if (typeof input !== 'string' || !input) return input || '';
   const hasCustom = Array.isArray(options?.customStripPatterns) && options.customStripPatterns.length > 0;
   const hasHost = options?.autoBorrowHostStripRegex !== false && Array.isArray(options?.hostStripScripts) && options.hostStripScripts.length > 0;
@@ -256,7 +256,7 @@ export function collectSafeHostStripScripts(ctx) {
   }
 
   const out = [];
-  const seen = new Set();
+  const seen = new Set<any>();
   for (const list of pools) {
     for (const script of list) {
       if (!script || typeof script !== 'object' || script.disabled === true) continue;
@@ -311,10 +311,10 @@ function stripWithPattern(input, regex) {
  * @param {string[]} [options.customStripPatterns]
  * @returns {{ text: string, usedNativeRegex: boolean, strippedTags: string[] }}
  */
-export function cleanFloorText(rawText, options = {}) {
+export function cleanFloorText(rawText, options: Record<string, any> = {}) {
   let text = typeof rawText === 'string' ? rawText : String(rawText ?? '');
   let usedNativeRegex = false;
-  const strippedSet = new Set();
+  const strippedSet = new Set<any>();
 
   const native = options?.nativeRegex;
   if (native && typeof native.getRegexedString === 'function' && native.regex_placement) {
@@ -422,7 +422,7 @@ export function cleanFloorText(rawText, options = {}) {
  * @param {object} [options]
  * @returns {Array<{ floor: number, name: string, isUser: boolean, text: string, rawLength: number }>}
  */
-export function cleanChatRange(chat, startFloor, endFloor, options = {}) {
+export function cleanChatRange(chat, startFloor, endFloor, options: Record<string, any> = {}) {
   if (!Array.isArray(chat) || chat.length === 0) return [];
 
   const maxFloor = chat.length - 1;

@@ -74,7 +74,7 @@ function isSessionTokenStale(ledger, expectedSessionToken) {
 function resolveCanonicalPeerId(ledger, peerId) {
   if (!peerId || typeof peerId !== 'string') return peerId;
   let cur = peerId;
-  const visited = new Set();
+  const visited = new Set<any>();
   while (ledger?.peers?.[cur]?.status === 'merged' && ledger.peers[cur].mergedInto) {
     if (visited.has(cur)) break;
     visited.add(cur);
@@ -116,7 +116,7 @@ async function invokeAuditedLLM({
   signal,
   expectedSessionToken,
   ledger,
-}) {
+}: Record<string, any>) {
   if (isSessionTokenStale(ledger, expectedSessionToken)) {
     return { stale: true };
   }
@@ -156,7 +156,7 @@ async function invokeAuditedLLM({
 
 function verifyObservationQuotes(obs, floorItem, floorSentenceMap, perFloorItemsByUid) {
   const verifiedQuotes = [];
-  const seenKeys = new Set();
+  const seenKeys = new Set<any>();
 
   const pushUniqueQuote = (q) => {
     const norm = normalizeTextForCompare(q.text);
@@ -263,7 +263,7 @@ function normalizeFloorDraft(rawDelta, floorItem, floorSentenceMap, perFloorItem
     ? safe.observations
     : (Array.isArray(safe.observations_add) ? safe.observations_add : []);
 
-  const seenFloorFacts = new Set();
+  const seenFloorFacts = new Set<any>();
   const observations = [];
   for (const o of rawObs) {
     if (!o || typeof o !== 'object') continue;
@@ -286,7 +286,7 @@ function normalizeFloorDraft(rawDelta, floorItem, floorSentenceMap, perFloorItem
     });
   }
 
-  const draft = {
+  const draft: Record<string, any> = {
     frame,
     peerSignals: Array.isArray(safe.peerSignals)
       ? deepClone(safe.peerSignals)
@@ -321,7 +321,7 @@ async function consultDecisionRouter({
   presentPeers,
   isBackfill,
   signal,
-}) {
+}: Record<string, any>) {
   if (
     !decisionRouter ||
     typeof decisionRouter.isEnabled !== 'function' ||
@@ -370,7 +370,7 @@ async function consultDecisionRouter({
   return { proceed: true, draft: enforceNonPresentGuard(audited) };
 }
 
-export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksEnabled = false, hasPendingVoice = false } = {}) {
+export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksEnabled = false, hasPendingVoice = false }: Record<string, any> = {}) {
   const lines = [
     '你是角色扮演记忆系统的「异步观察员 (Observer)」。请严格基于给定的已清洗楼层文本提取客观事实增量，仅输出合法 JSON，严禁输出文学描写、抒情套话或多余解释。',
     '核心规则：',
@@ -399,7 +399,7 @@ export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksE
 function selectRelevantWorldbookEntriesForBatch(worldInfoEntries, annotatedText, ledger, maxChars = 48000) {
   if (!Array.isArray(worldInfoEntries) || worldInfoEntries.length === 0) return '';
   const textLower = String(annotatedText || '').toLowerCase();
-  const presentPeerTerms = new Set();
+  const presentPeerTerms = new Set<any>();
   const presentIds = Array.isArray(ledger?.worldState?.sceneState?.presentPeers)
     ? ledger.worldState.sceneState.presentPeers
     : [];
@@ -464,14 +464,14 @@ function selectRelevantWorldbookEntriesForBatch(worldInfoEntries, annotatedText,
 
 const MAX_OBSERVER_KNOWN_PEERS = 40;
 
-function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasByFloor, worldInfoEntries = [], progressClocksEnabled = false, pendingVoiceQuotes = [] }) {
+function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasByFloor, worldInfoEntries = [], progressClocksEnabled = false, pendingVoiceQuotes = [] }: Record<string, any>) {
   const presentSet = new Set(
     Array.isArray(ledger?.worldState?.sceneState?.presentPeers)
       ? ledger.worldState.sceneState.presentPeers
       : [],
   );
   const textLower = String(annotatedText || '').toLowerCase();
-  const userRelLabelByPeer = new Map();
+  const userRelLabelByPeer = new Map<any, any>();
   for (const r of Array.isArray(ledger?.relations) ? ledger.relations : []) {
     if (!r || typeof r !== 'object') continue;
     const trimmedLabel = typeof r.label === 'string' ? r.label.trim() : '';
@@ -483,7 +483,7 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
     }
   }
 
-  const allActivePeers = Object.values(ledger?.peers || {})
+  const allActivePeers = (Object.values(ledger?.peers || {}) as any[])
     .filter(p => p && p.status !== 'merged');
 
   const scorePeerPriority = (p) => {
@@ -502,7 +502,7 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
     .map(p => ({ p, rank: scorePeerPriority(p), floor: Number.isFinite(p.lastSeenFloor) ? p.lastSeenFloor : -1 }))
     .sort((a, b) => (a.rank - b.rank) || (b.floor - a.floor))
     .slice(0, MAX_OBSERVER_KNOWN_PEERS)
-    .map(({ p }) => {
+    .map(({ p }: Record<string, any>) => {
       const roleStr = typeof p.role === 'string' ? p.role.trim() : '';
       const relLabel = userRelLabelByPeer.get(p.id) || '';
       return {
@@ -527,7 +527,7 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
     return (b?.updatedFloor ?? b?.sourceFloor ?? -1) - (a?.updatedFloor ?? a?.sourceFloor ?? -1);
   });
 
-  const customTableSchemas = Object.values(ledger?.customTables || {})
+  const customTableSchemas = (Object.values(ledger?.customTables || {}) as any[])
     .filter(t => t?.schema)
     .map(t => {
       const pkKey = t.schema.primaryKey;
@@ -595,8 +595,8 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
       }))
     : [];
 
-  const mvuContext = {};
-  const extractedStructuredBlocksByFloor = {};
+  const mvuContext: Record<string, any> = {};
+  const extractedStructuredBlocksByFloor: Record<string, any> = {};
   for (const item of batchItems) {
     if (mvuDeltasByFloor) {
       const delta = mvuDeltasByFloor instanceof Map
@@ -623,12 +623,12 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
   // A-MEM write-time memory evolution: 0ms local lookup of related active observations
   // so Observer can accurately emit supersedesObsIds and resolvesBeliefs with exact IDs.
   const relatedExistingObservations = [];
-  const seenRelatedIds = new Set();
+  const seenRelatedIds = new Set<any>();
   const pushRelatedObs = obs => {
     if (!obs || !obs.id || obs.supersededBy || seenRelatedIds.has(obs.id) || relatedExistingObservations.length >= 6) return;
     seenRelatedIds.add(obs.id);
     const bo = obs.beliefOverrides && typeof obs.beliefOverrides === 'object' && Object.keys(obs.beliefOverrides).length > 0
-      ? Object.fromEntries(Object.entries(obs.beliefOverrides).map(([k, v]) => [k, String(v?.content || '').slice(0, 60)]))
+      ? Object.fromEntries((Object.entries(obs.beliefOverrides) as [string, any][]).map(([k, v]) => [k, String(v?.content || '').slice(0, 60)]))
       : null;
     relatedExistingObservations.push({
       id: obs.id,
@@ -725,7 +725,7 @@ function validateObserverPayload(parsed) {
 }
 
 function resolveBatchFloorDeltas(parsed, batchFloors) {
-  const byFloor = new Map();
+  const byFloor = new Map<any, any>();
   if (Array.isArray(parsed?.floors)) {
     parsed.floors.forEach((entry, idx) => {
       if (!entry || typeof entry !== 'object') return;
@@ -820,7 +820,7 @@ function estimateObsSalienceForReflection(obs) {
 
 function compactObsForReflectorPrompt(obs) {
   if (!obs || typeof obs !== 'object') return null;
-  const out = {
+  const out: Record<string, any> = {
     id: obs.id,
     floor: obs.sourceFloor ?? 0,
     ...(obs.storyTime ? { storyTime: obs.storyTime } : {}),
@@ -892,7 +892,7 @@ function compactRelationForReflectorPrompt(rel) {
  * @param {string} peerId
  * @param {{ billingMode?: 'token'|'request', maxBackgroundObs?: number }} [options]
  */
-export function buildPerPeerVisibleInput(ledger, peerId, options = {}) {
+export function buildPerPeerVisibleInput(ledger, peerId, options: Record<string, any> = {}) {
   if (!ledger || !peerId) {
     return {
       peer: null,
@@ -1009,7 +1009,7 @@ export function buildPerPeerVisibleInput(ledger, peerId, options = {}) {
  * Evaluates whether a single peer has accumulated enough new salient events since its own
  * `lastReflectedFloor` to warrant a physically isolated Reflector LLM call under the given billingMode.
  */
-export function evaluatePeerReflectionNeed(ledger, peerId, options = {}) {
+export function evaluatePeerReflectionNeed(ledger, peerId, options: Record<string, any> = {}) {
   const profile = resolveReflectorBillingProfile(options?.billingMode);
   const salienceThreshold = Number.isFinite(Number(options?.salienceThreshold))
     ? Number(options.salienceThreshold)
@@ -1108,7 +1108,7 @@ export async function runObserverBatch({
   worldInfoEntries = [],
   progressClocksEnabled = false,
   signal,
-} = {}) {
+}: Record<string, any> = {}) {
   const result = {
     processedFloors: [],
     skippedBySafety: [],
@@ -1266,7 +1266,7 @@ export async function runObserverBatch({
       const rawFloorDelta = deltaByFloor.get(floorNum) || { frame: 'present', observations: [] };
 
       const perFloorItemsByUid = new Map([[floorItem.branchUid, floorItem]]);
-      const perFloorSentenceMap = new Map();
+      const perFloorSentenceMap = new Map<any, any>();
       for (const [refId, entry] of sentenceMap.entries()) {
         if (entry.floor === floorNum) {
           perFloorSentenceMap.set(refId, entry);
@@ -1378,7 +1378,7 @@ export function buildReflectorSystemPrompt() {
  * - Blocks premature RLHF instant-forgiveness on `intensity === 'high'` open knots lacking evidence/reason
  * - Enforces `evidenceFloors.length >= 2` for newly proposed sharedHabits
  */
-export function validateAndSanitizePeerReflection(parsed, { visibleInput, existingRelations = [] } = {}) {
+export function validateAndSanitizePeerReflection(parsed, { visibleInput, existingRelations = [] }: Record<string, any> = {}) {
   if (!parsed || typeof parsed !== 'object') {
     return { status: 'no_new_anomaly', blockedReasons: ['invalid_object'] };
   }
@@ -1413,7 +1413,7 @@ export function validateAndSanitizePeerReflection(parsed, { visibleInput, existi
     }
   }
 
-  const existingRelByTarget = new Map();
+  const existingRelByTarget = new Map<any, any>();
   for (const rel of existingRelations) {
     if (rel?.toId) existingRelByTarget.set(rel.toId, rel);
   }
@@ -1443,7 +1443,7 @@ export function validateAndSanitizePeerReflection(parsed, { visibleInput, existi
       const prevRel = existingRelByTarget.get(nextRel.toId);
       // High-intensity knot anti-instant-forgiveness guard
       if (Array.isArray(nextRel.openKnots) && prevRel && Array.isArray(prevRel.openKnots)) {
-        const prevKnotById = new Map(prevRel.openKnots.filter(k => k?.id).map(k => [k.id, k]));
+        const prevKnotById = new Map<string, any>(prevRel.openKnots.filter(k => k?.id).map(k => [k.id, k]));
         const hasRealEvidence = validEvidenceIds.length > 0;
         const hasCounterCheck = typeof parsed.dialecticCheck?.counterCheck === 'string' && parsed.dialecticCheck.counterCheck.trim().length >= 4;
         nextRel.openKnots = nextRel.openKnots.filter(k => {
@@ -1517,7 +1517,7 @@ async function runEpochCompactionIfNeeded({
   expectedSessionToken,
   customEpochPrompt = '',
   signal,
-}) {
+}: Record<string, any>) {
   const budget = Number.isFinite(staticBudgetTokens) && staticBudgetTokens > 0
     ? staticBudgetTokens
     : DEFAULT_STATIC_BUDGET_TOKENS;
@@ -1617,7 +1617,7 @@ export async function runStandaloneEpochCompaction({
   customEpochPrompt = '',
   dormancyThreshold = 40,
   signal,
-} = {}) {
+}: Record<string, any> = {}) {
   if (isSessionTokenStale(ledger, expectedSessionToken)) {
     return { ran: false, stale: true, promotedPeers: [], dormantPeers: [] };
   }
@@ -1662,7 +1662,7 @@ export async function runStandaloneEpochCompaction({
 
   return {
     ran: Boolean(commitRes.applied),
-    ...(commitRes.createdEpochId ? { createdEpochId: commitRes.createdEpochId } : {}),
+    ...((commitRes as any).createdEpochId ? { createdEpochId: (commitRes as any).createdEpochId } : {}),
     consolidatedCount: consolidation.mergedCount,
     promotedPeers,
     dormantPeers,
@@ -1692,7 +1692,7 @@ export async function runDialecticReflector({
   customSystemPrompt = '',
   customEpochPrompt = '',
   signal,
-} = {}) {
+}: Record<string, any> = {}) {
   const emptyResult = {
     ran: false,
     noNewAnomalyPeers: [],
@@ -1709,7 +1709,7 @@ export async function runDialecticReflector({
   if (isSessionTokenStale(ledger, expectedSessionToken)) return emptyResult;
 
   const billingProfile = resolveReflectorBillingProfile(billingMode);
-  const activePeers = Object.values(ledger.peers || {}).filter(
+  const activePeers = (Object.values(ledger.peers || {}) as any[]).filter(
     p => p && p.id !== 'user' && p.status === 'active',
   );
 
@@ -1940,7 +1940,7 @@ export async function runDialecticReflector({
     skippedPeers,
     reflectedPeerIds,
     updatedRelations: relationUpdates.length,
-    ...(commitRes.createdEpochId ? { createdEpochId: commitRes.createdEpochId } : {}),
+    ...((commitRes as any).createdEpochId ? { createdEpochId: (commitRes as any).createdEpochId } : {}),
     consolidatedCount: consolidation.mergedCount,
     billingMode: billingProfile.id,
     blockedReasons,
@@ -1964,8 +1964,8 @@ export async function runKnotCleanupBatch({
   expectedSessionToken,
   signal,
   onProgress,
-} = {}) {
-  const summary = { ok: true, scanned: 0, resolved: 0, merged: 0, dropped: 0, kept: 0, errors: [] };
+}: Record<string, any> = {}) {
+  const summary: Record<string, any> = { ok: true, scanned: 0, resolved: 0, merged: 0, dropped: 0, kept: 0, errors: [] };
   if (!ledger || !Array.isArray(ledger.relations)) return summary;
   if (isSessionTokenStale(ledger, expectedSessionToken)) {
     return { ...summary, ok: false, stale: true };
@@ -2012,7 +2012,7 @@ export async function runKnotCleanupBatch({
     FOXFOLIO_ENVELOPE_RULE,
   ].join('\n');
 
-  const knotById = new Map();
+  const knotById = new Map<any, any>();
   for (const rel of ledger.relations) {
     for (const k of rel?.openKnots || []) {
       if (k?.id) knotById.set(k.id, { rel, knot: k });

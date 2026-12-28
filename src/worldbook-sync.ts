@@ -37,7 +37,7 @@ export function isManagedDynamicWorldbook(bookName) {
   return typeof bookName === 'string' && bookName.startsWith(ARC_WORLDBOOK_PREFIX);
 }
 
-export function buildDynamicWorldbookName({ charName = '角色', ledgerId = '', chatId = '' } = {}) {
+export function buildDynamicWorldbookName({ charName = '角色', ledgerId = '', chatId = '' }: Record<string, any> = {}) {
   const clean = s =>
     String(s || '')
       .trim()
@@ -59,7 +59,7 @@ function makeSTEntry({
   depth = 2,
   order = 100,
   role = 0, // 0 = system
-}) {
+}: Record<string, any>) {
   return {
     uid,
     key: Array.isArray(keys) ? keys : [],
@@ -131,7 +131,7 @@ function isPeerBoundTable(schema) {
 }
 
 function formatPeerTableSection(ledger, peerId, peerName) {
-  const tables = Object.values(ledger?.customTables || {});
+  const tables = (Object.values(ledger?.customTables || {}) as any[]);
   const blocks = [];
 
   for (const tbl of tables) {
@@ -366,7 +366,7 @@ function buildWorldEvolutionContent(ledger, userName) {
 
   // 3. Non-peer global custom tables (e.g. rumors, pacts, world events)
   const globalTableLines = [];
-  for (const tbl of Object.values(ledger.customTables || {})) {
+  for (const tbl of (Object.values(ledger.customTables || {}) as any[])) {
     const schema = tbl?.schema;
     if (!schema || isPeerBoundTable(schema) || !Array.isArray(tbl.rows) || tbl.rows.length === 0) continue;
     const cols = Array.isArray(schema.columns) ? schema.columns : [];
@@ -422,9 +422,9 @@ function buildWorldEvolutionContent(ledger, userName) {
 /**
  * Builds a complete SillyTavern World Info JSON object from the current ledger state.
  */
-export function buildDynamicWorldbookData(ledger, { userName = '主角', peerDepth = 2, worldDepth = 3 } = {}) {
+export function buildDynamicWorldbookData(ledger, { userName = '主角', peerDepth = 2, worldDepth = 3 }: Record<string, any> = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
-  const entries = {};
+  const entries: Record<string, any> = {};
   let uid = 0;
 
   // Entry 0: World-level evolution (constant)
@@ -442,7 +442,7 @@ export function buildDynamicWorldbookData(ledger, { userName = '主角', peerDep
   uid++;
 
   // Entries 1..N: One keyword-activated entry per non-merged peer
-  const peers = Object.values(safeLedger.peers || {})
+  const peers = (Object.values(safeLedger.peers || {}) as any[])
     .filter(p => p && typeof p === 'object' && p.status !== 'merged' && (p.name || p.id))
     .sort((a, b) => {
       const rank = t => (t === 'core' ? 0 : (t === 'recurring' ? 1 : 2));
@@ -450,7 +450,7 @@ export function buildDynamicWorldbookData(ledger, { userName = '主角', peerDep
     });
 
   for (const peer of peers) {
-    const keySet = new Set();
+    const keySet = new Set<any>();
     if (peer.name && String(peer.name).trim()) keySet.add(String(peer.name).trim());
     for (const alias of Array.isArray(peer.aliases) ? peer.aliases : []) {
       const clean = String(alias || '').trim();
@@ -487,7 +487,7 @@ export async function syncDynamicWorldbookToHost({
   userName = '主角',
   fetchImpl = globalThis.fetch,
   bindToChat = true,
-} = {}) {
+}: Record<string, any> = {}) {
   if (!ctx || !ledger) {
     return { synced: false, reason: 'missing_context_or_ledger' };
   }

@@ -54,18 +54,18 @@ export function buildRelationGraphView({
   hideTransientAndDormant = false,
   width = 860,
   height = 460,
-} = {}) {
+}: Record<string, any> = {}) {
   const peersObj = ledger?.peers || {};
   const relations = Array.isArray(ledger?.relations) ? ledger.relations : [];
   const factionsArr = Array.isArray(ledger?.worldState?.factions) ? ledger.worldState.factions : [];
-  const factionNameMap = new Map();
+  const factionNameMap = new Map<any, any>();
   for (const f of factionsArr) {
     if (f?.id) factionNameMap.set(f.id, f.name || f.id);
   }
 
   const resolvedUserName = String(userName || '').trim() || '主角';
   // Build node list: always include virtual 'user' node + all non-merged peers
-  const nodeMap = new Map();
+  const nodeMap = new Map<any, any>();
   nodeMap.set('user', {
     id: 'user',
     name: resolvedUserName,
@@ -89,7 +89,7 @@ export function buildRelationGraphView({
     return factionColorMap.get(key);
   };
 
-  for (const p of Object.values(peersObj)) {
+  for (const p of (Object.values(peersObj) as any[])) {
     if (!p || !p.id || p.id === 'user' || p.status === 'merged') continue;
     if (
       hideTransientAndDormant &&
@@ -141,7 +141,7 @@ export function buildRelationGraphView({
   const q = String(searchQuery || '').trim().toLowerCase();
 
   // Compute 1-hop neighbors of centerId
-  const directNeighborIds = new Set();
+  const directNeighborIds = new Set<any>();
   for (const r of relations) {
     if (r.fromId === centerId && r.toId && r.toId !== centerId) directNeighborIds.add(r.toId);
     if (r.toId === centerId && r.fromId && r.fromId !== centerId) directNeighborIds.add(r.fromId);
@@ -166,7 +166,7 @@ export function buildRelationGraphView({
   const rOuterX = Math.min(width * 0.44, 370);
   const rOuterY = Math.min(height * 0.44, 202);
 
-  const pos = new Map();
+  const pos = new Map<any, any>();
   pos.set(centerId, { x: cx, y: cy, ring: 0 });
 
   effectiveInner.forEach((n, i) => {
@@ -199,7 +199,7 @@ export function buildRelationGraphView({
   };
 
   // Merge bidirectional / duplicate edges between the same pair {A, B} into ONE single clean line
-  const pairMap = new Map();
+  const pairMap = new Map<any, any>();
   for (const r of relations) {
     if (!r || !r.fromId || !r.toId || r.fromId === r.toId) continue;
     if (!pos.has(r.fromId) || !pos.has(r.toId)) continue;

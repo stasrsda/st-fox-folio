@@ -50,7 +50,7 @@ function escapeRegExp(str) {
  * Deterministic 0ms heuristic prior for common block signatures.
  * Returns null when uncertain so AI or user can classify.
  */
-export function inferHeuristicBlockRole(sig = {}) {
+export function inferHeuristicBlockRole(sig: Record<string, any> = {}) {
   const kind = String(sig.kind || '').trim();
   const match = String(sig.match || '').trim();
   const sample = String(sig.sample || '').trim();
@@ -87,12 +87,12 @@ export function inferHeuristicBlockRole(sig = {}) {
  * @param {{ maxBlocks?: number }} [options]
  * @returns {Array<{ key: string, kind: 'details'|'tag'|'html'|'img'|'fence', match: string, count: number, sample: string, suggestedRole: string|null }>}
  */
-export function scanMarkupBlocks(inputs = [], { maxBlocks = 30 } = {}) {
+export function scanMarkupBlocks(inputs: any[] = [], { maxBlocks = 30 }: Record<string, any> = {}) {
   const texts = (Array.isArray(inputs) ? inputs : [inputs])
     .map(item => (typeof item === 'string' ? item : String(item?.rawText ?? item?.mes ?? item?.text ?? '')))
     .filter(Boolean);
 
-  const found = new Map();
+  const found = new Map<any, any>();
   const record = (kind, match, sampleText) => {
     const cleanMatch = String(match || '').trim();
     if (!cleanMatch) return;
@@ -175,12 +175,12 @@ export function scanMarkupBlocks(inputs = [], { maxBlocks = 30 } = {}) {
  * @param {Array<{ key: string, kind: string, match: string, role: string }>} rules
  * @returns {{ text: string, meta: string[], statePanels: string[], innerBlocks: string[], appliedRules: string[] }}
  */
-export function applyBlockRulesToText(rawText, rules = []) {
+export function applyBlockRulesToText(rawText, rules: any[] = []) {
   let text = typeof rawText === 'string' ? rawText : String(rawText ?? '');
   const meta = [];
   const statePanels = [];
   const innerBlocks = [];
-  const appliedSet = new Set();
+  const appliedSet = new Set<any>();
 
   if (!text || !Array.isArray(rules) || rules.length === 0) {
     return { text, meta, statePanels, innerBlocks, appliedRules: [] };
@@ -256,8 +256,8 @@ export function applyBlockRulesToText(rawText, rules = []) {
 /**
  * Merges newly classified rules into existing `ledger.blockRules`, respecting `userLocked: true`.
  */
-export function mergeBlockRules(existingRules = [], incomingRules = []) {
-  const byKey = new Map();
+export function mergeBlockRules(existingRules: any[] = [], incomingRules: any[] = []) {
+  const byKey = new Map<any, any>();
   for (const r of Array.isArray(existingRules) ? existingRules : []) {
     if (r && r.key && BLOCK_ROLES.includes(r.role)) {
       byKey.set(r.key, { ...r });
@@ -288,7 +288,7 @@ export async function classifyScannedBlocks({
   existingRules = [],
   apiConfig = null,
   signal = null,
-} = {}) {
+}: Record<string, any> = {}) {
   const existingByKey = new Map((Array.isArray(existingRules) ? existingRules : []).map(r => [r.key, r]));
   const heuristicResolved = [];
   const needLlm = [];

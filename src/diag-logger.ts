@@ -27,7 +27,7 @@ function maskSecretValue(val) {
  * Recursively clones an object while redacting any API keys / secrets / tokens
  * and capping oversized strings so the exported bundle stays safe and compact.
  */
-export function redactSensitiveData(value, { maxStringLen = 600, depth = 0 } = {}) {
+export function redactSensitiveData(value, { maxStringLen = 600, depth = 0 }: Record<string, any> = {}) {
   if (depth > 8) return '[MaxDepth]';
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
@@ -43,8 +43,8 @@ export function redactSensitiveData(value, { maxStringLen = 600, depth = 0 } = {
     return value.slice(0, 80).map(item => redactSensitiveData(item, { maxStringLen, depth: depth + 1 }));
   }
   if (typeof value === 'object') {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
+    const out: Record<string, any> = {};
+    for (const [k, v] of (Object.entries(value) as [string, any][])) {
       if (SECRET_KEY_RE.test(k)) {
         out[k] = typeof v === 'string' ? maskSecretValue(v) : (v ? '***REDACTED***' : '');
       } else {
@@ -60,7 +60,7 @@ export function createDiagnosticLogger({
   storageKey = DEFAULT_STORAGE_KEY,
   maxEvents = DEFAULT_MAX_EVENTS,
   storage = null,
-} = {}) {
+}: Record<string, any> = {}) {
   const getStorage = () => {
     if (storage) return storage;
     try {
@@ -127,8 +127,8 @@ export function createDiagnosticLogger({
 
   loadFromStorage();
 
-  function log(category, event, data = null, { level = 'info' } = {}) {
-    const entry = {
+  function log(category, event, data = null, { level = 'info' }: Record<string, any> = {}) {
+    const entry: Record<string, any> = {
       t: new Date().toISOString(),
       lvl: level,
       cat: String(category || 'sys'),
@@ -204,11 +204,11 @@ export function createDiagnosticLogger({
     traceLog = [],
     visibleErrors = [],
     env = null,
-  } = {}) {
+  }: Record<string, any> = {}) {
     const peersObj = ledger?.peers || {};
-    const peersList = Object.values(peersObj).filter(Boolean);
+    const peersList = (Object.values(peersObj) as any[]).filter(Boolean);
     const tablesObj = ledger?.customTables || {};
-    const tableSummary = Object.entries(tablesObj).map(([tid, tbl]) => ({
+    const tableSummary = (Object.entries(tablesObj) as [string, any][]).map(([tid, tbl]) => ({
       tableId: tid,
       name: tbl?.schema?.name || tid,
       colCount: Array.isArray(tbl?.schema?.columns) ? tbl.schema.columns.length : 0,

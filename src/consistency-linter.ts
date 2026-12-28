@@ -17,7 +17,7 @@ function resolveCanonicalPeerId(peers, rawPeerId) {
   if (trimmed === 'user') return 'user';
   if (!peers || typeof peers !== 'object') return trimmed;
   let cur = trimmed;
-  const visited = new Set();
+  const visited = new Set<any>();
   while (
     Object.prototype.hasOwnProperty.call(peers, cur) &&
     peers[cur]?.status === 'merged' &&
@@ -51,7 +51,7 @@ function mentionsNameOrAlias(textLower, entity) {
 
 function toArray(val) {
   if (Array.isArray(val)) return val;
-  if (val && typeof val === 'object') return Object.values(val);
+  if (val && typeof val === 'object') return (Object.values(val) as any[]);
   return [];
 }
 
@@ -65,7 +65,7 @@ function toArray(val) {
  * @param {number} [params.maxWarnings=3]
  * @returns {Array<{ kind: 'deceased_mention'|'location_mismatch'|'item_holder_conflict'|'overdue_promise', severity: 'high'|'medium', message: string, entityIds: string[] }>}
  */
-export function runConsistencyLinter(params = {}) {
+export function runConsistencyLinter(params: Record<string, any> = {}) {
   const safeParams = params && typeof params === 'object' ? params : {};
   const {
     ledger = {},
@@ -84,7 +84,7 @@ export function runConsistencyLinter(params = {}) {
   const sceneState = worldState.sceneState && typeof worldState.sceneState === 'object' ? worldState.sceneState : {};
 
   // Build canonical present peer set (exclude 'user' so solo scenes don't trigger off-scene NPC alerts)
-  const presentSet = new Set();
+  const presentSet = new Set<any>();
   if (Array.isArray(sceneState.presentPeers)) {
     for (const rawPid of sceneState.presentPeers) {
       const canonical = resolveCanonicalPeerId(peersMap, rawPid);
@@ -98,8 +98,8 @@ export function runConsistencyLinter(params = {}) {
 
   // Collect non-merged peers once and build name/alias -> canonical id lookup for item holders
   const activePeers = [];
-  const peerIdByNameLower = new Map();
-  for (const [key, peer] of Object.entries(peersMap)) {
+  const peerIdByNameLower = new Map<any, any>();
+  for (const [key, peer] of (Object.entries(peersMap) as [string, any][])) {
     if (!peer || typeof peer !== 'object' || peer.status === 'merged') continue;
     const pid = (typeof peer.id === 'string' && peer.id.trim()) ? peer.id.trim() : key;
     activePeers.push({ pid, peer });
@@ -138,7 +138,7 @@ export function runConsistencyLinter(params = {}) {
   const sceneLocation = typeof sceneState.location === 'string' ? sceneState.location.trim() : '';
   if (sceneLocation && textLower) {
     const sceneLocLower = sceneLocation.toLowerCase();
-    const locNameById = new Map();
+    const locNameById = new Map<any, any>();
     for (const loc of toArray(worldState.locations)) {
       if (!loc || typeof loc !== 'object') continue;
       const locId = typeof loc.id === 'string' ? loc.id.trim() : '';
@@ -253,7 +253,7 @@ export function runConsistencyLinter(params = {}) {
   warnings.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
 
   // Deduplicate by kind + entityIds and slice to maxWarnings
-  const seen = new Set();
+  const seen = new Set<any>();
   const deduped = [];
   for (const w of warnings) {
     const key = `${w.kind}::${w.entityIds.join(',')}`;
@@ -276,7 +276,7 @@ const ITEM_REPAIR_CTX_RE = /修补|修复|寻回|找回|重铸|遗失|已经毁|
  * @param {{ ledger?: object, replyText?: string, currentFloor?: number }} params
  * @returns {Array<{ kind: string, severity: 'high'|'medium', message: string, entityIds: string[] }>}
  */
-export function lintGeneratedReply({ ledger = {}, replyText = '' } = {}) {
+export function lintGeneratedReply({ ledger = {}, replyText = '' }: Record<string, any> = {}) {
   const text = String(replyText || '').trim();
   if (!text || !ledger || typeof ledger !== 'object') return [];
   const textLower = text.toLowerCase();
@@ -285,7 +285,7 @@ export function lintGeneratedReply({ ledger = {}, replyText = '' } = {}) {
   const alerts = [];
 
   // 1. Deceased peer speaking or taking direct live action in the reply
-  for (const [key, peer] of Object.entries(peersMap)) {
+  for (const [key, peer] of (Object.entries(peersMap) as [string, any][])) {
     if (!peer || typeof peer !== 'object' || peer.status !== 'deceased') continue;
     const pid = peer.id || key;
     const displayName = String(peer.name || '').trim();

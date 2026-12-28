@@ -39,7 +39,7 @@ function defaultEstimateTokens(text) {
  *   uncoveredArchivedFloors: number[],
  * }}
  */
-export function computeContextPlan(input = {}) {
+export function computeContextPlan(input: Record<string, any> = {}) {
   const chatLength = toSafeInt(input.chatLength, 0, 0);
   const lastArchivedFloor = toSafeInt(input.lastArchivedFloor, -1, -1);
   const recentWindow = toSafeInt(input.recentWindow, 12, 0, 200);
@@ -123,7 +123,7 @@ export function computeContextPlan(input = {}) {
  * @param {object} ledger
  * @param {object} [options]
  */
-export function computeLedgerContextPlan(ledger, options = {}) {
+export function computeLedgerContextPlan(ledger, options: Record<string, any> = {}) {
   const safeLedger = ledger && typeof ledger === 'object' ? ledger : {};
   const snapshot = safeLedger.staticPrefixSnapshot || null;
   const lastArchivedFloor = toSafeInt(safeLedger.lastArchivedFloor, -1, -1);
