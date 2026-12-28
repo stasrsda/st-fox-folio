@@ -6,6 +6,8 @@
  * 3. Event catalog exceeds Retriever LLM context window (Epoch + local pre-cropping).
  */
 
+import { isRecordAuthorizedForCurrentScene } from './epistemic-policy.js';
+
 export function estimateTokens(text) {
   if (!text) return 0;
   const s = String(text);
@@ -616,6 +618,7 @@ export function expandHydeLiteCues({
 
   for (const th of Array.isArray(safeLedger.threads) ? safeLedger.threads : []) {
     if (!th || (th.status !== 'armed' && th.status !== 'open')) continue;
+    if (!isRecordAuthorizedForCurrentScene(safeLedger, th, { presentPeers })) continue;
     const involved = Array.isArray(th.involvedPeers)
       ? th.involvedPeers.map(p => resolveCanonicalPeer(safeLedger, p))
       : [];

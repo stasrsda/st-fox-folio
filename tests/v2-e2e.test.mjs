@@ -691,13 +691,13 @@ test('E2E 3: Multi-NPC epistemic isolation — A<->B secret never leaks into C R
     'p_lin Reflector prompt should still receive public floor observation',
   );
 
-  // 2. Run Mode 2 recall via controller.onGenerateInterceptor
+  // 2. Run Mode 2 recall via controller.onGenerateInterceptor (co-present p_su + p_lin -> R1 strict intersection drops p_su-only private_to_subset secret)
   await controller.onGenerateInterceptor(ctx.chat, 32000, () => {}, 'normal');
   assert.ok(subagentPromptCaptured.includes('林掌柜'));
   const dynamicPrompt = prompts.get('arc_ledger_dynamic')?.value || '';
   assert.ok(
-    dynamicPrompt.includes('⚠️') && dynamicPrompt.includes('林掌柜') && dynamicPrompt.includes('处于该信息之外'),
-    `Expected inline ⚠️ positive epistemic guardrail naming 林掌柜 in @D1, got:\n${dynamicPrompt}`,
+    !dynamicPrompt.includes('青铜剑匣夹层'),
+    `Co-present shared @D1 must not leak p_su-only private_to_subset secret while 林掌柜 is present, got:\n${dynamicPrompt}`,
   );
   assert.ok(!dynamicPrompt.includes('禁止提前获知'), 'Must not contain pink-elephant prohibition wording');
   assert.ok(

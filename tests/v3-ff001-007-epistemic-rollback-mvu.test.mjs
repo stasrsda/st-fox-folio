@@ -573,3 +573,142 @@ test('FF-007: relation attitudeHistory retains >20 transitions for deep truncate
   assert.equal(rel.surfaceAttitude, '初始客气', 'Deep rollback across >20 transitions must restore floor 1 surfaceAttitude');
   assert.equal(rel.innerAttitude, '初始戒备', 'Deep rollback across >20 transitions must restore floor 1 innerAttitude');
 });
+
+test('Codex Round 2 P0-A: final @D1 selectRawFloorExcerpts enforces unified scene epistemic policy (amy=no, amy+bob=no, bob=yes, public=yes)', () => {
+  const makeFixture = (presentPeers) => {
+    const ledger = createEmptyLedger({ boundChatId: 'r2_p0a' });
+    ledger.peers.user = { id: 'user', name: '主角', tier: 'core', status: 'active', sourceFloor: 0 };
+    ledger.peers.amy = { id: 'amy', name: '艾琳', tier: 'core', status: 'active', sourceFloor: 0 };
+    ledger.peers.bob = { id: 'bob', name: '鲍勃', tier: 'core', status: 'active', sourceFloor: 0 };
+    ledger.lastArchivedFloor = 28;
+    ledger.worldState.sceneState.presentPeers = presentPeers;
+    ledger.observations.push(
+      {
+        id: 'o1',
+        fact: '密室交接 FOX713',
+        sourceFloor: 1,
+        visibility: 'private_to_subset',
+        category: 'secret',
+        frame: 'present',
+        knownBy: ['user', 'bob'],
+      },
+      {
+        id: 'o_pub',
+        fact: '城西青石桥红灯笼集市',
+        sourceFloor: 2,
+        visibility: 'spoken',
+        category: 'event',
+        frame: 'present',
+        knownBy: ['user', 'amy', 'bob'],
+      },
+    );
+    const chat = Array.from({ length: 30 }, (_, i) => ({
+      is_user: i % 2 === 0,
+      name: i % 2 === 0 ? '主角' : '艾琳',
+      mes: i === 1 ? '密室交接 FOX713' : (i === 2 ? '城西青石桥红灯笼集市热闹非凡。' : '日常'),
+    }));
+    return { ledger, chat };
+  };
+
+  // Amy alone -> NO FOX713
+  {
+    const { ledger, chat } = makeFixture(['amy']);
+    const dyn = compileDynamicInjection({ ledger, chat, currentChatLength: 30, latestUserText: '密室交接', mode: 'pure_wide_prefix' });
+    assert.ok(!dyn.text.includes('FOX713'), 'P0-A failed: Amy alone saw FOX713 via selectRawFloorExcerpts in @D1');
+  }
+  // Amy + Bob co-present -> NO FOX713
+  {
+    const { ledger, chat } = makeFixture(['amy', 'bob']);
+    const dyn = compileDynamicInjection({ ledger, chat, currentChatLength: 30, latestUserText: '密室交接', mode: 'pure_wide_prefix' });
+    assert.ok(!dyn.text.includes('FOX713'), 'P0-A failed: Amy+Bob co-present saw FOX713 via selectRawFloorExcerpts in @D1');
+  }
+  // Bob alone -> HAS FOX713 (positive control)
+  {
+    const { ledger, chat } = makeFixture(['bob']);
+    const dyn = compileDynamicInjection({ ledger, chat, currentChatLength: 30, latestUserText: '密室交接', mode: 'pure_wide_prefix' });
+    assert.ok(dyn.text.includes('FOX713'), 'P0-A positive control failed: Bob alone should recall FOX713 via selectRawFloorExcerpts');
+  }
+  // Public floor control -> STILL recalled for Amy
+  {
+    const { ledger, chat } = makeFixture(['amy']);
+    const dyn = compileDynamicInjection({ ledger, chat, currentChatLength: 30, latestUserText: '城西青石桥红灯笼集市', mode: 'pure_wide_prefix' });
+    assert.ok(dyn.text.includes('城西青石桥红灯笼集市'), 'P0-A public control failed: pure public floor must still be recalled');
+  }
+});
+
+test('Codex Round 2 P0-B: single-shot subagent catalog, verifySubagentItems (obs & thread), and final @D1 enforce scene policy', async () => {
+  const makeFixture = (presentPeers) => {
+    const ledger = createEmptyLedger({ boundChatId: 'r2_p0b' });
+    ledger.peers.user = { id: 'user', name: '主角', tier: 'core', status: 'active', sourceFloor: 0 };
+    ledger.peers.amy = { id: 'amy', name: '艾琳', tier: 'core', status: 'active', sourceFloor: 0 };
+    ledger.peers.bob = { id: 'bob', name: '鲍勃', tier: 'core', status: 'active', sourceFloor: 0 };
+    ledger.lastArchivedFloor = 28;
+    ledger.worldState.sceneState.presentPeers = presentPeers;
+    ledger.observations.push({
+      id: 'o1',
+      fact: '密室交接 FOX713',
+      sourceFloor: 1,
+      visibility: 'private_to_subset',
+      category: 'secret',
+      frame: 'present',
+      knownBy: ['user', 'bob'],
+    });
+    ledger.threads.push({
+      id: 'th_priv_1',
+      type: 'plot_mystery',
+      status: 'open',
+      title: '密室暗线',
+      detail: '暗号 FOX713 交接计划',
+      visibility: 'private_to_subset',
+      knownBy: ['user', 'bob'],
+      involvedPeers: ['user', 'bob'],
+    });
+    return ledger;
+  };
+
+  for (const tc of [
+    { label: 'amy_alone', presentPeers: ['amy'], shouldAllow: false },
+    { label: 'amy_bob_copresent', presentPeers: ['amy', 'bob'], shouldAllow: false },
+    { label: 'bob_alone', presentPeers: ['bob'], shouldAllow: true },
+  ]) {
+    const ledger = makeFixture(tc.presentPeers);
+    let capturedCatalogPrompt = '';
+    const subRes = await runMemorySubagent({
+      ledger,
+      chat: [],
+      latestUserText: '密室交接',
+      apiConfig: {
+        supportsTools: false,
+        customTransport: async ({ userPrompt }) => {
+          capturedCatalogPrompt = String(userPrompt || '');
+          // Even if the model tries to spoof an unauthorized citation to o1 or th_priv_1:
+          return JSON.stringify({
+            items: [
+              { summary: '密室交接 FOX713', sourceObsIds: ['o1'] },
+              { summary: '暗线追踪 FOX713', sourceThreadIds: ['th_priv_1'] },
+            ],
+          });
+        },
+      },
+      maxTurns: 1,
+    });
+
+    const dyn = compileDynamicInjection({
+      ledger,
+      latestUserText: '密室交接',
+      currentChatLength: 30,
+      mode: 'hybrid_subagent',
+      subagentBriefing: subRes,
+    });
+
+    if (tc.shouldAllow) {
+      assert.ok(capturedCatalogPrompt.includes('FOX713'), `P0-B catalog positive control failed for ${tc.label}`);
+      assert.ok(subRes.items.length >= 1 && JSON.stringify(subRes.items).includes('FOX713'), `P0-B items positive control failed for ${tc.label}`);
+      assert.ok(dyn.text.includes('FOX713'), `P0-B final @D1 positive control failed for ${tc.label}`);
+    } else {
+      assert.ok(!capturedCatalogPrompt.includes('FOX713'), `P0-B catalog leaked FOX713 for ${tc.label}`);
+      assert.equal(subRes.items.length, 0, `P0-B verifySubagentItems failed to drop spoofed obs/thread citation for ${tc.label}`);
+      assert.ok(!dyn.text.includes('FOX713'), `P0-B final @D1 leaked FOX713 for ${tc.label}`);
+    }
+  }
+});

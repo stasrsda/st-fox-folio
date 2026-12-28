@@ -27,6 +27,7 @@ import { cleanFloorText } from './regex-cleaner.js';
 import { recordObservationRecalls } from './ledger-store.js';
 import { runConsistencyLinter } from './consistency-linter.js';
 import { detectRecentRepetition } from './anti-slop.js';
+import { isRecordAuthorizedForCurrentScene, isFloorAuthorizedForCurrentScene } from './epistemic-policy.js';
 
 export const BUDGET_PRESETS = Object.freeze({
   light: 6000,
@@ -641,7 +642,7 @@ export function compileStaticPrefixSnapshot(ledger: Record<string, any> = {}, op
 
   // Priority 2: Open / armed threads (preserved ahead of non-pinned observations under tight budgets)
   const openThreads = (Array.isArray(safeLedger.threads) ? safeLedger.threads : [])
-    .filter(th => th && (th.status === 'armed' || th.status === 'open') && th.visibility !== 'inner_only')
+    .filter(th => th && (th.status === 'armed' || th.status === 'open') && th.visibility !== 'inner_only' && th.visibility !== 'private_to_subset')
     .sort((a, b) => (a.status === 'armed' ? 0 : 1) - (b.status === 'armed' ? 0 : 1));
 
   for (const th of openThreads) {
@@ -805,6 +806,7 @@ function selectMode1BriefingItems({ ledger, latestUserText, currentFloor, presen
   // 1. Urgent / armed / open threads
   for (const th of Array.isArray(ledger?.threads) ? ledger.threads : []) {
     if (!th || (th.status !== 'armed' && th.status !== 'open')) continue;
+    if (!isRecordAuthorizedForCurrentScene(ledger, th, { presentPeers })) continue;
     const isArmed = th.status === 'armed';
     const lexical = scoreQueryOverlap(
       queryGrams,
@@ -1080,8 +1082,9 @@ export function selectRawFloorExcerpts({
     if (group.bestNonInnerScore < safeMinScore) continue;
 
     const floorObs = allObservationsByFloor.get(group.floor) || group.observations;
-    // If ANY observation on this floor is inner_only or ooc, strictly exclude the entire floor.
-    if (floorObs.some(obs => obs.visibility === 'inner_only' || obs.frame === 'ooc')) continue;
+    // If ANY observation on this floor is inner_only, ooc, or an unauthorized private_to_subset record,
+    // strictly exclude the entire floor from raw-floor recall.
+    if (!isFloorAuthorizedForCurrentScene(safeLedger, floorObs, { presentPeers: safePresentPeers })) continue;
     const nonPresentFrame = floorObs.find(obs => obs.frame && obs.frame !== 'present')?.frame || 'present';
 
     let knownByIntersection = null;
@@ -1712,21 +1715,10 @@ export function compileDynamicInjection({
     ? Math.max(1, Math.floor(Number(options.maxPostCheckpointLines)))
     : 40;
 
-  const presentNpcSet = new Set(presentPeers.filter(pid => pid && pid !== 'user'));
   const allPostCheckpointObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
     .filter(obs => {
       if (!obs || obs.archived === true || obs.supersededBy || obs.sourceFloor == null || obs.sourceFloor < dynamicMinFloor) return false;
-      if (obs.frame === 'ooc' || obs.visibility === 'inner_only') return false;
-      if (obs.visibility === 'private_to_subset') {
-        const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
-        if (kb.length === 0) return false;
-        if (presentNpcSet.size > 0) {
-          if (!Array.from(presentNpcSet).every(pid => kb.includes(pid))) return false;
-        } else if (!kb.includes('user')) {
-          return false;
-        }
-      }
-      return true;
+      return isRecordAuthorizedForCurrentScene(safeLedger, obs, { presentPeers });
     })
     .sort((a, b) => a.sourceFloor - b.sourceFloor);
   const postCheckpointObs = allPostCheckpointObs.length > maxPostCheckpointLines

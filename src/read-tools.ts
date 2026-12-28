@@ -9,6 +9,7 @@
 
 import { cleanChatRange } from './regex-cleaner.js';
 import { redactChatSliceInnerOnly } from './block-classifier.js';
+import { isRecordAuthorizedForCurrentScene } from './epistemic-policy.js';
 import {
   extractSearchGrams,
   scoreQueryOverlap,
@@ -367,24 +368,6 @@ function formatCustomTableRowHit(tableId, schema, pkValue, row, score, sources) 
     sourceFloor: row?.sourceFloor ?? null,
     row: deepClone(row),
   };
-}
-
-function isRecordAuthorizedForCurrentScene(ledger, rec) {
-  if (!rec || typeof rec !== 'object') return false;
-  if (rec.visibility === 'inner_only') return false;
-  if (rec.visibility === 'private_to_subset') {
-    const kb = Array.isArray(rec.knownBy) ? rec.knownBy : [];
-    if (kb.length === 0) return false;
-    const presentPeersRaw = Array.isArray(ledger?.worldState?.sceneState?.presentPeers)
-      ? ledger.worldState.sceneState.presentPeers
-      : [];
-    const presentNpcSet = new Set(presentPeersRaw.filter(pid => pid && pid !== 'user'));
-    if (presentNpcSet.size > 0) {
-      return Array.from(presentNpcSet).every(pid => kb.includes(pid));
-    }
-    return kb.includes('user');
-  }
-  return true;
 }
 
 function buildSearchRecords(ledger, options) {

@@ -16,6 +16,7 @@
 import { createReadTools } from './read-tools.js';
 import { cleanChatRange } from './regex-cleaner.js';
 import { redactChatSliceInnerOnly, resolveChatMessageRawText } from './block-classifier.js';
+import { isRecordAuthorizedForCurrentScene } from './epistemic-policy.js';
 import { callSecondaryLLM, parseRobustJson, assertNotTruncated, FOXFOLIO_ENVELOPE_RULE } from './llm-agents.js';
 import { normalizeTextForCompare } from './message-key.js';
 import { buildContextualizedQuery } from './local-search.js';
@@ -446,7 +447,7 @@ function buildToolTurnUserPrompt({
 
 function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPeers, unarchivedRecentFloors = [], hydeCueHints = [] }: Record<string, any>) {
   const obsCatalog = (Array.isArray(ledger?.observations) ? ledger.observations : [])
-    .filter(o => o && typeof o === 'object' && !o.supersededBy && o.visibility !== 'inner_only' && o.frame !== 'ooc')
+    .filter(o => o && typeof o === 'object' && !o.supersededBy && isRecordAuthorizedForCurrentScene(ledger, o))
     .slice(-80)
     .map(o => ({
       id: o.id,
@@ -460,7 +461,7 @@ function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPe
     }));
 
   const threadCatalog = (Array.isArray(ledger?.threads) ? ledger.threads : [])
-    .filter(t => t && typeof t === 'object')
+    .filter(t => t && typeof t === 'object' && isRecordAuthorizedForCurrentScene(ledger, t))
     .map(t => ({
       id: t.id,
       type: t.type,
@@ -557,7 +558,7 @@ export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
     for (const oid of candObsIds) {
       const obs: any = obsMap.get(oid);
       if (!obs) continue;
-      if (obs.supersededBy || obs.visibility === 'inner_only' || obs.frame === 'ooc') {
+      if (obs.supersededBy || !isRecordAuthorizedForCurrentScene(ledger, obs)) {
         blockedByForbiddenObs = true;
         break;
       }
@@ -574,7 +575,11 @@ export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
 
     for (const tid of candThreadIds) {
       const th: any = threadMap.get(tid);
-      if (!th || th.visibility === 'inner_only') continue;
+      if (!th) continue;
+      if (!isRecordAuthorizedForCurrentScene(ledger, th)) {
+        blockedByForbiddenObs = true;
+        break;
+      }
       validThreadIds.push(tid);
       const rawKnown = Array.isArray(th.knownBy) && th.knownBy.length > 0
         ? th.knownBy
@@ -584,6 +589,7 @@ export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
       );
       citedKnownSets.push(canonicalKnown);
     }
+    if (blockedByForbiddenObs) continue;
 
     // Must cite at least one valid ledger observation or thread
     if (citedKnownSets.length === 0) continue;
