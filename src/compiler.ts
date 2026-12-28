@@ -30,6 +30,7 @@ import { detectRecentRepetition } from './anti-slop.js';
 import { resolveChatMessageRawText, stripInnerOnlyBlocksFromText } from './block-classifier.js';
 import {
   isRecordAuthorizedForCurrentScene,
+  resolvePresentNpcIds,
   isFloorAuthorizedForCurrentScene,
   collectFloorObservationsForVisibility,
 } from './epistemic-policy.js';
@@ -1882,7 +1883,7 @@ function collectSpotlightPeers(ledger, presentPeers: any[] = [], latestUserText 
   return out;
 }
 
-function buildSpotlightPeerDossiers(ledger, spotlightPeerIds: any[] = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2, maxUserVoiceAnchors = 5, userName = '', currentFloor = null, mvuSets = null }: Record<string, any> = {}) {
+function buildSpotlightPeerDossiers(ledger, spotlightPeerIds: any[] = [], { presentPeers, enableVoiceAnchors = true, maxVoiceAnchors = 2, maxUserVoiceAnchors = 5, userName = '', currentFloor = null, mvuSets = null }: Record<string, any> = {}) {
   const lines = [];
   const userPeer = ledger?.peers?.user;
   // Build once per scene, not once for every speaker.
@@ -1910,6 +1911,7 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds: any[] = [], { enab
 
   if (!Array.isArray(spotlightPeerIds) || spotlightPeerIds.length === 0) return lines;
   const spotSet = new Set(['user', ...spotlightPeerIds]);
+  const audience = resolvePresentNpcIds(ledger, presentPeers);
   for (const pid of spotlightPeerIds) {
     if (pid === 'user') continue;
     const p = ledger?.peers?.[pid];
@@ -1934,6 +1936,7 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds: any[] = [], { enab
       const isIncoming = rel.fromId !== pid;
       lines.push(`  ${formatRelationLine(ledger, rel, { includeSharedHabits: false, surfaceOnly: isIncoming })}`);
     }
+    const onStage = audience.includes(pid);
     const peerBeliefs = [];
     const seenBeliefs = new Set<any>();
     for (const obs of Array.isArray(ledger?.observations) ? ledger.observations : []) {
@@ -1945,12 +1948,19 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds: any[] = [], { enab
         ? obs.knowledgeMeta[pid]
         : null;
       const content = typeof ov?.content === 'string' ? ov.content.trim() : '';
-      if (content && !seenBeliefs.has(content)) {
+      if (content) {
+        // A personal belief has its own audience, independent of the underlying fact.
+        if (seenBeliefs.has(content)) continue;
+        // Legacy unscoped role-play cues retain their subjective text only.
+        if (obs.knowledgeScope || km || ov.updatedFloor != null || obs.visibility === 'inner_only') {
+          if (!onStage || !audience.every(id => obs.beliefOverrides?.[id]?.content === content)) continue;
+        } else if (audience.length && !onStage) continue;
         seenBeliefs.add(content);
         const status = ov?.status || 'believed';
         const prefix = status === 'doubted' ? '[存疑] ' : (status === 'denied' ? '[否认] ' : '');
         peerBeliefs.push(`${prefix}${content.slice(0, 100)}`);
       } else if (km && (km.stance === 'doubted' || km.stance === 'rejected') && obs.fact) {
+        if (!onStage || !isRecordAuthorizedForCurrentScene(ledger, obs, { presentPeers })) continue;
         const factSnippet = String(obs.fact).trim().slice(0, 100);
         if (factSnippet && !seenBeliefs.has(factSnippet)) {
           seenBeliefs.add(factSnippet);
@@ -1970,6 +1980,7 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds: any[] = [], { enab
   const spotlightMvuSets = buildMvuTrackedSets(safeLedger, { mvuMirror: effectiveMvu, mvuDedup: options?.mvuDedup });
   const spotlightPeerIds = collectSpotlightPeers(safeLedger, presentPeers, latestUserText, chat, options?.maxSpotlightPeers ?? 6);
   const spotlightLines = buildSpotlightPeerDossiers(safeLedger, spotlightPeerIds, {
+    presentPeers,
     enableVoiceAnchors: options?.enableVoiceAnchors !== false,
     maxVoiceAnchors: options?.maxVoiceAnchors ?? 2,
     maxUserVoiceAnchors: options?.maxUserVoiceAnchors ?? 5,
