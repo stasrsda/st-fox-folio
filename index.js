@@ -129,6 +129,7 @@ function createDefaultSettingsV2() {
     autoRefreshStaticPrefix: true,
     observerWorldbookInit: false,
     progressClocksEnabled: false,
+    progressClocksRevealActive: false,
     autoSyncDynamicWorldbook: false,
     showFloatingOrb: true,
     showWandMenuEntry: true,
@@ -934,6 +935,7 @@ export function createArcLedgerController({
       mvuDedup,
       mvuMirror: mvuDedup ? (ledger?.mvuMirror || null) : null,
       progressClocksEnabled: settings.progressClocksEnabled === true,
+      progressClocksRevealActive: settings.progressClocksRevealActive === true,
     };
   }
 
@@ -1376,6 +1378,7 @@ export function createArcLedgerController({
           customSystemPrompt: settings.customPrompts?.observer || '',
           worldInfoEntries,
           progressClocksEnabled: settings.progressClocksEnabled === true,
+      progressClocksRevealActive: settings.progressClocksRevealActive === true,
           signal: ctrl.signal,
         });
 
@@ -2169,6 +2172,7 @@ export function createArcLedgerController({
           customSystemPrompt: settings.customPrompts?.observer || '',
           worldInfoEntries,
           progressClocksEnabled: settings.progressClocksEnabled === true,
+      progressClocksRevealActive: settings.progressClocksRevealActive === true,
           signal: ctrl.signal,
         });
 

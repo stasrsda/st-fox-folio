@@ -180,10 +180,12 @@ describe('Compiler Guardrails (Task 2)', () => {
       budgetTokens: 450,
       recentWindow: 12,
       progressClocksEnabled: true,
+      progressClocksRevealActive: true,
     });
     assert.ok(snap.tokenEstimate <= 450, `tokenEstimate ${snap.tokenEstimate} must fit 450`);
     assert.ok(snap.text.includes('城西军械库走私案'), 'armed thread must survive ahead of mundane observations');
     assert.ok(snap.text.includes('叛军夜袭倒计时'), 'enabled active clock must survive ahead of mundane observations');
+    assert.ok(!snap.text.includes('西门失守'), 'active clock triggerEffect must stay hidden even when revealActive is true');
   });
 
   it('compileDynamicInjection honors options.dynamicMinFloor and caps standalone postCheckpointObs lines', () => {

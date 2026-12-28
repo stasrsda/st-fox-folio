@@ -435,16 +435,25 @@ test('FF-006: active progressClocks never spoil unfulfilled triggerEffect into @
   const offSnap = compileStaticPrefixSnapshot(ledger, { budgetTokens: 18000, progressClocksEnabled: false });
   assert.ok(!offSnap.text.includes('刺杀王子'), 'Disabled clocks must not appear in @D0');
 
-  // Enabled + active: no triggerEffect spoiler
-  const activeSnap = compileStaticPrefixSnapshot(ledger, { budgetTokens: 18000, progressClocksEnabled: true });
-  assert.ok(activeSnap.text.includes('刺杀王子'), 'Active clock name may appear');
-  assert.ok(!activeSnap.text.includes('王子死亡'), 'FF-006 failed: active clock spoiled triggerEffect into @D0');
+  // Enabled + default anti-spoiler (progressClocksRevealActive=false): active clock name & triggerEffect BOTH hidden
+  const defaultActiveSnap = compileStaticPrefixSnapshot(ledger, { budgetTokens: 18000, progressClocksEnabled: true });
+  assert.ok(!defaultActiveSnap.text.includes('刺杀王子'), 'Default anti-spoiler mode hides active clock name until triggered');
+  assert.ok(!defaultActiveSnap.text.includes('王子死亡'), 'Default anti-spoiler mode hides active clock triggerEffect');
 
-  // Enabled + triggered: consequence is now reality and may appear
+  // Enabled + progressClocksRevealActive=true (director foreshadowing): active clock name/progress shown, triggerEffect STILL hidden
+  const revealActiveSnap = compileStaticPrefixSnapshot(ledger, {
+    budgetTokens: 18000,
+    progressClocksEnabled: true,
+    progressClocksRevealActive: true,
+  });
+  assert.ok(revealActiveSnap.text.includes('刺杀王子'), 'Director foreshadowing toggle reveals active clock name');
+  assert.ok(!revealActiveSnap.text.includes('王子死亡'), 'FF-006 failed: active clock spoiled triggerEffect into @D0');
+
+  // Enabled + triggered: consequence is now reality and appears even with progressClocksRevealActive=false
   ledger.worldState.clocks[0].status = 'triggered';
   ledger.worldState.clocks[0].current = 4;
   const trigSnap = compileStaticPrefixSnapshot(ledger, { budgetTokens: 18000, progressClocksEnabled: true });
-  assert.ok(trigSnap.text.includes('王子死亡'), 'Triggered clock consequence should appear in @D0');
+  assert.ok(trigSnap.text.includes('刺杀王子') && trigSnap.text.includes('王子死亡'), 'Triggered clock consequence should appear in @D0');
 });
 
 test('FF-007: relation attitudeHistory retains >20 transitions for deep truncateFromFloor rollback', () => {

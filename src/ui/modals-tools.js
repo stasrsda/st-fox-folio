@@ -157,6 +157,7 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
           .filter(Boolean);
       }
       setBool('#arc-cfg-progress-clocks', 'progressClocksEnabled');
+      setBool('#arc-cfg-progress-clocks-reveal', 'progressClocksRevealActive');
       setBool('#arc-cfg-auto-hide', 'autoHideArchivedFloors');
     } else {
       setNum('#arc-cfg-timeout-sec', 'requestTimeoutSec', 10, 3600);
@@ -265,6 +266,10 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
         <div class="arc-sheet-row">
           <div class="arc-sheet-row-info"><strong>离线势力进度钟 (Progress Clocks)</strong><small>允许后台推进暗线倒计时，高能群像局推荐</small></div>
           ${renderSwitch({ id: 'arc-cfg-progress-clocks', checked: Boolean(draft.progressClocksEnabled), ariaLabel: '启用进度钟' })}
+        </div>
+        <div class="arc-sheet-row">
+          <div class="arc-sheet-row-info"><strong>向主模型展示未触发的暗线进度钟名（导演伏笔）</strong><small>默认关闭（彻底防剧透，仅满格触发后展示）；开启后主模型可看到进行中的钟名与进度用于铺垫氛围（仍隐藏满格后果）</small></div>
+          ${renderSwitch({ id: 'arc-cfg-progress-clocks-reveal', checked: Boolean(draft.progressClocksRevealActive), ariaLabel: '展示未触发进度钟名' })}
         </div>
         <div class="arc-sheet-row">
           <div class="arc-sheet-row-info"><strong>写档时按需参考命中世界书</strong><small>帮助补全人物外貌与背景设定</small></div>
@@ -554,6 +559,7 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
           enableFallbackStrip: draft.enableFallbackStrip,
           customRegexPatterns: Array.isArray(draft.customRegexPatterns) ? draft.customRegexPatterns : [],
           progressClocksEnabled: draft.progressClocksEnabled,
+          progressClocksRevealActive: draft.progressClocksRevealActive,
           autoHideArchivedFloors: draft.autoHideArchivedFloors,
           requestTimeoutSec: draft.requestTimeoutSec,
           rawFloorRecallMaxFloors: draft.rawFloorRecallMaxFloors,

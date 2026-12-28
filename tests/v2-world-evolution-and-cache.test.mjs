@@ -95,8 +95,12 @@ describe('World Evolution (History, Canonical Overrides, Progress Clocks) & Reca
     const snapDisabled = compileStaticPrefixSnapshot(ledger, { budgetTokens: 4000, progressClocksEnabled: false });
     assert.ok(!snapDisabled.text.includes('世界暗线进度钟'));
 
-    // Enabled -> injected into static prefix
-    const snapEnabled = compileStaticPrefixSnapshot(ledger, { budgetTokens: 4000, progressClocksEnabled: true });
+    // Enabled (default anti-spoiler): active clock hidden until triggered
+    const snapEnabledHidden = compileStaticPrefixSnapshot(ledger, { budgetTokens: 4000, progressClocksEnabled: true });
+    assert.ok(!snapEnabledHidden.text.includes('叛军合围'));
+
+    // Enabled + revealActive: active clock name & progress injected for director foreshadowing (without triggerEffect spoiler)
+    const snapEnabled = compileStaticPrefixSnapshot(ledger, { budgetTokens: 4000, progressClocksEnabled: true, progressClocksRevealActive: true });
     assert.ok(snapEnabled.text.includes('世界暗线进度钟'));
     assert.ok(snapEnabled.text.includes('叛军合围'));
 

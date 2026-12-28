@@ -655,9 +655,13 @@ export function compileStaticPrefixSnapshot(ledger: Record<string, any> = {}, op
   }
 
   // Priority 2: Progress Clocks (only when explicitly enabled in settings)
+  // By default (progressClocksRevealActive !== true), only `triggered` clocks are injected into @D0
+  // so unfulfilled faction plots never spoil the main model. When `progressClocksRevealActive === true`,
+  // `active` clocks show name + progress for director foreshadowing while still hiding `triggerEffect`.
   if (options?.progressClocksEnabled === true) {
+    const revealActive = options?.progressClocksRevealActive === true;
     const visibleClocks = (Array.isArray(safeLedger.worldState?.clocks) ? safeLedger.worldState.clocks : [])
-      .filter(c => c && (c.status === 'active' || c.status === 'triggered'))
+      .filter(c => c && (c.status === 'triggered' || (revealActive && c.status === 'active')))
       .sort((a, b) => (a.status === 'triggered' ? 0 : 1) - (b.status === 'triggered' ? 0 : 1));
     for (const clk of visibleClocks) {
       const ownerTag = clk.owner ? `(${clk.owner})` : '';

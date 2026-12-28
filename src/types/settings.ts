@@ -46,6 +46,7 @@ export interface ExtensionSettings {
   antiSlopEnabled: boolean;
   maskRecentInnerBlocks?: boolean;
   progressClocksEnabled: boolean;
+  progressClocksRevealActive?: boolean;
   observerWorldbookInit: boolean;
   reflectorEnabled: boolean;
   reflectorInterval: number;
