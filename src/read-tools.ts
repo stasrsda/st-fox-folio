@@ -369,7 +369,7 @@ function formatCustomTableRowHit(tableId, schema, pkValue, row, score, sources) 
 }
 
 function buildSearchRecords(ledger, options) {
-  const { includeArchived, includeSuperseded, peerMatchSet, category, frame, floorRange, enabledTypes } = options;
+  const { includeArchived, includeSuperseded, peerMatchSet, category, frame, floorRange, enabledTypes, chat = [] } = options;
   const eligibleRecords = new Map<any, any>();
   const hasObsOnlyFilter = Boolean(category || frame);
   const allObsList = Array.isArray(ledger?.observations) ? ledger.observations : [];
@@ -402,7 +402,22 @@ function buildSearchRecords(ledger, options) {
       }
       const claimTexts = (obs.claims || []).map(c => (typeof c === 'string' ? c : (c?.claim || c?.text || c?.statement || ''))).join(' ');
       const quoteTexts = (obs.verifiedQuotes || []).map(q => q?.text || '').join(' ');
-      const text = `${obs.fact || ''} ${claimTexts} ${quoteTexts} ${obs.storyTime || ''}`;
+      let rawFloorSnippet = '';
+      if (Array.isArray(chat) && Number.isInteger(obs.sourceFloor) && obs.sourceFloor >= 0 && obs.sourceFloor < chat.length) {
+        const rawMsg = chat[obs.sourceFloor];
+        const rawMes = typeof rawMsg?.mes === 'string'
+          ? rawMsg.mes
+          : (Array.isArray(rawMsg?.swipes) ? String(rawMsg.swipes[rawMsg.swipe_id ?? 0] || '') : '');
+        if (rawMes) {
+          rawFloorSnippet = rawMes
+            .replace(/<(think|thought|thinking|style|script)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 1200);
+        }
+      }
+      const text = `${obs.fact || ''} ${claimTexts} ${quoteTexts} ${rawFloorSnippet} ${obs.storyTime || ''}`;
       const peerIds = [
         ...(obs.knownBy || []),
         ...(obs.claims || []).map(c => c?.speaker),
@@ -664,7 +679,7 @@ function executeListMemoryIndex(ledger, chat) {
   };
 }
 
-async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter, reranker, searchClient, signal }: Record<string, any>) {
+async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRouter, reranker, searchClient, chat = [], signal }: Record<string, any>) {
   const query = typeof args?.query === 'string' ? args.query.trim() : '';
   const includeArchived = args?.includeArchived === true;
   const includeSuperseded = args?.includeSuperseded === true;
@@ -689,6 +704,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
     frame,
     floorRange,
     enabledTypes,
+    chat,
   });
 
   const queryGrams = extractSearchGrams(query);
@@ -1239,7 +1255,7 @@ export function createReadTools({
 
   const handlers = {
     list_memory_index: async () => executeListMemoryIndex(safeLedger, safeChat),
-    search_ledger: async (args, callOpts: Record<string, any> = {}) => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter, reranker, searchClient, signal: callOpts.signal }),
+    search_ledger: async (args, callOpts: Record<string, any> = {}) => executeSearchLedger(safeLedger, args, { embeddingRecall, decisionRouter, reranker, searchClient, chat: safeChat, signal: callOpts.signal }),
     read_raw_floors: async args => executeReadRawFloors(safeChat, args, { nativeRegex, cleanerOptions }),
     inspect_entities_and_tables: async args => executeInspectEntitiesAndTables(safeLedger, args, { mvuMirror }),
   };

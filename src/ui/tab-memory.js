@@ -312,7 +312,6 @@ export function renderMemoryTab({
         : `<div class="arc-card-stack">
             ${filtered.slice(0, 120).map(o => {
               const knownNames = (o.knownBy || []).map(pid => displayPeerName(ledger, ctx, pid));
-              const quotes = Array.isArray(o.verifiedQuotes) ? o.verifiedQuotes : [];
               const sal = Number(o.salience);
               const beliefEntries = o.beliefOverrides && typeof o.beliefOverrides === 'object'
                 ? Object.entries(o.beliefOverrides).filter(([, v]) => v && v.content)
@@ -359,21 +358,6 @@ export function renderMemoryTab({
                     <div class="arc-record-meta">
                       ${renderPill('冲突传闻', 'accent')}
                       <span>${escapeHtml(rumorEntries.map(([pid, arr]) => `${displayPeerName(ledger, ctx, pid)}：${arr.map(x => `「${x?.content || ''}」`).join('')}`).join('；'))}</span>
-                    </div>
-                  ` : ''}
-
-                  ${quotes.length > 0 ? `
-                    <div class="arc-quote-list">
-                      ${quotes.map((q, qIdx) => {
-                        if (!q || !q.text) return '';
-                        const spk = q.speaker ? `${displayPeerName(ledger, ctx, q.speaker)}：` : '';
-                        return `
-                          <div class="arc-quote-chip">
-                            <span>「${escapeHtml(spk)}${escapeHtml(q.text)}」</span>
-                            <button type="button" class="arc-quote-del" data-del-quote-obs="${escapeHtml(o.id)}" data-del-quote-idx="${qIdx}" title="删除此条语料（移除八股）" aria-label="删除语料">✕</button>
-                          </div>
-                        `;
-                      }).join('')}
                     </div>
                   ` : ''}
                 </article>
