@@ -152,9 +152,6 @@ export function createReranker(config = {}, deps = {}) {
     if (req.aborted) {
       return { ...fallbackOut, aborted: true };
     }
-    if (req.aborted) {
-      return { ok: false, aborted: true, status: 0, message: '连接测试已取消' };
-    }
     if (!req.ok) {
       return resolveSlotFailure({
         diag: req.diagnostic,

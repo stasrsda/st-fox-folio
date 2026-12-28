@@ -830,12 +830,17 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+.arc-switch input[type="checkbox"].arc-switch-input,
 .arc-switch-input {
   position: absolute;
   opacity: 0;
   width: 1px;
   height: 1px;
+  min-width: 0;
+  min-height: 0;
   margin: 0;
+  padding: 0;
+  pointer-events: none;
 }
 .arc-switch-track {
   position: relative;
@@ -985,6 +990,9 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
 }
@@ -1076,6 +1084,16 @@
   color: var(--arc-ink);
   font-family: inherit;
   font-size: 13.5px;
+}
+select.arc-select {
+  appearance: auto;
+  margin-bottom: 0;
+  background-color: var(--arc-surface-2);
+  color: var(--arc-ink);
+}
+select.arc-select option {
+  background-color: var(--arc-surface);
+  color: var(--arc-ink);
 }
 .arc-textarea {
   min-block-size: 80px;
@@ -1839,6 +1857,11 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+@media (max-width: 400px) {
+  .arc-action-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .arc-check-card {
   flex-direction: row;

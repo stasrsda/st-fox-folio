@@ -268,17 +268,17 @@ function buildPeerEntryContent(ledger, peer, userName) {
     .sort((a, b) => (a.sourceFloor ?? 0) - (b.sourceFloor ?? 0));
 
   if (personalObs.length > 0) {
+    const cappedObs = personalObs.length > 120 ? personalObs.slice(-120) : personalObs;
     const memLines = ['【四、个人记忆与共同经历（仅含该角色亲历/知晓之事）】'];
-    for (const o of personalObs) {
+    for (const o of cappedObs) {
       const floorTag = o.sourceFloor !== null && o.sourceFloor !== undefined ? `#${o.sourceFloor}楼` : '初始';
       const frameTag = o.frame && o.frame !== 'present' ? `[${o.frame}]` : '';
-      const supersededTag = o.supersededBy ? `[已过时·#${o.supersededFloor ?? '?'}楼更新]` : '';
       const kb = Array.isArray(o.knownBy) ? o.knownBy : [];
       const override = o.beliefOverrides && Object.prototype.hasOwnProperty.call(o.beliefOverrides, peer.id)
         ? o.beliefOverrides[peer.id]
         : null;
       if (!kb.includes(peer.id) && override?.content) {
-        memLines.push(`- [${floorTag}${frameTag}]${supersededTag}[所闻/认知] ${override.content}`);
+        memLines.push(`- [${floorTag}${frameTag}][所闻/认知] ${override.content}`);
         continue;
       }
       const firstVerifiedQuote = Array.isArray(o.verifiedQuotes)
@@ -296,7 +296,7 @@ function buildPeerEntryContent(ledger, peer, userName) {
       const rumorStr = rumors.length > 0
         ? `（另有冲突传闻：${rumors.map(r => r.content).join('；')}）`
         : '';
-      memLines.push(`- [${floorTag}${frameTag}]${supersededTag} ${o.fact}${quoteStr}${rumorStr}`);
+      memLines.push(`- [${floorTag}${frameTag}] ${o.fact}${quoteStr}${rumorStr}`);
     }
     sections.push(memLines.join('\n'));
   }

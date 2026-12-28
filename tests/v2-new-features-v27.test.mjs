@@ -336,7 +336,8 @@ test('#5 Real 203-floor save health check & @D0/@D1 compile sanity (if present o
 });
 
 test('#6 Tab 2 Chronicle & Epistemic Perspective Switcher static verification', () => {
-  const tabMemorySrc = fs.readFileSync(path.resolve('src/ui/tab-memory.js'), 'utf8');
+  const tabMemoryPath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../src/ui/tab-memory.js');
+  const tabMemorySrc = fs.readFileSync(tabMemoryPath, 'utf8');
   assert.ok(tabMemorySrc.includes('chronicle'));
   assert.ok(tabMemorySrc.includes('编年史'));
   assert.ok(tabMemorySrc.includes('误信视角'));

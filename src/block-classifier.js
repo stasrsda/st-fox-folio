@@ -196,16 +196,27 @@ export function applyBlockRulesToText(rawText, rules = []) {
     return '';
   };
 
-  for (const rule of rules) {
+  // Ensure img_inline rules run before generic img_tag rules so `<img>Name:Mood</img>` is not half-stripped.
+  const orderedRules = [...rules].sort((a, b) => {
+    const rank = (r) => (r?.kind === 'img' && r?.match === 'img_inline' ? 0 : (r?.kind === 'img' ? 1 : 0));
+    return rank(a) - rank(b);
+  });
+
+  for (const rule of orderedRules) {
     if (!rule || !BLOCK_ROLES.includes(rule.role) || !rule.match) continue;
     const esc = escapeRegExp(rule.match);
 
     if (rule.kind === 'details') {
-      const re = new RegExp(
-        `<details\\b[^>]*>[\\s\\S]*?<summary\\b[^>]*>[^<]*${esc}[^<]*<\\/summary>([\\s\\S]*?)<\\/details>`,
-        'gi',
-      );
-      text = text.replace(re, (_, body) => routeContent(rule, body));
+      // Match each <details>...</details> individually without crossing </details> boundaries
+      // so intervening story prose between sibling <details> blocks is never consumed.
+      const matchLower = String(rule.match).toLowerCase();
+      text = text.replace(/<details\b[^>]*>([\s\S]*?)<\/details>/gi, (whole, inner) => {
+        const sumMatch = inner.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>([\s\S]*)/i);
+        if (!sumMatch) return whole;
+        const summaryPlain = String(sumMatch[1] || '').replace(/<[^>]+>/g, '').trim().toLowerCase();
+        if (!summaryPlain.includes(matchLower)) return whole;
+        return routeContent(rule, sumMatch[2]);
+      });
     } else if (rule.kind === 'tag') {
       const re = new RegExp(`<${esc}\\b[^>]*>([\\s\\S]*?)<\\/${esc}>`, 'gi');
       text = text.replace(re, (_, body) => routeContent(rule, body));
@@ -321,7 +332,7 @@ export async function classifyScannedBlocks({
         apiConfig,
         signal,
       });
-      const parsed = parseRobustJson(raw);
+      const parsed = (raw && typeof raw === 'object') ? raw : parseRobustJson(raw);
       const list = Array.isArray(parsed?.classifications) ? parsed.classifications : [];
       const byKey = new Map(needLlm.map(b => [b.key, b]));
       for (const item of list) {

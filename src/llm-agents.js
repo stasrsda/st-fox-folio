@@ -224,27 +224,28 @@ export function parseRobustJson(rawOutput, options = {}) {
   let s = String(rawOutput ?? '').trim();
   if (!s) throw new Error('LLM_FORMAT_INVALID: Empty LLM response');
 
-  // Strip complete reasoning blocks; reject unclosed reasoning blocks as truncated output.
-  s = s.replace(/<(think|thought)>[\s\S]*?<\/\1>/gi, '').trim();
-  if (/<(think|thought)>/i.test(s)) {
-    throw new Error('LLM_OUTPUT_TRUNCATED: 模型思考块 <think> 未闭合即中断，已拒绝写入');
-  }
-
   // Project-specific envelope: <foxfolio_json>...</foxfolio_json>
-  const lower = s.toLowerCase();
-  const openIdx = lower.indexOf(FOXFOLIO_ENVELOPE_OPEN);
-  const closeIdx = lower.lastIndexOf(FOXFOLIO_ENVELOPE_CLOSE);
+  const lower0 = s.toLowerCase();
+  const openIdx = lower0.indexOf(FOXFOLIO_ENVELOPE_OPEN);
+  const closeIdx = lower0.lastIndexOf(FOXFOLIO_ENVELOPE_CLOSE);
   if (openIdx !== -1) {
     if (closeIdx === -1 || closeIdx < openIdx) {
       throw new Error('LLM_OUTPUT_TRUNCATED: 检测到 <foxfolio_json> 但缺少闭合标签 </foxfolio_json>，输出已截断，拒绝写入');
     }
     s = s.slice(openIdx + FOXFOLIO_ENVELOPE_OPEN.length, closeIdx).trim();
-  } else if (requireEnvelope) {
-    throw new Error('LLM_FORMAT_INVALID: 缺少项目专属格式标签 <foxfolio_json>...</foxfolio_json>，拒绝写入');
+  } else {
+    // Strip complete reasoning blocks; reject unclosed reasoning blocks as truncated output.
+    s = s.replace(/<(think|thought|thinking)>[\s\S]*?<\/\1>/gi, '').trim();
+    if (/<(think|thought|thinking)>/i.test(s)) {
+      throw new Error('LLM_OUTPUT_TRUNCATED: 模型思考块 <think> 未闭合即中断，已拒绝写入');
+    }
+    if (requireEnvelope) {
+      throw new Error('LLM_FORMAT_INVALID: 缺少项目专属格式标签 <foxfolio_json>...</foxfolio_json>，拒绝写入');
+    }
   }
 
-  // Handle markdown code fences; detect unclosed fences as truncation.
-  if (s.includes('```')) {
+  // Handle markdown code fences only when not already starting with a JSON object.
+  if (!s.startsWith('{') && s.includes('```')) {
     const fenceMatch = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
     if (fenceMatch) {
       s = fenceMatch[1].trim();
@@ -258,7 +259,14 @@ export function parseRobustJson(rawOutput, options = {}) {
     throw new Error('LLM_FORMAT_INVALID: 回复中未找到合法 JSON 对象，拒绝写入');
   }
 
-  const candidate = extractBalancedJsonObject(s, firstBrace);
+  let candidate;
+  try {
+    candidate = extractBalancedJsonObject(s, firstBrace);
+  } catch (braceErr) {
+    // Retry brace extraction after sanitizing full-width structural quotes/colons
+    const preCleaned = sanitizeJsonStringAware(s.slice(firstBrace));
+    candidate = extractBalancedJsonObject(preCleaned, 0);
+  }
   const cleaned = sanitizeJsonStringAware(candidate);
   let parsed;
   try {
@@ -727,16 +735,20 @@ async function readOpenAISseResponse(res) {
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() || '';
-    for (const line of lines) processLine(line);
-  }
-  if (buffer.trim()) {
-    for (const line of buffer.split(/\r?\n/)) processLine(line);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      for (const line of lines) processLine(line);
+    }
+    if (buffer.trim()) {
+      for (const line of buffer.split(/\r?\n/)) processLine(line);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
   }
 
   const toolCalls = Array.from(toolCallsByIndex.entries())
@@ -747,7 +759,7 @@ async function readOpenAISseResponse(res) {
     rawFinishReason ||
     (sawDone
       ? (toolCalls.length > 0 ? 'tool_calls' : 'stop')
-      : (content || toolCalls.length > 0 ? 'stream_interrupted' : 'stop'));
+      : 'stream_interrupted');
 
   return {
     choices: [
@@ -954,7 +966,10 @@ export async function callSecondaryLLM({
         return normalized;
       }
       assertNotTruncated(normalized, role);
-      return parseRobustJson(rawContent);
+      const parseTarget = typeof normalized.content === 'string' && normalized.content.trim()
+        ? normalized.content
+        : rawContent;
+      return parseRobustJson(parseTarget);
     } catch (err) {
       if (signal?.aborted && !timedOut) {
         throw new Error('ABORTED_BY_USER');

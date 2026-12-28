@@ -239,8 +239,13 @@ function createNativeIdbBackend() {
     }
   }
 
+  const fallbackKeys = new Set();
+
   return {
     getLedger(key) {
+      if (fallbackKeys.has(key)) {
+        return fallback.getLedger(key);
+      }
       return withStore(
         LEDGER_STORE,
         'readonly',
@@ -252,7 +257,11 @@ function createNativeIdbBackend() {
       return withStore(
         LEDGER_STORE,
         'readwrite',
-        store => idbRequestToPromise(store.put(value, key)),
+        async store => {
+          const res = await idbRequestToPromise(store.put(value, key));
+          fallbackKeys.delete(key);
+          return res;
+        },
         async () => {
           // On IDB QuotaExceededError, try stripping large embeddingIndex to preserve core memory
           const db = await openDatabase();
@@ -267,11 +276,13 @@ function createNativeIdbBackend() {
               });
               await idbRequestToPromise(tx.objectStore(LEDGER_STORE).put(slim, key));
               await done;
+              fallbackKeys.delete(key);
               return;
             } catch {
               // fall through to fallback
             }
           }
+          fallbackKeys.add(key);
           return fallback.setLedger(key, value);
         },
       );
@@ -349,9 +360,6 @@ function buildThinRef(ledger, fileName, boundChatId) {
   if (utf8ByteLength(JSON.stringify(ref)) >= MAX_THIN_REF_BYTES) {
     ref.boundChatId = `h_${fnv1aHash(String(boundChatId ?? ''))}`;
   }
-  if (utf8ByteLength(JSON.stringify(ref)) >= MAX_THIN_REF_BYTES) {
-    ref.ledgerId = `lg_${fnv1aHash(String(ledger.ledgerId ?? ''))}`;
-  }
   return ref;
 }
 
@@ -416,10 +424,12 @@ export function createStorageAdapter({
       data: encodeUtf8Base64(JSON.stringify(leanRemote)),
     };
     try {
+      const bodyStr = JSON.stringify(payload);
       const res = await fetchFn('/api/files/upload', {
         method: 'POST',
         headers: buildHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(payload),
+        body: bodyStr,
+        ...(bodyStr.length < 60000 ? { keepalive: true } : {}),
       });
       return Boolean(res && res.ok);
     } catch {
@@ -516,8 +526,8 @@ export function createStorageAdapter({
     const lFloor = Number(localLedger.lastArchivedFloor ?? -1);
     const rFloor = Number(remoteLedger.lastArchivedFloor ?? -1);
 
-    const localStrictlyDominates = (lTime > rTime && lFloor >= rFloor);
-    const remoteStrictlyDominates = (rTime > lTime && rFloor >= lFloor);
+    const localStrictlyDominates = (lTime > rTime && lFloor >= rFloor) || (lTime === rTime && lFloor > rFloor);
+    const remoteStrictlyDominates = (rTime > lTime && rFloor >= lFloor) || (rTime === lTime && rFloor > lFloor);
 
     if (localStrictlyDominates) {
       return { status: 'ok', ledger: localLedger, localLedger, remoteLedger, ref };

@@ -31,11 +31,15 @@ export function extractSearchGrams(text) {
   const words = s.match(/[a-z0-9_]{2,}/g) || [];
   for (const w of words) grams.add(w);
 
-  // Extract CJK bigrams and trigrams (strips punctuation/spaces)
-  const cjkRuns = s.match(/[\u4e00-\u9fa5]{2,}/g) || [];
+  // Extract CJK unigrams (for standalone 1-char words) and bigrams (strips punctuation/spaces)
+  const cjkRuns = s.match(/[\u4e00-\u9fa5]+/g) || [];
   for (const run of cjkRuns) {
-    for (let i = 0; i < run.length - 1; i++) {
-      grams.add(run.slice(i, i + 2));
+    if (run.length === 1) {
+      grams.add(run);
+    } else {
+      for (let i = 0; i < run.length - 1; i++) {
+        grams.add(run.slice(i, i + 2));
+      }
     }
   }
   return grams;

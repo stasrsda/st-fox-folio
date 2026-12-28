@@ -422,9 +422,14 @@ export async function proposeCardSchemas({
     }
   }
   if (Array.isArray(parsed.tables)) {
-    parsed.tables.forEach((rawT, idx) => {
-      const norm = tables[idx];
-      if (!norm || !rawT || typeof rawT !== 'object') return;
+    const normById = new Map(tables.map(t => [t.tableId, t]));
+    const normByName = new Map(tables.map(t => [t.name, t]));
+    parsed.tables.forEach((rawT) => {
+      if (!rawT || typeof rawT !== 'object') return;
+      const rawTid = String(rawT.tableId || rawT.id || '').trim();
+      const rawName = String(rawT.name || '').trim();
+      const norm = (rawTid && normById.get(rawTid)) || (rawName && normByName.get(rawName)) || null;
+      if (!norm) return;
       const inlineRows = filterPlainObjects(rawT.initialRows ?? rawT.rows);
       if (inlineRows.length > 0) {
         tableRows[norm.tableId] = [...(tableRows[norm.tableId] || []), ...inlineRows];
@@ -507,9 +512,10 @@ export function applySchemaProposal(ledger, proposal, { mode = 'append', selecte
     const rawId = typeof seed.id === 'string' ? seed.id.trim() : '';
     const rawName = typeof seed.name === 'string' ? seed.name.trim() : '';
     if (!rawId && !rawName) continue;
+    if (rawId && UNSAFE_KEYS.has(rawId)) continue;
 
     const existing =
-      (rawId ? ledger.peers[rawId] : null) ||
+      (rawId && Object.prototype.hasOwnProperty.call(ledger.peers, rawId) ? ledger.peers[rawId] : null) ||
       (!rawId && rawName ? Object.values(ledger.peers).find(p => p && p.name === rawName) : null);
     const id = existing?.id || rawId || generateShortUid('peer');
     const name = rawName || id;
@@ -694,10 +700,15 @@ export function applySchemaProposal(ledger, proposal, { mode = 'append', selecte
       }
     }
   }
+  const normById = new Map(normalizedTables.map(t => [t.tableId, t]));
+  const normByName = new Map(normalizedTables.map(t => [t.name, t]));
   for (let i = 0; i < filteredRawTables.length; i++) {
     const rawT = filteredRawTables[i];
-    const normT = normalizedTables[i];
-    if (!rawT || !normT) continue;
+    if (!rawT || typeof rawT !== 'object') continue;
+    const rawTid = String(rawT.tableId || rawT.id || '').trim();
+    const rawName = String(rawT.name || '').trim();
+    const normT = (rawTid && normById.get(rawTid)) || (rawName && normByName.get(rawName)) || null;
+    if (!normT) continue;
     const inlineRows = Array.isArray(rawT.initialRows) ? rawT.initialRows : (Array.isArray(rawT.rows) ? rawT.rows : []);
     if (inlineRows.length > 0) {
       tableRowMap.set(normT.tableId, [...(tableRowMap.get(normT.tableId) || []), ...inlineRows]);
@@ -819,7 +830,7 @@ export async function inferPeerRelations({
   if (peers.length === 0) return { relations: [] };
 
   const priorityTerms = peers.flatMap(p => [p.name]);
-  const worldbookDigest = buildWorldbookDigest(worldInfoEntries, 300000, { priorityTerms });
+  const worldbookDigest = buildWorldbookDigest(worldInfoEntries, 40000, { priorityTerms });
   const cardDigest = buildCharacterCardDigest(characterCard);
   const recentObs = (ledger?.observations || []).slice(-30).map(o => `[F${o.sourceFloor}] ${o.fact}`);
   const mvuRelHint = ledger?.mvuMirror?.statData?.人际网络 ?? ledger?.mvuMirror?.statData?.relations ?? null;
@@ -908,7 +919,7 @@ export async function seedCustomTableRows({
     .filter(p => p && p.status !== 'merged')
     .map(p => ({ id: p.id, name: p.name, aliases: p.aliases || [], tier: p.tier, summary: p.summary || '' }));
   const priorityTerms = peers.flatMap(p => [p.name, ...(p.aliases || [])]);
-  const worldbookDigest = buildWorldbookDigest(worldInfoEntries, 300000, { priorityTerms });
+  const worldbookDigest = buildWorldbookDigest(worldInfoEntries, 40000, { priorityTerms });
   const cardDigest = buildCharacterCardDigest(characterCard);
 
   const systemPrompt = String(customSystemPrompt || '').trim() || DEFAULT_TABLE_SEED_PROMPT;

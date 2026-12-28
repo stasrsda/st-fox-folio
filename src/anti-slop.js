@@ -98,14 +98,20 @@ export function detectRecentRepetition(recentFloors = [], options = {}) {
     .slice(0, 3)
     .map(([sig, cnt]) => `${sig}…(${cnt}楼)`);
 
-  // 3. Repeated 4-8 char CJK phrases appearing in >= minFloorHits distinct AI floors
+  // 3. Repeated 4-7 char CJK phrases appearing in >= minFloorHits distinct AI floors
   const phraseFloors = new Map();
   for (const row of aiFloors) {
     const seenInFloor = new Set();
-    const chunks = row.text.match(CJK_4_TO_8_RE) || [];
-    for (const chunk of chunks) {
-      if (chunk.length >= 4 && chunk.length <= 7) {
-        seenInFloor.add(chunk);
+    const runs = row.text.match(/[\u4e00-\u9fff]{4,}/g) || [];
+    for (const run of runs) {
+      if (run.length <= 7) {
+        seenInFloor.add(run);
+      } else {
+        // Extract sliding 4-char windows (step 2) so repeated idioms inside long clauses are detected
+        const maxStart = Math.min(run.length - 4, 80);
+        for (let i = 0; i <= maxStart; i += 2) {
+          seenInFloor.add(run.slice(i, i + 4));
+        }
       }
     }
     for (const p of seenInFloor) {

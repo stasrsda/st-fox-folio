@@ -267,11 +267,6 @@ export function renderMemoryTab({
 
   let bodyHtml = '';
 
-  container.querySelector('#arc-chronicle-pov')?.addEventListener('change', (e) => {
-    uiState.chroniclePov = e.target.value || 'ALL';
-    onRefresh?.({ preserveScroll: true });
-  });
-
   if (subTab === 'observations') {
     const qFloor = String(uiState.obsFloorFilter || '').trim();
     const qCat = uiState.obsCatFilter || 'ALL';
@@ -503,9 +498,21 @@ export function renderMemoryTab({
         <span class="arc-muted">长局早期观察压缩形成的宏观阶段卷宗（原观察永不删除）</span>
         <button type="button" class="arc-btn primary" id="arc-tab-manual-epoch">📦 立即压缩篇章</button>
       </div>
-      ${epochsList.length === 0
+      ${epochsList.length === 0 && sagasList.length === 0
         ? `<div class="arc-empty-card">尚无已压缩的阶段篇章（长局观察达到预算阈值后自动或手动生成）</div>`
         : `<div class="arc-card-stack">
+            ${sagasList.slice().reverse().map(sg => `
+              <article class="arc-record-card">
+                <div class="arc-record-head">
+                  <div class="arc-pill-row">
+                    ${renderPill(`📜 史诗 #${sg.startFloor ?? '?'}~#${sg.endFloor ?? '?'}楼`, 'gold')}
+                    <strong>${escapeHtml(sg.title || sg.id || '宏观史诗')}</strong>
+                  </div>
+                  ${renderPill(`${(sg.foldedEpochIds || []).length} 篇章`, 'muted')}
+                </div>
+                <p class="arc-record-fact">${escapeHtml(sg.summary || sg.narrative || '')}</p>
+              </article>
+            `).join('')}
             ${epochsList.slice().reverse().map(ep => `
               <article class="arc-record-card">
                 <div class="arc-record-head">

@@ -425,7 +425,7 @@ export function openPeerDossierModal({ peerId, controller, ctx = null, ledger = 
       ${appHistory.length > 0 ? `
         <div class="arc-history-box">
           <strong>外貌演变历史 (${appHistory.length})</strong>
-          ${appHistory.slice(-5).reverse().map(h => `<div class="arc-history-item">#${h.floor ?? '?'}楼：${escapeHtml(h.prevValue ?? h.text ?? h.value ?? '')}</div>`).join('')}
+          ${appHistory.slice(-5).reverse().map(h => `<div class="arc-history-item">#${escapeHtml(String(h.floor ?? '?'))}楼：${escapeHtml(h.prevValue ?? h.text ?? h.value ?? '')}</div>`).join('')}
         </div>
       ` : ''}
 

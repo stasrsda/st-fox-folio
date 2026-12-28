@@ -14,7 +14,7 @@ const DEFAULT_MAX_EVENTS = 500;
 const MAX_STORAGE_BYTES = 300000;
 const SAVE_DEBOUNCE_MS = 1500;
 
-const SECRET_KEY_RE = /(apiKey|api_key|authToken|accessToken|refreshToken|sessionToken|bearerToken|secret|password|authorization|cookie)/i;
+const SECRET_KEY_RE = /(apiKey|api_key|x-goog-api-key|x-api-key|authToken|accessToken|refreshToken|sessionToken|bearerToken|secret|password|authorization|cookie)/i;
 
 function maskSecretValue(val) {
   const s = String(val ?? '').trim();
@@ -31,7 +31,11 @@ export function redactSensitiveData(value, { maxStringLen = 600, depth = 0 } = {
   if (depth > 8) return '[MaxDepth]';
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
-    const cleaned = value.replace(/Bearer\s+[A-Za-z0-9._\-+/=]{8,}/gi, 'Bearer ***REDACTED***');
+    const cleaned = value
+      .replace(/Bearer\s+[A-Za-z0-9._\-+/=]{8,}/gi, 'Bearer ***REDACTED***')
+      .replace(/([?&]key=)[^&\s"'`]+/gi, '$1***REDACTED***')
+      .replace(/\bsk-[A-Za-z0-9_\-]{12,}/g, 'sk-***REDACTED***')
+      .replace(/\bAIza[A-Za-z0-9_\-]{20,}/g, 'AIza***REDACTED***');
     return cleaned.length > maxStringLen ? `${cleaned.slice(0, maxStringLen)}…[+${cleaned.length - maxStringLen}c]` : cleaned;
   }
   if (typeof value === 'number' || typeof value === 'boolean') return value;

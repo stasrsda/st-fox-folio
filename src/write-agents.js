@@ -1583,10 +1583,6 @@ export async function runStandaloneEpochCompaction({
   }
 
   const floorNum = Number.isFinite(currentFloor) ? Math.floor(currentFloor) : Math.max(0, ledger.lastArchivedFloor ?? 0);
-  const consolidation = consolidateRedundantObservations(ledger);
-  const { promotedPeers, dormantPeers } = ledger.peers
-    ? applyPeerLifecycleTransitions(ledger, floorNum, dormancyThreshold)
-    : { promotedPeers: [], dormantPeers: [] };
 
   const compactionOutcome = await runEpochCompactionIfNeeded({
     ledger,
@@ -1599,14 +1595,19 @@ export async function runStandaloneEpochCompaction({
   });
 
   if (compactionOutcome.stale || isSessionTokenStale(ledger, expectedSessionToken)) {
-    return { ran: false, stale: true, promotedPeers, dormantPeers };
+    return { ran: false, stale: true, promotedPeers: [], dormantPeers: [] };
   }
   if (compactionOutcome.skippedBySafety) {
-    return { ran: false, skippedBySafety: true, promotedPeers, dormantPeers };
+    return { ran: false, skippedBySafety: true, promotedPeers: [], dormantPeers: [] };
   }
   if (!compactionOutcome.epoch) {
-    return { ran: false, promotedPeers, dormantPeers };
+    return { ran: false, promotedPeers: [], dormantPeers: [] };
   }
+
+  const consolidation = consolidateRedundantObservations(ledger);
+  const { promotedPeers, dormantPeers } = ledger.peers
+    ? applyPeerLifecycleTransitions(ledger, floorNum, dormancyThreshold)
+    : { promotedPeers: [], dormantPeers: [] };
 
   const commitRes = applyEpochCompaction(ledger, compactionOutcome.epoch, {
     currentFloor: floorNum,
@@ -1917,11 +1918,15 @@ export async function runKnotCleanupBatch({
   ledger,
   apiConfig,
   chunkSize = 70,
+  expectedSessionToken,
   signal,
   onProgress,
 } = {}) {
   const summary = { ok: true, scanned: 0, resolved: 0, merged: 0, dropped: 0, kept: 0, errors: [] };
   if (!ledger || !Array.isArray(ledger.relations)) return summary;
+  if (isSessionTokenStale(ledger, expectedSessionToken)) {
+    return { ...summary, ok: false, stale: true };
+  }
 
   const peerName = id => (id === 'user' ? 'user' : (ledger.peers?.[id]?.name || id));
   const openItems = [];
@@ -1990,12 +1995,13 @@ export async function runKnotCleanupBatch({
         systemPrompt,
         userPrompt,
         apiConfig,
+        expectedSessionToken,
         signal,
         ledger,
       });
-      if (outcome?.error) {
-        summary.errors.push(`批次 ${chunkIdx}: ${outcome.error}`);
-        continue;
+      if (outcome?.stale || isSessionTokenStale(ledger, expectedSessionToken)) {
+        summary.stale = true;
+        break;
       }
       if (outcome?.skippedBySafety) {
         summary.errors.push(`批次 ${chunkIdx}: 模型返回空或被安全拦截`);
@@ -2015,14 +2021,13 @@ export async function runKnotCleanupBatch({
           ref.knot.resolvedFloor = currentFloor;
           summary.dropped++;
         } else if (act.action === 'merge') {
-          if (act.targetId && act.targetId !== act.knotId) {
-            const targetRef = knotById.get(act.targetId);
-            if (targetRef && !targetRef.knot.userLocked && typeof act.updatedDesc === 'string' && act.updatedDesc.trim()) {
-              targetRef.knot.desc = act.updatedDesc.trim();
-            }
+          const targetRef = (act.targetId && act.targetId !== act.knotId) ? knotById.get(act.targetId) : null;
+          if (!targetRef || targetRef.rel !== ref.rel) continue;
+          if (!targetRef.knot.userLocked && typeof act.updatedDesc === 'string' && act.updatedDesc.trim()) {
+            targetRef.knot.desc = act.updatedDesc.trim();
           }
           ref.knot.status = 'dropped';
-          ref.knot.mergedInto = act.targetId || null;
+          ref.knot.mergedInto = act.targetId;
           ref.knot.resolvedFloor = currentFloor;
           summary.merged++;
         }

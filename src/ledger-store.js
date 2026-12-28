@@ -581,6 +581,7 @@ function upsertRelationInternal(ledger, rawRel, floorNum, deltaPeerIdMap = null)
     if (!lastHist || lastHist.surfaceAttitude !== prevSurface || lastHist.innerAttitude !== prevInner) {
       existing.attitudeHistory.push({
         floor: prevFloor,
+        changedFloor: floorNum,
         surfaceAttitude: prevSurface,
         innerAttitude: prevInner,
       });
@@ -724,6 +725,7 @@ function upsertThreadInternal(ledger, rawThread, floorNum, deltaPeerIdMap = null
       detail: rawThread.detail || '',
       involvedPeers: redirectPeerIdList(ledger, rawThread.involvedPeers, deltaPeerIdMap),
       knownBy: redirectPeerIdList(ledger, rawThread.knownBy || ['user'], deltaPeerIdMap),
+      ...(typeof rawThread.visibility === 'string' && rawThread.visibility.trim() ? { visibility: rawThread.visibility.trim() } : {}),
       triggerCues: dedupeStrings(rawThread.triggerCues),
       status: normalizeThreadStatus(rawThread.status),
       createdFloor: rawThread.createdFloor !== undefined ? rawThread.createdFloor : floorNum,
@@ -743,7 +745,7 @@ function upsertThreadInternal(ledger, rawThread, floorNum, deltaPeerIdMap = null
     ...rawThread,
     ...(rawThread.status !== undefined ? { status: normalizeThreadStatus(rawThread.status) } : {}),
   };
-  applyUnlockedFields(existing, normalizedPatch, ['type', 'title', 'detail', 'status']);
+  applyUnlockedFields(existing, normalizedPatch, ['type', 'title', 'detail', 'status', 'visibility']);
   if (!isFieldLocked(existing, 'involvedPeers') && Array.isArray(rawThread.involvedPeers)) {
     existing.involvedPeers = redirectPeerIdList(ledger, [...(existing.involvedPeers || []), ...rawThread.involvedPeers], deltaPeerIdMap);
   }
@@ -1276,6 +1278,34 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
     }
   }
 
+  // 3b. Sagas (roll back sagas whose endFloor >= cutoff and unarchive folded epochs)
+  if (Array.isArray(ledger.sagas) && ledger.sagas.length > 0) {
+    const removedSagaIds = new Set();
+    const nextSagas = [];
+    for (const sg of ledger.sagas) {
+      const sgFloor = sg?.endFloor !== undefined ? sg.endFloor : sg?.sourceFloor;
+      if (sgFloor !== null && sgFloor !== undefined && sgFloor >= cutoff) {
+        if (dropLocked || !sg.userLocked) {
+          removedSagaIds.add(sg.id);
+          removedCount++;
+          continue;
+        }
+      }
+      nextSagas.push(sg);
+    }
+    ledger.sagas = nextSagas;
+    if (removedSagaIds.size > 0) {
+      for (const ep of ledger.epochs || []) {
+        const refSagaId = ep?.foldedIntoSagaId || ep?.sagaId;
+        if (ep && refSagaId && removedSagaIds.has(refSagaId)) {
+          ep.archived = false;
+          delete ep.foldedIntoSagaId;
+          delete ep.sagaId;
+        }
+      }
+    }
+  }
+
   // 4. Threads
   const nextThreads = [];
   for (const thread of ledger.threads || []) {
@@ -1371,6 +1401,21 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
       pruneFloorBoundFieldLocks(rel, cutoff);
     }
     if (Array.isArray(rel.attitudeHistory)) {
+      const rolledBack = rel.attitudeHistory
+        .filter(h => {
+          if (!h) return false;
+          const effFloor = Number.isFinite(h.changedFloor) ? h.changedFloor : h.floor;
+          return Number.isFinite(effFloor) && effFloor >= cutoff;
+        })
+        .sort((a, b) => (a.changedFloor ?? a.floor) - (b.changedFloor ?? b.floor));
+      if (rolledBack.length > 0) {
+        if (dropLocked || !isFieldLocked(rel, 'surfaceAttitude')) {
+          rel.surfaceAttitude = String(rolledBack[0].surfaceAttitude ?? '');
+        }
+        if (dropLocked || !isFieldLocked(rel, 'innerAttitude')) {
+          rel.innerAttitude = String(rolledBack[0].innerAttitude ?? '');
+        }
+      }
       rel.attitudeHistory = rel.attitudeHistory.filter(h => h && (h.floor == null || h.floor < cutoff));
     }
     if (Array.isArray(rel.openKnots)) {
@@ -1780,16 +1825,17 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     ? safeDelta.peerSignals
     : (Array.isArray(safeDelta.peer_signals) ? safeDelta.peer_signals : []);
 
-  for (const sig of rawPeerSignals) {
+  for (const sig of allowWorldAndTables ? rawPeerSignals : []) {
     if (!sig || typeof sig !== 'object') continue;
     const explicitId = String(sig.id || sig.peerId || sig.peer_id || '').trim();
     const cleanName = String(sig.name || '').trim();
     if (!explicitId && !cleanName) continue; // Never invent nameless phantom peer_xxx entries
+    if (explicitId && UNSAFE_KEYS.has(explicitId)) continue;
 
     let rawId = explicitId;
     if (rawId !== 'user' && cleanName) {
       const candidateCanonical = rawId ? resolveCanonicalPeerId(ledger, rawId, deltaPeerIdMap) : '';
-      if (!candidateCanonical || !ledger.peers?.[candidateCanonical]) {
+      if (!candidateCanonical || !Object.prototype.hasOwnProperty.call(ledger.peers || {}, candidateCanonical)) {
         const matched = Object.values(ledger.peers || {}).find(
           p => p && p.id !== 'user' && p.status !== 'merged' && (p.name === cleanName || (Array.isArray(p.aliases) && p.aliases.includes(cleanName))),
         );
@@ -1801,11 +1847,11 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       }
     }
     const peerId = rawId === 'user' ? 'user' : resolveCanonicalPeerId(ledger, rawId, deltaPeerIdMap);
-    if (!peerId) continue;
+    if (!peerId || UNSAFE_KEYS.has(peerId)) continue;
     if (explicitId && explicitId !== peerId) {
       deltaPeerIdMap.set(explicitId, peerId);
     }
-    const existing = ledger.peers[peerId];
+    const existing = Object.prototype.hasOwnProperty.call(ledger.peers, peerId) ? ledger.peers[peerId] : null;
     const isUserPeer = peerId === 'user';
 
     if (!existing) {
@@ -1926,7 +1972,8 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
     if (!raw || typeof raw !== 'object') continue;
     const id = raw.id || generateShortUid('obs');
     if (!firstObsId) firstObsId = id;
-    const knownBy = redirectPeerIdList(ledger, raw.knownBy || ['user'], deltaPeerIdMap);
+    const defaultKnownBy = raw.visibility === 'inner_only' ? [] : ['user'];
+    const knownBy = redirectPeerIdList(ledger, raw.knownBy || defaultKnownBy, deltaPeerIdMap);
     const beliefOverrides = normalizeBeliefOverrides(ledger, raw.beliefOverrides, floorNum, deltaPeerIdMap);
     // Enforce mutual exclusion: a peer who knows the truth cannot simultaneously hold a beliefOverride
     for (const kp of knownBy) {
@@ -2069,9 +2116,11 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       }
     }
 
-    // Wake dormant peers mentioned in knownBy
-    for (const pid of knownBy) {
-      if (pid !== 'user') wakePeerIfDormant(ledger, pid, floorNum);
+    // Wake dormant peers mentioned in knownBy (only on present-timeline observations)
+    if (allowWorldAndTables && (!raw.frame || raw.frame === 'present')) {
+      for (const pid of knownBy) {
+        if (pid !== 'user') wakePeerIfDormant(ledger, pid, floorNum);
+      }
     }
   }
 
@@ -2138,28 +2187,38 @@ export function applyObserverDelta(ledger, floor, delta = {}, options = {}) {
       if (Object.keys(target.beliefOverrides).length === 0) {
         delete target.beliefOverrides;
       }
-      if (!Array.isArray(target.knownBy)) target.knownBy = [];
-      if (!target.knownBy.includes(pid)) {
-        target.knownBy.push(pid);
+      if (target.conflictRumors && Object.prototype.hasOwnProperty.call(target.conflictRumors, pid)) {
+        delete target.conflictRumors[pid];
+        if (Object.keys(target.conflictRumors).length === 0) {
+          delete target.conflictRumors;
+        }
       }
-      if (target.visibility === 'inner_only' && target.knownBy.length > 1) {
+      if (!isFieldLocked(target, 'knownBy')) {
+        if (!Array.isArray(target.knownBy)) target.knownBy = [];
+        if (!target.knownBy.includes(pid)) {
+          target.knownBy.push(pid);
+        }
+      }
+      if (!isFieldLocked(target, 'visibility') && target.visibility === 'inner_only' && Array.isArray(target.knownBy) && target.knownBy.length > 1) {
         target.visibility = 'private_to_subset';
       }
     }
   }
 
-  // 3. Threads
-  const rawThreads = Array.isArray(safeDelta.threads)
-    ? safeDelta.threads
-    : (Array.isArray(safeDelta.threadsUpsert)
-      ? safeDelta.threadsUpsert
-      : (Array.isArray(safeDelta.threads_upsert) ? safeDelta.threads_upsert : []));
+  // 3. Threads (present-timeline guard)
+  const rawThreads = allowWorldAndTables
+    ? (Array.isArray(safeDelta.threads)
+      ? safeDelta.threads
+      : (Array.isArray(safeDelta.threadsUpsert)
+        ? safeDelta.threadsUpsert
+        : (Array.isArray(safeDelta.threads_upsert) ? safeDelta.threads_upsert : [])))
+    : [];
   for (const t of rawThreads) {
     upsertThreadInternal(ledger, t, floorNum, deltaPeerIdMap);
   }
 
-  // 4. Directed Relations
-  const rawRelations = Array.isArray(safeDelta.relations) ? safeDelta.relations : [];
+  // 4. Directed Relations (present-timeline guard)
+  const rawRelations = allowWorldAndTables && Array.isArray(safeDelta.relations) ? safeDelta.relations : [];
   for (const rel of rawRelations) {
     upsertRelationInternal(ledger, rel, floorNum, deltaPeerIdMap);
   }
@@ -2440,7 +2499,8 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
   for (const ref of peerReflections) {
     if (!ref || typeof ref !== 'object' || ref.status === 'no_new_anomaly') continue;
     const peerId = resolveCanonicalPeerId(ledger, ref.peerId || ref.id);
-    const peer = ledger.peers?.[peerId];
+    if (!peerId || UNSAFE_KEYS.has(peerId)) continue;
+    const peer = Object.prototype.hasOwnProperty.call(ledger.peers || {}, peerId) ? ledger.peers[peerId] : null;
     if (!peer || peer.userLocked === true) continue;
 
     const patch = { ...ref };
@@ -2531,10 +2591,11 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
 
   // 7. Reflector cycle invalidates frozen static prefix snapshot only when domain state actually changed
   const hasDomainMutation =
-    (Array.isArray(update?.peerReflections) && update.peerReflections.length > 0) ||
-    (Array.isArray(update?.relationUpdates) && update.relationUpdates.length > 0) ||
-    (Array.isArray(update?.threadUpdates) && update.threadUpdates.length > 0) ||
-    Boolean(update?.epoch);
+    peerReflections.length > 0 ||
+    (Array.isArray(safeUpdate.relationUpdates) && safeUpdate.relationUpdates.length > 0) ||
+    (Array.isArray(safeUpdate.threadUpdates) && safeUpdate.threadUpdates.length > 0) ||
+    (Array.isArray(safeUpdate.promotePeers) && safeUpdate.promotePeers.length > 0) ||
+    Boolean(safeUpdate.epoch || safeUpdate.createEpoch);
   if (hasDomainMutation) {
     ledger.staticPrefixSnapshot = null;
   }
@@ -2551,8 +2612,16 @@ export function applyReflectorUpdate(ledger, update = {}, options = {}) {
 function findEntityForLock(ledger, kind, id) {
   switch (kind) {
     case 'peer':
-    case 'peers':
-      return ledger.peers?.[resolveCanonicalPeerId(ledger, id)] || ledger.peers?.[id] || null;
+    case 'peers': {
+      const cid = resolveCanonicalPeerId(ledger, id);
+      if (cid && !UNSAFE_KEYS.has(cid) && Object.prototype.hasOwnProperty.call(ledger.peers || {}, cid)) {
+        return ledger.peers[cid];
+      }
+      if (id && !UNSAFE_KEYS.has(id) && Object.prototype.hasOwnProperty.call(ledger.peers || {}, id)) {
+        return ledger.peers[id];
+      }
+      return null;
+    }
     case 'relation':
     case 'relations':
       return (ledger.relations || []).find(r => r.id === id || `${r.fromId}->${r.toId}` === id) || null;
@@ -2604,6 +2673,7 @@ function findEntityForLock(ledger, kind, id) {
 }
 
 export function setEntityFieldLock(ledger, kind, id, field, value, { locked = true, sourceFloor = null } = {}) {
+  if (!field || typeof field !== 'string' || UNSAFE_KEYS.has(field)) return false;
   const entity = findEntityForLock(ledger, kind, id);
   if (!entity) return false;
 
@@ -2945,7 +3015,8 @@ export function upsertCustomTableSchema(ledger, schema) {
         required: Boolean(c.required),
       }))
     : [];
-  const primaryKey = String(schema.primaryKey || columns[0]?.key || 'id').trim();
+  const rawPrimaryKey = String(schema.primaryKey || columns[0]?.key || 'id').trim();
+  const primaryKey = UNSAFE_KEYS.has(rawPrimaryKey) ? (columns[0]?.key || 'id') : rawPrimaryKey;
 
   const normalizedSchema = {
     tableId,
@@ -3034,6 +3105,9 @@ export function upsertCustomTableRow(ledger, tableId, row, { sourceFloor = null,
           hadPrev: Object.prototype.hasOwnProperty.call(existing, key),
           prevValue: deepClone(prevVal),
         });
+        if (existing._fieldBackups.length > 30) {
+          existing._fieldBackups.splice(0, existing._fieldBackups.length - 30);
+        }
       }
     } else if ((fromUser || sourceFloor === null) && Array.isArray(existing._fieldBackups)) {
       // New baseline from user edit or global re-seed clears obsolete backups for this field

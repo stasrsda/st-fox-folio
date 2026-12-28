@@ -311,23 +311,27 @@ export function verifyAndResolveQuotes(rawQuotesOrRefs, sentenceMap, pathItemsBy
     }
 
     if (refKey && sentenceMap) {
-      const rangeMatch = refKey.match(/^(M\d+)\.S(\d+)-(?:M\d+\.)?S(\d+)$/);
+      const rangeMatch = refKey.match(/^(M\d+)\.S(\d+)-(?:(M\d+)\.)?S(\d+)$/);
       if (rangeMatch) {
-        const [, mPrefix, startS, endS] = rangeMatch;
-        const collected = [];
-        let bUid = null;
-        let spk = null;
-        for (let i = Number(startS); i <= Number(endS); i++) {
-          const subHit = sentenceMap.get(`${mPrefix}.S${i}`);
-          if (subHit) {
-            bUid = subHit.branchUid;
-            spk = subHit.speaker;
-            collected.push(subHit.text);
+        const [, mPrefix, startS, endPrefix, endS] = rangeMatch;
+        const startNum = Number(startS);
+        const endNum = Number(endS);
+        if ((!endPrefix || endPrefix === mPrefix) && endNum >= startNum && endNum - startNum <= 50) {
+          const collected = [];
+          let bUid = null;
+          let spk = null;
+          for (let i = startNum; i <= endNum; i++) {
+            const subHit = sentenceMap.get(`${mPrefix}.S${i}`);
+            if (subHit) {
+              bUid = subHit.branchUid;
+              spk = subHit.speaker;
+              collected.push(subHit.text);
+            }
           }
-        }
-        if (collected.length > 0) {
-          verifiedQuotes.push({ branchUid: bUid, speaker: spk, text: collected.join(''), verified: true, via: 'sentence_range_ref' });
-          continue;
+          if (collected.length > 0) {
+            verifiedQuotes.push({ branchUid: bUid, speaker: spk, text: collected.join(''), verified: true, via: 'sentence_range_ref' });
+            continue;
+          }
         }
       }
     }

@@ -462,7 +462,7 @@ export function openApiSlotModal({
           <label class="arc-field">
             <span>API 密钥（API Key）</span>
             <div class="arc-input-group">
-              <input class="arc-input" type="${showKeyPlain ? 'text' : 'password'}" autocomplete="off" id="arc-slot-key" placeholder="sk-..." value="${escapeHtml(formVals.apiKey)}"/>
+              <input class="arc-input" type="${showKeyPlain ? 'text' : 'password'}" autocomplete="new-password" id="arc-slot-key" placeholder="sk-..."/>
               <button type="button" class="arc-btn arc-btn-ghost" id="arc-slot-toggle-key" aria-label="${showKeyPlain ? '隐藏密钥' : '显示密钥'}" title="${showKeyPlain ? '隐藏密钥' : '显示密钥'}">${showKeyPlain ? '🙈' : '👁️'}</button>
             </div>
           </label>
@@ -702,9 +702,23 @@ export function openApiSlotModal({
     bodyHtml: buildBodyHtml(),
     footerHtml,
     onMount: (sheet) => {
+      const snapshotLiveSlotSettings = () => {
+        const s = controller.getSettings();
+        const clone = (o) => (o && typeof o === 'object' ? JSON.parse(JSON.stringify(o)) : {});
+        if (slotId === 'main') return { apiConfig: clone(s.apiConfig) };
+        if (slotId === 'observer') return { autoArchiveEnabled: s.autoArchiveEnabled !== false, observerApiConfig: clone(s.observerApiConfig) };
+        if (slotId === 'reflector') return { reflectorEnabled: s.reflectorEnabled !== false, reflectorApiConfig: clone(s.reflectorApiConfig) };
+        if (slotId === 'epoch') return { epochCompactionEnabled: s.epochCompactionEnabled !== false, epochApiConfig: clone(s.epochApiConfig) };
+        if (slotId === 'decision') return { decisionRouterConfig: clone(s.decisionRouterConfig) };
+        if (slotId === 'embedding') return { embeddingRecallConfig: clone(s.embeddingRecallConfig) };
+        return { rerankerConfig: clone(s.rerankerConfig) };
+      };
+
       const bindBody = () => {
         const body = sheet.bodyEl;
         if (!body) return;
+        const keyInput = body.querySelector('#arc-slot-key');
+        if (keyInput) keyInput.value = formVals.apiKey || '';
 
         body.querySelectorAll('[data-slot-source]').forEach(btn => {
           btn.addEventListener('click', () => {
@@ -816,18 +830,6 @@ export function openApiSlotModal({
             bindBody();
           }
         });
-
-  const snapshotLiveSlotSettings = () => {
-    const s = controller.getSettings();
-    const clone = (o) => (o && typeof o === 'object' ? JSON.parse(JSON.stringify(o)) : {});
-    if (slotId === 'main') return { apiConfig: clone(s.apiConfig) };
-    if (slotId === 'observer') return { autoArchiveEnabled: s.autoArchiveEnabled !== false, observerApiConfig: clone(s.observerApiConfig) };
-    if (slotId === 'reflector') return { reflectorEnabled: s.reflectorEnabled !== false, reflectorApiConfig: clone(s.reflectorApiConfig) };
-    if (slotId === 'epoch') return { epochCompactionEnabled: s.epochCompactionEnabled !== false, epochApiConfig: clone(s.epochApiConfig) };
-    if (slotId === 'decision') return { decisionRouterConfig: clone(s.decisionRouterConfig) };
-    if (slotId === 'embedding') return { embeddingRecallConfig: clone(s.embeddingRecallConfig) };
-    return { rerankerConfig: clone(s.rerankerConfig) };
-  };
 
         body.querySelector('#arc-slot-rebuild-emb-btn')?.addEventListener('click', async (e) => {
           const btn = e.currentTarget;

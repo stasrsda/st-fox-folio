@@ -309,7 +309,7 @@ export async function openWorkbenchModal({
       });
       bannersEl.querySelector('#arc-dismiss-drift')?.addEventListener('click', () => {
         controller.dismissPostDriftAlerts?.();
-        onRefresh?.();
+        renderAll({ preserveScroll: true });
       });
 
       bannersEl.querySelector('#arc-undo-delete')?.addEventListener('click', async () => {

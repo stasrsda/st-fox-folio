@@ -567,12 +567,12 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
       if (!obs || typeof obs !== 'object') return false;
       if (Boolean(obs.supersededBy)) return false;
       if (obs.frame === 'ooc') return false;
-      if (obs.pinned === true) return true;
-      if (obs.archived === true) return false;
       if (obs.visibility === 'inner_only') return false;
       if (obs.visibility === 'private_to_subset' && (obs.category === 'secret' || (obs.beliefOverrides && Object.keys(obs.beliefOverrides).length > 0))) {
         return false;
       }
+      if (obs.pinned === true) return true;
+      if (obs.archived === true) return false;
       if (obs.sourceFloor === null || obs.sourceFloor === undefined) return true;
       return obs.sourceFloor <= cutoff;
     })
@@ -643,7 +643,7 @@ export function compileStaticPrefixSnapshot(ledger = {}, options = {}) {
 
   // Priority 2: Open / armed threads (preserved ahead of non-pinned observations under tight budgets)
   const openThreads = (Array.isArray(safeLedger.threads) ? safeLedger.threads : [])
-    .filter(th => th && (th.status === 'armed' || th.status === 'open'))
+    .filter(th => th && (th.status === 'armed' || th.status === 'open') && th.visibility !== 'inner_only')
     .sort((a, b) => (a.status === 'armed' ? 0 : 1) - (b.status === 'armed' ? 0 : 1));
 
   for (const th of openThreads) {
@@ -1057,7 +1057,7 @@ export function selectRawFloorExcerpts({
   const allObservationsByFloor = new Map();
   if (Array.isArray(safeLedger.observations)) {
     for (const obs of safeLedger.observations) {
-      if (!obs || typeof obs !== 'object') continue;
+      if (!obs || typeof obs !== 'object' || obs.supersededBy) continue;
       const floor = obs.sourceFloor;
       if (!floorGroups.has(floor)) continue;
       let list = allObservationsByFloor.get(floor);
@@ -1649,10 +1649,15 @@ export function compileDynamicInjection({
     ? Math.max(1, Math.floor(Number(options.maxPostCheckpointLines)))
     : 40;
 
+  const activeScenePeerSet = new Set([...presentPeers, 'user']);
   const allPostCheckpointObs = (Array.isArray(safeLedger.observations) ? safeLedger.observations : [])
     .filter(obs => {
       if (!obs || obs.archived === true || obs.supersededBy || obs.sourceFloor == null || obs.sourceFloor < dynamicMinFloor) return false;
       if (obs.frame === 'ooc' || obs.visibility === 'inner_only') return false;
+      if (obs.visibility === 'private_to_subset' && obs.category === 'secret') {
+        const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
+        if (kb.length > 0 && !kb.some(pid => activeScenePeerSet.has(pid))) return false;
+      }
       return true;
     })
     .sort((a, b) => a.sourceFloor - b.sourceFloor);
@@ -1861,68 +1866,6 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds = [], { enableVoice
     }
   }
   return lines;
-}
-
-function buildEpistemicProjectionLines(ledger, spotlightPeerIds = [], subagentBriefing = null, maxLines = 8) {
-  if (!Array.isArray(spotlightPeerIds) || spotlightPeerIds.length === 0) return [];
-  const briefingObsIds = new Set();
-  if (Array.isArray(subagentBriefing?.items)) {
-    for (const it of subagentBriefing.items) {
-      if (Array.isArray(it?.sourceObsIds)) {
-        for (const oid of it.sourceObsIds) briefingObsIds.add(oid);
-      }
-    }
-  }
-  const scored = [];
-  const seenKeys = new Set();
-  const spotSet = new Set(spotlightPeerIds);
-  const obsList = Array.isArray(ledger?.observations) ? ledger.observations : [];
-
-  for (const pid of spotlightPeerIds) {
-    const pName = resolvePeerLabel(ledger, pid);
-    for (const obs of obsList) {
-      if (!obs || obs.supersededBy || !obs.fact) continue;
-      const override = obs.beliefOverrides && Object.prototype.hasOwnProperty.call(obs.beliefOverrides, pid)
-        ? obs.beliefOverrides[pid]
-        : null;
-      if (override && typeof override.content === 'string' && override.content.trim()) {
-        const key = `bo:${pid}:${obs.id}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          const knowers = formatPeerList(ledger, obs.knownBy);
-          const secondOrderNote = knowers ? `知情者:${knowers}；对${pName}需维持信息差或岔开` : `请勿让${pName}直接知晓真相`;
-          scored.push({
-            score: 100 + (obs.sourceFloor ?? 0) * 0.01,
-            text: `- [误信|#${obs.sourceFloor ?? 0}楼] ${pName} 误以为：${override.content.trim().slice(0, 100)}（${secondOrderNote}）`,
-          });
-        }
-        continue;
-      }
-      const isPrivate = obs.visibility === 'inner_only' || obs.visibility === 'private_to_subset';
-      if (!isPrivate) continue;
-      const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
-      const knownByUserOrInScene = kb.includes('user') || kb.some(k => k !== pid && spotSet.has(k));
-      if (kb.length === 0 || kb.includes(pid) || !knownByUserOrInScene) continue;
-      const inBriefing = briefingObsIds.has(obs.id);
-      const isSecret = obs.category === 'secret';
-      const sal = Number(obs.salience) || 0;
-      if (!inBriefing && !isSecret && sal < 0.8) continue;
-      const key = `bs:${pid}:${obs.id}`;
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      const factClip = String(obs.fact).trim().slice(0, 95);
-      const score = (inBriefing ? 40 : 0) + (isSecret ? 25 : 0) + (sal * 20) + ((obs.sourceFloor ?? 0) * 0.01);
-      const knowers = formatPeerList(ledger, kb);
-      const secondOrderNote = knowers ? `知情者:${knowers}；对${pName}需隐瞒/打掩护，严禁读心` : '请勿让其读心或顺嘴提及';
-      scored.push({
-        score,
-        text: `- [盲区|#${obs.sourceFloor ?? 0}楼] ${pName} 尚不知晓：${factClip}${obs.fact.length > 95 ? '…' : ''}（${secondOrderNote}）`,
-      });
-    }
-  }
-
-  scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, maxLines).map(s => s.text);
 }
 
   const spotlightMvuSets = buildMvuTrackedSets(safeLedger, { mvuMirror: effectiveMvu, mvuDedup: options?.mvuDedup });

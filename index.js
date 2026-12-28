@@ -1553,7 +1553,17 @@ export function createArcLedgerController({
     runtimeStatus.pendingFloors = [];
     runtimeStatus.conflictState = null;
     lastMvuStatData = null;
-    lastCompiledSnapshot = { staticText: '', dynamicText: '', staticTokens: 0, dynamicTokens: 0, checkpointFloor: -1, updatedAt: 0 };
+    lastCompiledSnapshot = {
+      staticText: '',
+      dynamicText: '',
+      staticTokens: 0,
+      dynamicTokens: 0,
+      budgetTokens: getSettings()?.staticBudgetTokens || 18000,
+      frozenAtFloor: -1,
+      reusedTurns: 0,
+      effectiveReadMode: getSettings()?.readMode || 'hybrid_subagent',
+      compiledAt: 0,
+    };
 
     const ctx = getContext();
     if (ctx) clearInjectedPrompts(ctx);
@@ -1658,14 +1668,26 @@ export function createArcLedgerController({
     if (!activeLedger) {
       activeLedger = createEmptyLedger({ boundChatId: ctx.chatId || '' });
     }
+    const interceptChatSeq = chatChangeSeq;
+    const isInterceptorStale = () => interceptChatSeq !== chatChangeSeq || (ctx.chatId && activeChatId && ctx.chatId !== activeChatId);
 
     const activeChat = Array.isArray(ctx.chat) && ctx.chat.length > 0 ? ctx.chat : (Array.isArray(chat) ? chat : []);
     await ensureNativeRegex();
+    if (isInterceptorStale()) return;
 
     const mvuMirror = await refreshMvuMirror(ctx, activeLedger);
+    if (isInterceptorStale()) return;
     const cleanedRows = cleanChatRange(activeChat, 0, activeChat.length - 1, buildCleanerOptions());
     const latestRow = cleanedRows[cleanedRows.length - 1];
-    const latestUserText = latestRow?.text || '';
+    let latestUserRow = latestRow;
+    for (let i = cleanedRows.length - 1; i >= 0; i--) {
+      const msg = activeChat[cleanedRows[i].floor];
+      if (msg?.is_user) {
+        latestUserRow = cleanedRows[i];
+        break;
+      }
+    }
+    const latestUserText = latestUserRow?.text || '';
 
     const buildRecallCacheKey = () => {
       let anchorRow = latestRow;
@@ -1722,8 +1744,12 @@ export function createArcLedgerController({
     const cachedBriefing = readCachedRecall(recallCacheKey);
 
     // Fast 0ms pass for non-normal generation types (quiet / impersonate / swipe / regenerate / continue)
+    // Skip injection on quiet / impersonate to avoid polluting third-party quiet prompts.
     // Preserves cached subagentBriefing so swipe / regenerate / retry after 503 never loses recalled memories!
     if (type && type !== 'normal') {
+      if (type === 'quiet' || type === 'impersonate') {
+        return;
+      }
       const fastStaticOpts = getStaticCompileOptions(activeLedger);
       const fastPlan = computeLedgerContextPlan(activeLedger, {
         chatLength: activeChat.length,
@@ -1733,7 +1759,9 @@ export function createArcLedgerController({
       });
       const staticRes = getOrRefreshStaticPrefix(activeLedger, {
         ...fastStaticOpts,
+        forceRefresh: fastPlan.needsStaticRefresh === true,
       });
+      syncMode3Tools(ctx, activeLedger);
       const dynRes = compileDynamicInjection({
         ledger: activeLedger,
         latestUserText,
@@ -1959,24 +1987,27 @@ export function createArcLedgerController({
           message: err?.message || String(err),
         });
         const isUserAbort = err?.name === 'AbortError' || err?.message === 'ABORTED_BY_USER';
-        if (!isUserAbort) {
-          recordVisibleError({
-            slot: 'subagent',
-            message: err?.message || String(err),
-          });
-          if (settings.haltOnSubagentError !== false) {
-            runtimeStatus.state = 'error';
-            runtimeStatus.label = '查档失败已阻断正文';
-            emitStatusChange();
-            if (typeof abort === 'function') {
-              abort(true);
-            }
-            return;
+        if (isUserAbort || isInterceptorStale()) {
+          return;
+        }
+        recordVisibleError({
+          slot: 'subagent',
+          message: err?.message || String(err),
+        });
+        if (settings.haltOnSubagentError !== false) {
+          runtimeStatus.state = 'error';
+          runtimeStatus.label = '查档失败已阻断正文';
+          emitStatusChange();
+          if (typeof abort === 'function') {
+            abort(true);
           }
+          return;
         }
       }
       }
     }
+
+    if (isInterceptorStale()) return;
 
     if (settings.autoHideArchivedFloors === true) {
       syncAutoHiddenFloors(ctx, activeLedger, { maxHideFloorOverride: contextPlan.maxHideFloor });
@@ -3530,12 +3561,14 @@ export function createArcLedgerController({
         const imported = JSON.parse(JSON.stringify(candidate));
         if (activeLedger?.ledgerId) imported.ledgerId = activeLedger.ledgerId;
         if (activeLedger?.boundChatId) imported.boundChatId = activeLedger.boundChatId;
+        abortAllInFlightWrites();
+        imported.sessionToken = generateShortUid('sess');
         imported.staticPrefixSnapshot = null;
         imported.updatedAt = Date.now();
         const report = diagnoseAndRepairLedger(imported);
         activeLedger = imported;
-        lastRecallCache = null;
-        await persistLedger(activeLedger, { force: true });
+        clearRecallCache();
+        await persistLedger(activeLedger, { immediate: true });
         await refreshStaticPrefix();
         emitStatusChange();
         return {
@@ -3554,7 +3587,7 @@ export function createArcLedgerController({
       if ((report.repairedCount || 0) > 0) {
         activeLedger.staticPrefixSnapshot = null;
         activeLedger.updatedAt = Date.now();
-        await persistLedger(activeLedger, { force: true });
+        await persistLedger(activeLedger, { immediate: true });
         await refreshStaticPrefix();
       }
       emitStatusChange();
@@ -3585,7 +3618,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261227-11';
+  const UI_BUILD_ID = '20261228-1';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -3594,6 +3627,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     'assets/ui-banner-ivory.jpg',
     'assets/ui-banner-midnight.jpg',
     'assets/ui-banner-sakura.jpg',
+    'assets/theme-ink-bamboo.jpg',
+    'assets/theme-cyber-nebula.jpg',
     'src/anti-slop.js',
     'src/block-classifier.js',
     'src/compiler.js',

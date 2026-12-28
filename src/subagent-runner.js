@@ -442,7 +442,7 @@ function buildToolTurnUserPrompt({
 
 function buildSingleShotCatalogUserPrompt({ ledger, latestUserText, activeTurnPeers, unarchivedRecentFloors = [], hydeCueHints = [] }) {
   const obsCatalog = (Array.isArray(ledger?.observations) ? ledger.observations : [])
-    .filter(o => o && typeof o === 'object' && !o.supersededBy)
+    .filter(o => o && typeof o === 'object' && !o.supersededBy && o.visibility !== 'inner_only' && o.frame !== 'ooc')
     .slice(-80)
     .map(o => ({
       id: o.id,
@@ -570,7 +570,7 @@ export function verifySubagentItems(rawItems, ledger, activeTurnPeers) {
 
     for (const tid of candThreadIds) {
       const th = threadMap.get(tid);
-      if (!th) continue;
+      if (!th || th.visibility === 'inner_only') continue;
       validThreadIds.push(tid);
       const rawKnown = Array.isArray(th.knownBy) && th.knownBy.length > 0
         ? th.knownBy
@@ -800,7 +800,7 @@ export async function runMemorySubagent({
             if (signal?.aborted || timedOut) {
               return makeAbortOrTimeoutReturn(false, timedOut);
             }
-            const output = await readTools.executeTool(tc.name, tc.arguments, { signal });
+            const output = await readTools.executeTool(tc.name, tc.arguments, { signal: runCtrl.signal });
             resultsForTurn.push({
               id: tc.id,
               name: tc.name,

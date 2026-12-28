@@ -22,7 +22,7 @@ const MAX_SEARCH_LIMIT = 30;
 const DEFAULT_MAX_TABLE_ROWS = 15;
 const MAX_TABLE_ROWS = 50;
 const ALL_SEARCH_TYPES = Object.freeze(['observations', 'epochs', 'threads', 'relations', 'customTables']);
-const ROW_META_KEYS = new Set(['sourceFloor', 'lockedFields', 'fieldLockFloors', 'userLocked', 'updatedAt']);
+const ROW_META_KEYS = new Set(['sourceFloor', 'updatedFloor', 'lockedFields', 'fieldLockFloors', 'userLocked', 'updatedAt', '_fieldBackups']);
 
 export const READ_TOOL_DEFINITIONS = Object.freeze([
   {
@@ -392,6 +392,7 @@ function buildSearchRecords(ledger, options) {
 
   if (enabledTypes.has('observations')) {
     for (const obs of allObsList) {
+      if (obs?.visibility === 'inner_only' || obs?.frame === 'ooc') continue;
       if (!observationMatchesFilters(ledger, obs, { includeArchived, includeSuperseded, peerMatchSet, category, frame })) {
         continue;
       }
@@ -451,7 +452,7 @@ function buildSearchRecords(ledger, options) {
 
   if (enabledTypes.has('threads') && !hasObsOnlyFilter) {
     for (const th of ledger?.threads || []) {
-      if (!th || typeof th !== 'object') continue;
+      if (!th || typeof th !== 'object' || th.visibility === 'inner_only') continue;
       if (peerMatchSet && !matchesPeerInList(th.involvedPeers, peerMatchSet) && !matchesPeerInList(th.knownBy, peerMatchSet)) {
         continue;
       }
@@ -771,7 +772,7 @@ async function executeSearchLedger(ledger, args, { embeddingRecall, decisionRout
       const semanticHits = Array.isArray(rawSemantic)
         ? rawSemantic
         : (Array.isArray(rawSemantic?.hits) ? rawSemantic.hits : []);
-      usedEmbeddingRecall = true;
+      usedEmbeddingRecall = rawSemantic?.fallback !== true;
 
       for (const hit of semanticHits) {
         if (!hit || typeof hit !== 'object') continue;
@@ -1145,7 +1146,11 @@ function executeInspectEntitiesAndTables(ledger, args, { mvuMirror }) {
       ? {
         worldEvolution: {
           canonicalOverrides: deepClone((ledger?.worldState?.canonicalOverrides || []).filter(o => o && o.active !== false)),
-          progressClocks: deepClone(ledger?.worldState?.progressClocks || []),
+          progressClocks: deepClone(
+            Array.isArray(ledger?.worldState?.clocks) && ledger.worldState.clocks.length > 0
+              ? ledger.worldState.clocks
+              : (ledger?.worldState?.progressClocks || []),
+          ),
         },
       }
       : {}),

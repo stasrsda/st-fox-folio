@@ -57,7 +57,11 @@ function cloneExistingStore(existingStore) {
   if (!existingStore || typeof existingStore !== 'object' || Array.isArray(existingStore)) {
     return out;
   }
+  if (existingStore._meta && typeof existingStore._meta === 'object' && !Array.isArray(existingStore._meta)) {
+    out._meta = { ...existingStore._meta };
+  }
   for (const [id, entry] of Object.entries(existingStore)) {
+    if (id === '_meta') continue;
     if (entry && typeof entry === 'object' && isValidVector(entry.vec) && typeof entry.textHash === 'string') {
       out[id] = { vec: [...entry.vec], textHash: entry.textHash };
     }

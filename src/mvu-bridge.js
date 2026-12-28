@@ -34,7 +34,10 @@ export function resolveJsonPath(rootObj, rawPath) {
         .map(r => r.value);
       return { exists: mapped.length > 0, value: mapped };
     }
-    if (!(key in curr)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      return { exists: false, value: undefined };
+    }
+    if (!Object.prototype.hasOwnProperty.call(curr, key)) {
       return { exists: false, value: undefined };
     }
     curr = curr[key];
@@ -51,12 +54,11 @@ export function extractStatDataFromMessage(message, swipeIdOverride = undefined)
     if (message.variables[swipeId]?.stat_data && typeof message.variables[swipeId].stat_data === 'object') {
       return message.variables[swipeId].stat_data;
     }
-    if (message.variables[0]?.stat_data && typeof message.variables[0].stat_data === 'object') {
-      return message.variables[0].stat_data;
-    }
-    for (let i = message.variables.length - 1; i >= 0; i--) {
-      if (message.variables[i]?.stat_data && typeof message.variables[i].stat_data === 'object') {
-        return message.variables[i].stat_data;
+    // Only fall back when no explicit non-zero swipe branch was requested, preventing cross-swipe leaks
+    const hasExplicitSwipe = swipeIdOverride !== undefined || (message.swipe_id !== undefined && message.swipe_id !== null);
+    if (!hasExplicitSwipe || swipeId === 0) {
+      if (message.variables[0]?.stat_data && typeof message.variables[0].stat_data === 'object') {
+        return message.variables[0].stat_data;
       }
     }
   }

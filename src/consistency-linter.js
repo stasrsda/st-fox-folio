@@ -288,18 +288,28 @@ export function lintGeneratedReply({ ledger = {}, replyText = '' } = {}) {
   for (const [key, peer] of Object.entries(peersMap)) {
     if (!peer || typeof peer !== 'object' || peer.status !== 'deceased') continue;
     const pid = peer.id || key;
-    const name = String(peer.name || '').trim();
-    if (name.length < 2 || !textLower.includes(name.toLowerCase())) continue;
-    // Check if the name is followed closely by live speech/action verbs without memory/flashback framing
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const liveActionRe = new RegExp(`${escaped}[^。！？\\n]{0,14}(?:说道|开口|笑道|冷笑|皱眉|走上前|伸手|点头|摇头|轻声道|喝道|问道|答道|看着你|看向|递过|：“|：「)`);
-    if (liveActionRe.test(text) && !DECEASED_MEMORY_CTX_RE.test(text)) {
-      alerts.push({
-        kind: 'post_deceased_alive',
-        severity: 'high',
-        message: `疑似吃设定：已故角色「${name}」在刚生成的正文中直接出场说话/行动（建议检查或重摇）`,
-        entityIds: [pid],
-      });
+    const displayName = String(peer.name || '').trim();
+    const names = [displayName, ...(Array.isArray(peer.aliases) ? peer.aliases : [])]
+      .map(n => String(n || '').trim())
+      .filter(n => n.length >= 2);
+    for (const name of names) {
+      if (!textLower.includes(name.toLowerCase())) continue;
+      // Check if the name is followed closely by live speech/action verbs without local memory/flashback framing
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const liveActionRe = new RegExp(`${escaped}[^。！？\\n]{0,14}(?:说道|开口|笑道|冷笑|皱眉|走上前|伸手|点头|摇头|轻声道|喝道|问道|答道|看着你|看向|递过|：“|：「)`);
+      const m = liveActionRe.exec(text);
+      if (m) {
+        const localWin = text.slice(Math.max(0, m.index - 45), Math.min(text.length, m.index + m[0].length + 45));
+        if (!DECEASED_MEMORY_CTX_RE.test(localWin)) {
+          alerts.push({
+            kind: 'post_deceased_alive',
+            severity: 'high',
+            message: `疑似吃设定：已故角色「${displayName || name}」在刚生成的正文中直接出场说话/行动（建议检查或重摇）`,
+            entityIds: [pid],
+          });
+          break;
+        }
+      }
     }
   }
 
@@ -312,13 +322,17 @@ export function lintGeneratedReply({ ledger = {}, replyText = '' } = {}) {
     if (!textLower.includes(itemName.toLowerCase())) continue;
     const escaped = itemName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const useItemRe = new RegExp(`(?:取出|拿出|递出|拔出|握紧|戴上|举起|亮出|掏出)[^。！？\\n]{0,8}${escaped}|${escaped}[^。！？\\n]{0,10}(?:完好无损|递给你|塞进|握在手)`);
-    if (useItemRe.test(text) && !ITEM_REPAIR_CTX_RE.test(text)) {
-      alerts.push({
-        kind: 'post_broken_item_used',
-        severity: 'medium',
-        message: `疑似吃设定：已「${statusStr}」的物品「${itemName}」在正文中被直接取用（建议检查或重摇）`,
-        entityIds: [item.id || itemName],
-      });
+    const m = useItemRe.exec(text);
+    if (m) {
+      const localWin = text.slice(Math.max(0, m.index - 45), Math.min(text.length, m.index + m[0].length + 45));
+      if (!ITEM_REPAIR_CTX_RE.test(localWin)) {
+        alerts.push({
+          kind: 'post_broken_item_used',
+          severity: 'medium',
+          message: `疑似吃设定：已「${statusStr}」的物品「${itemName}」在正文中被直接取用（建议检查或重摇）`,
+          entityIds: [item.id || itemName],
+        });
+      }
     }
   }
 
