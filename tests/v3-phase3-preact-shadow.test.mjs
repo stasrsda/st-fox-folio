@@ -70,5 +70,5 @@ test('Phase 3 Shadow DOM & Preact TSX integration: all UI containers wire into s
   assert.ok(orbSrc.includes('composedPath'));
   assert.ok(themesSrc.includes('applyShadowTheme'));
   assert.ok(bannersTsx.includes('export function WorkbenchBanners'));
-  assert.ok(!workbenchSrc.includes('    ctx,\n'), 'workbench.js must not pass undefined ctx to mountWorkbenchBanners');
+  assert.ok(workbenchSrc.includes('ctx: initialCtx,'), 'workbench.js must pass initialCtx to mountWorkbenchBanners');
 });
