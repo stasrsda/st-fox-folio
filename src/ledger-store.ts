@@ -3278,6 +3278,16 @@ export function upsertCustomTableRow(ledger, tableId, row, { sourceFloor = null,
     existing[key] = deepClone(val);
   }
 
+  // Bound the rollback window by complete floors, never by individual cells.
+  if (isFloorMutation && existing._fieldBackups?.length > 30) {
+    const floors = new Set<number>();
+    for (const backup of existing._fieldBackups) floors.add(backup.floor);
+    if (floors.size > 30) {
+      const oldest = [...floors].sort((a, b) => b - a)[29];
+      existing._fieldBackups = existing._fieldBackups.filter(b => b.floor >= oldest);
+    }
+  }
+
   if (fromUser) {
     if (row.userLocked !== undefined) existing.userLocked = Boolean(row.userLocked);
     if (sourceFloor === null) existing.sourceFloor = null;
