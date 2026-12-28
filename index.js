@@ -3618,7 +3618,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261228-1';
+  const UI_BUILD_ID = '20261228-2';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -3651,6 +3651,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     'src/schema-bootstrap.js',
     'src/storage-adapter.js',
     'src/subagent-runner.js',
+    'src/voice-corpus.js',
     'src/worldbook-sync.js',
     'src/write-agents.js',
     'src/ui/dialog-kit.js',

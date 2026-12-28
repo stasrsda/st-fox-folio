@@ -1095,6 +1095,8 @@ export function createEmptyLedger({ ledgerId, boundChatId } = {}) {
     observations: [],
     epochs: [],
     sagas: [],
+    voiceCorpus: [],
+    pendingVoiceQuotes: [],
     peers: {},
     relations: [],
     threads: [],
@@ -1304,6 +1306,25 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
         }
       }
     }
+  }
+
+  // 3c. Voice Corpus & Pending Voice Quotes
+  if (Array.isArray(ledger.voiceCorpus)) {
+    const beforeVc = ledger.voiceCorpus.length;
+    ledger.voiceCorpus = ledger.voiceCorpus.filter(vc => {
+      if (!vc || typeof vc !== 'object') return false;
+      if (vc.floor !== null && vc.floor !== undefined && vc.floor >= cutoff) {
+        return !dropLocked && vc.userLocked === true;
+      }
+      return true;
+    });
+    removedCount += Math.max(0, beforeVc - ledger.voiceCorpus.length);
+  }
+  if (Array.isArray(ledger.pendingVoiceQuotes)) {
+    ledger.pendingVoiceQuotes = ledger.pendingVoiceQuotes.filter(vq => {
+      if (!vq || typeof vq !== 'object') return false;
+      return vq.floor === null || vq.floor === undefined || vq.floor < cutoff;
+    });
   }
 
   // 4. Threads
@@ -2894,6 +2915,12 @@ export function mergePeerAliases(ledger, sourcePeerId, targetPeerId) {
       redirectedCount++;
     }
   }
+  for (const vc of ledger.voiceCorpus || []) {
+    if (vc && vc.speaker === sourcePeerId) {
+      vc.speaker = canonicalTargetId;
+      redirectedCount++;
+    }
+  }
 
   // 3. Redirect sceneState.presentPeers & worldState.items.owner
   const presentPeers = ledger.worldState?.sceneState?.presentPeers;
@@ -3315,7 +3342,21 @@ export function consolidateRedundantObservations(ledger, options = {}) {
  * @returns {{ deleted: boolean, removedQuote: object|null }}
  */
 export function deleteObservationQuote(ledger, obsId, target = {}) {
-  if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.observations) || !obsId) {
+  if (!ledger || typeof ledger !== 'object') {
+    return { deleted: false, removedQuote: null };
+  }
+  // Support deleting from dedicated ledger.voiceCorpus (hybrid voice-corpus entries)
+  const voiceId = target?.voiceId || (typeof obsId === 'string' && obsId.startsWith('vc_') ? obsId : '');
+  if (voiceId && Array.isArray(ledger.voiceCorpus)) {
+    const vIdx = ledger.voiceCorpus.findIndex(v => v && v.id === voiceId);
+    if (vIdx >= 0) {
+      const [removed] = ledger.voiceCorpus.splice(vIdx, 1);
+      ledger.staticPrefixSnapshot = null;
+      ledger.updatedAt = Date.now();
+      return { deleted: true, removedQuote: removed };
+    }
+  }
+  if (!Array.isArray(ledger.observations) || !obsId) {
     return { deleted: false, removedQuote: null };
   }
   const obs = ledger.observations.find(o => o && o.id === obsId);
@@ -3368,6 +3409,8 @@ export function diagnoseAndRepairLedger(ledger) {
   if (!Array.isArray(ledger.observations)) ledger.observations = [];
   if (!Array.isArray(ledger.epochs)) ledger.epochs = [];
   if (!Array.isArray(ledger.sagas)) ledger.sagas = [];
+  if (!Array.isArray(ledger.voiceCorpus)) ledger.voiceCorpus = [];
+  if (!Array.isArray(ledger.pendingVoiceQuotes)) ledger.pendingVoiceQuotes = [];
   if (!Array.isArray(ledger.relations)) ledger.relations = [];
   if (!Array.isArray(ledger.threads)) ledger.threads = [];
   if (!ledger.peers || typeof ledger.peers !== 'object') ledger.peers = {};

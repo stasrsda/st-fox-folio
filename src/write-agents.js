@@ -23,6 +23,11 @@ import {
   normalizeTextForCompare,
 } from './message-key.js';
 import { estimateTokens, hybridLocalRetrieveObservations } from './local-search.js';
+import {
+  ingestFloorVoiceQuotes,
+  selectPendingVoiceBatch,
+  applyVoiceAttributionResults,
+} from './voice-corpus.js';
 import { DEFAULT_CUSTOM_TABLE_UPDATE_RULE } from './schema-bootstrap.js';
 import {
   callSecondaryLLM,
@@ -365,7 +370,7 @@ async function consultDecisionRouter({
   return { proceed: true, draft: enforceNonPresentGuard(audited) };
 }
 
-export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksEnabled = false } = {}) {
+export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksEnabled = false, hasPendingVoice = false } = {}) {
   const lines = [
     '你是角色扮演记忆系统的「异步观察员 (Observer)」。请严格基于给定的已清洗楼层文本提取客观事实增量，仅输出合法 JSON，严禁输出文学描写、抒情套话或多余解释。',
     '核心规则：',
@@ -378,6 +383,9 @@ export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksE
   ];
   if (progressClocksEnabled) {
     lines.push('7. 离线势力进度钟（已开启）：worldUpdates.clockUpdates[] 可根据本批次的时间跨度与局势演变，推进/回退已有 activeClocks 或新建关键暗线时钟：{ "id": "已有ID或留空新建", "name": "暗线名", "owner": "关联势力", "delta": 1, "max": 6, "triggerEffect": "满格后果", "status": "active|paused|cancelled", "note": "推进/变化原因" }。仅在时间明显流逝或相关局势推进时才变动，无进展则不输出。');
+  }
+  if (hasPendingVoice) {
+    lines.push('【待审语料顺风车归属】输入中的 pendingVoiceQuotes 是若干带上下文的模糊对话台词，请在 JSON 根级顺手附带 "voiceAttributions": { "vq_ID": "实际说话人peer_id或user或DROP" }（若该句是旁白/心理独白/念信/OOC则标 "DROP"）。');
   }
   lines.push(
     isMultiFloor
@@ -456,7 +464,7 @@ function selectRelevantWorldbookEntriesForBatch(worldInfoEntries, annotatedText,
 
 const MAX_OBSERVER_KNOWN_PEERS = 40;
 
-function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasByFloor, worldInfoEntries = [], progressClocksEnabled = false }) {
+function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasByFloor, worldInfoEntries = [], progressClocksEnabled = false, pendingVoiceQuotes = [] }) {
   const presentSet = new Set(
     Array.isArray(ledger?.worldState?.sceneState?.presentPeers)
       ? ledger.worldState.sceneState.presentPeers
@@ -680,12 +688,14 @@ function buildObserverUserPrompt({ ledger, batchItems, annotatedText, mvuDeltasB
     ...(matchedWorldbookEntries ? { matchedWorldbookEntries } : {}),
     ...(Object.keys(mvuContext).length > 0 ? { mvuDeltasByFloor: mvuContext } : {}),
     ...(Object.keys(extractedStructuredBlocksByFloor).length > 0 ? { extractedStructuredBlocksByFloor } : {}),
+    ...(Array.isArray(pendingVoiceQuotes) && pendingVoiceQuotes.length > 0 ? { pendingVoiceQuotes } : {}),
   });
 }
 
 const OBSERVER_RECOGNIZED_ROOT_KEYS = [
   'floors',
   'frame',
+  'voiceAttributions',
   'observations',
   'observations_add',
   'peerSignals',
@@ -1165,7 +1175,26 @@ export async function runObserverBatch({
     const { annotatedText, sentenceMap } = annotateMessagesForExtraction(batchItems);
     const itemByFloor = new Map(batchItems.map(item => [item.floor, item]));
 
-    const systemPrompt = String(customSystemPrompt || '').trim() || buildObserverSystemPrompt(batchItems.length > 1, { progressClocksEnabled });
+    // 0ms local voice-corpus extraction & confidence routing (runs on BOTH real-time & backfill)
+    const userNameHint = ledger?.peers?.user?.name || batchItems.find(it => it.isUser)?.speaker || '';
+    for (const item of batchItems) {
+      ingestFloorVoiceQuotes(ledger, {
+        floor: item.floor,
+        isUser: item.isUser,
+        cleanText: item.rawText,
+        userName: userNameHint,
+      });
+    }
+    const maxBatchFloor = Math.max(...batchFloors);
+    const pendingVoiceQuotes = selectPendingVoiceBatch(ledger, {
+      currentFloor: maxBatchFloor,
+      force: isBackfill && batchItems.length >= 3,
+    });
+
+    const systemPrompt = String(customSystemPrompt || '').trim() || buildObserverSystemPrompt(batchItems.length > 1, {
+      progressClocksEnabled,
+      hasPendingVoice: pendingVoiceQuotes.length > 0,
+    });
     const userPrompt = buildObserverUserPrompt({
       ledger,
       batchItems,
@@ -1173,6 +1202,7 @@ export async function runObserverBatch({
       mvuDeltasByFloor,
       worldInfoEntries,
       progressClocksEnabled,
+      pendingVoiceQuotes,
     });
 
     let llmOutcome;
@@ -1307,6 +1337,14 @@ export async function runObserverBatch({
       if (commitRes.applied) {
         result.processedFloors.push(floorNum);
       }
+    }
+
+    if (
+      !isSessionTokenStale(ledger, expectedSessionToken) &&
+      llmOutcome.parsed?.voiceAttributions &&
+      typeof llmOutcome.parsed.voiceAttributions === 'object'
+    ) {
+      applyVoiceAttributionResults(ledger, llmOutcome.parsed.voiceAttributions);
     }
   }
 

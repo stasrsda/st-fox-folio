@@ -1443,6 +1443,40 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
   }
 
   const candidates = [];
+
+  // Primary source: dedicated hybrid voiceCorpus (strictly speakerVerified === true; never unverified pending items)
+  if (Array.isArray(ledger.voiceCorpus) && ledger.voiceCorpus.length > 0) {
+    for (const vc of ledger.voiceCorpus) {
+      if (!vc || typeof vc !== 'object' || vc.speakerVerified !== true || !vc.text) continue;
+      const vcSpeaker = vc.speaker === 'user' ? 'user' : resolveCanonicalPeerId(ledger, vc.speaker);
+      if (vcSpeaker !== canonicalTarget) continue;
+      const text = stripZeroWidth(vc.text).trim();
+      if (text.length < 4) continue;
+      const len = text.length;
+      let lenBonus = 0;
+      if (len >= 10 && len <= 65) lenBonus = 0.35;
+      else if ((len >= 6 && len < 10) || (len > 65 && len <= 110)) lenBonus = 0.15;
+      else if (len < 6) lenBonus = -0.35;
+      const toneBonus = /[？！?!…—]/.test(text) ? 0.1 : 0;
+      const aiBonus = vc.source === 'ai_batch_verified' ? 0.08 : 0;
+      const floor = Number.isFinite(Number(vc.floor)) ? Math.floor(Number(vc.floor)) : null;
+      const score = 0.6 + lenBonus + toneBonus + aiBonus;
+      const clipped = text.length > 90 ? `${text.slice(0, 88)}…` : text;
+      candidates.push({
+        obsId: vc.id || '',
+        quoteIndex: 0,
+        fullText: text,
+        text: clipped,
+        floor,
+        score,
+        archived: false,
+        grams: extractSearchGrams(clipped),
+      });
+    }
+  }
+
+  // Backwards-compatible fallback for older saves without dedicated voiceCorpus entries for this peer
+  if (candidates.length === 0) {
   for (const obs of Array.isArray(ledger.observations) ? ledger.observations : []) {
     if (!obs || typeof obs !== 'object' || obs.supersededBy) continue;
     if ((obs.frame || 'present') !== 'present') continue;
@@ -1489,6 +1523,7 @@ export function selectPeerVoiceAnchors(ledger, peerId, options = {}) {
         grams: extractSearchGrams(clipped),
       });
     }
+  }
   }
 
   if (candidates.length === 0) return [];
@@ -1566,6 +1601,31 @@ export function listPeerVoiceCorpus(ledger, peerId, options = {}) {
   }
 
   const allItems = [];
+
+  // Primary source: dedicated verified voiceCorpus (never exposes pendingVoiceQuotes)
+  if (Array.isArray(ledger.voiceCorpus) && ledger.voiceCorpus.length > 0) {
+    for (const vc of ledger.voiceCorpus) {
+      if (!vc || typeof vc !== 'object' || vc.speakerVerified !== true || !vc.text) continue;
+      const vcSpeaker = vc.speaker === 'user' ? 'user' : resolveCanonicalPeerId(ledger, vc.speaker);
+      if (vcSpeaker !== canonicalTarget) continue;
+      const text = stripZeroWidth(vc.text).trim();
+      if (!text) continue;
+      const floor = Number.isFinite(Number(vc.floor)) ? Math.floor(Number(vc.floor)) : null;
+      const key = `${vc.id || ''}::0`;
+      allItems.push({
+        obsId: vc.id || '',
+        quoteIndex: 0,
+        text: text.length > 90 ? `${text.slice(0, 88)}…` : text,
+        fullText: text,
+        floor,
+        archived: false,
+        isActiveAnchor: activeKeys.has(key),
+      });
+    }
+  }
+
+  // Backwards-compatible fallback for older saves
+  if (allItems.length === 0) {
   for (const obs of Array.isArray(ledger.observations) ? ledger.observations : []) {
     if (!obs || typeof obs !== 'object' || obs.supersededBy) continue;
     if ((obs.frame || 'present') !== 'present') continue;
@@ -1598,6 +1658,7 @@ export function listPeerVoiceCorpus(ledger, peerId, options = {}) {
         isActiveAnchor: activeKeys.has(key),
       });
     }
+  }
   }
 
   allItems.sort((a, b) => {
