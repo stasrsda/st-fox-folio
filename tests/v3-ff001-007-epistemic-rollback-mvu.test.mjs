@@ -712,3 +712,114 @@ test('Codex Round 2 P0-B: single-shot subagent catalog, verifySubagentItems (obs
     }
   }
 });
+
+test('Codex Round 3 mixed-floor matrix: supersededBy, ooc, and unextracted <ta_inner> never decrypt raw floor in @D1, read_raw_floors, or search_ledger', async () => {
+  const makeMixedFixture = ({ floor1Text = '交接茶杯。FOX713', presentPeers = ['amy'] } = {}) => {
+    const ledger = createEmptyLedger({ boundChatId: 'r3_mixed_matrix' });
+    ledger.peers.user = { id: 'user', name: '主角', tier: 'core', status: 'active', sourceFloor: 0 };
+    ledger.peers.amy = { id: 'amy', name: '艾琳', tier: 'core', status: 'active', sourceFloor: 0 };
+    ledger.peers.bob = { id: 'bob', name: '鲍勃', tier: 'core', status: 'active', sourceFloor: 0 };
+    ledger.lastArchivedFloor = 28;
+    ledger.worldState.sceneState.presentPeers = presentPeers;
+    ledger.observations.push(
+      {
+        id: 'p',
+        fact: '交接茶杯',
+        sourceFloor: 1,
+        visibility: 'spoken',
+        category: 'event',
+        frame: 'present',
+        knownBy: ['user', 'amy', 'bob'],
+      },
+      {
+        id: 's',
+        fact: 'FOX713',
+        sourceFloor: 1,
+        visibility: 'private_to_subset',
+        category: 'secret',
+        frame: 'present',
+        knownBy: ['user', 'bob'],
+      },
+      {
+        id: 'p_pure',
+        fact: '西市古董摊购得铜镜',
+        sourceFloor: 2,
+        visibility: 'spoken',
+        category: 'event',
+        frame: 'present',
+        knownBy: ['user', 'amy', 'bob'],
+      },
+    );
+    const chat = Array.from({ length: 30 }, (_, i) => ({
+      is_user: i % 2 === 0,
+      name: i % 2 === 0 ? '主角' : '艾琳',
+      mes: i === 1 ? floor1Text : (i === 2 ? '西市古董摊购得铜镜，镜背刻着云纹。' : '日常'),
+    }));
+    return { ledger, chat };
+  };
+
+  // Case 1 (P0-1a): s.supersededBy = 'x' MUST NOT decrypt raw floor 1 in @D1 or read_raw_floors
+  {
+    const { ledger, chat } = makeMixedFixture();
+    ledger.observations[1].supersededBy = 'x';
+    ledger.observations.push({
+      id: 'x',
+      fact: '更新后的秘密 FOX713',
+      sourceFloor: 3,
+      visibility: 'private_to_subset',
+      category: 'secret',
+      frame: 'present',
+      knownBy: ['user', 'bob'],
+    });
+    const dyn = compileDynamicInjection({ ledger, chat, currentChatLength: 30, mode: 'pure_wide_prefix', latestUserText: '交接茶杯' });
+    assert.ok(!dyn.text.includes('FOX713'), 'P0-1a failed: supersededBy decrypted raw floor 1 in @D1');
+    const tools = createReadTools({ ledger, chat });
+    for (const cleaned of [true, false]) {
+      const r = JSON.parse(await tools.executeTool('read_raw_floors', { startFloor: 1, endFloor: 1, cleaned }));
+      assert.ok(!JSON.stringify(r).includes('FOX713'), `P0-1a failed: read_raw_floors(cleaned=${cleaned}) leaked FOX713`);
+    }
+  }
+
+  // Case 2 (P0-1b): s.frame = 'ooc' MUST NOT bypass raw-floor gate in read_raw_floors (cleaned=true & false) or @D1
+  {
+    const { ledger, chat } = makeMixedFixture();
+    ledger.observations[1].frame = 'ooc';
+    const dyn = compileDynamicInjection({ ledger, chat, currentChatLength: 30, mode: 'pure_wide_prefix', latestUserText: '交接茶杯' });
+    assert.ok(!dyn.text.includes('FOX713'), 'P0-1b failed: ooc observation bypassed @D1 raw floor gate');
+    const tools = createReadTools({ ledger, chat });
+    for (const cleaned of [true, false]) {
+      const r = JSON.parse(await tools.executeTool('read_raw_floors', { startFloor: 1, endFloor: 1, cleaned }));
+      assert.ok(!JSON.stringify(r).includes('FOX713'), `P0-1b failed: read_raw_floors(cleaned=${cleaned}) leaked ooc floor FOX713`);
+    }
+  }
+
+  // Case 3 (P0-2): Observer missed extracting inner_only obs; raw floor has <ta_inner>FOX713</ta_inner>
+  // Must strip <ta_inner> in @D1 selectRawFloorExcerpts, read_raw_floors, AND search_ledger rawFloorSnippet, without mutating chat
+  {
+    const origFloor1 = '交接茶杯。<ta_inner>FOX713</ta_inner>';
+    const { ledger, chat } = makeMixedFixture({ floor1Text: origFloor1 });
+    // Remove s to simulate Observer missing the inner block
+    ledger.observations = ledger.observations.filter(o => o.id !== 's');
+
+    const dyn = compileDynamicInjection({ ledger, chat, currentChatLength: 30, mode: 'pure_wide_prefix', latestUserText: '交接茶杯' });
+    assert.ok(!dyn.text.includes('FOX713'), 'P0-2 failed: unextracted <ta_inner> leaked into @D1 raw excerpt');
+    assert.ok(dyn.text.includes('交接茶杯'), 'P0-2 public prose should still be preserved in @D1');
+
+    const tools = createReadTools({ ledger, chat });
+    const searchRes = JSON.parse(await tools.executeTool('search_ledger', { query: 'FOX713', limit: 10 }));
+    const lexHitP = (searchRes.hits || []).find(h => h.id === 'p' && (h.sources || []).includes('lexical'));
+    assert.equal(lexHitP, undefined, 'P0-2 failed: search_ledger rawFloorSnippet lexically matched unextracted <ta_inner>');
+    assert.equal(chat[1].mes, origFloor1, 'P0-2 failed: original chat[1].mes must never be mutated');
+  }
+
+  // Positive controls: pure public floor 2 recalled for Amy; Bob alone can still recall floor 1
+  {
+    const { ledger, chat } = makeMixedFixture({ presentPeers: ['amy'] });
+    const dynPub = compileDynamicInjection({ ledger, chat, currentChatLength: 30, mode: 'pure_wide_prefix', latestUserText: '西市古董摊购得铜镜' });
+    assert.ok(dynPub.text.includes('镜背刻着云纹'), 'Positive control failed: pure public floor 2 must still be recalled for Amy');
+
+    const { ledger: bobLedger, chat: bobChat } = makeMixedFixture({ presentPeers: ['bob'] });
+    const dynBob = compileDynamicInjection({ ledger: bobLedger, chat: bobChat, currentChatLength: 30, mode: 'pure_wide_prefix', latestUserText: '交接茶杯' });
+    assert.ok(dynBob.text.includes('FOX713'), 'Positive control failed: authorized Bob alone should recall floor 1');
+  }
+});

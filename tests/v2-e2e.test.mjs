@@ -549,7 +549,7 @@ test('E2E 2: Full 3-Mode switching lifecycle (pure_wide_prefix -> hybrid_subagen
   }
 });
 
-test('E2E 3: Multi-NPC epistemic isolation — A<->B secret never leaks into C Reflector prompt & surfaces inline ⚠️ naming 林掌柜 in Mode 2 recall', async () => {
+test('E2E 3: Multi-NPC epistemic isolation — A<->B secret never leaks into C Reflector prompt or co-present shared @D1', async () => {
   const { ctx, prompts } = createMockSTHost({
     chatId: 'chat_epistemic_e2e',
     chat: [

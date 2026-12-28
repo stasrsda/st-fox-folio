@@ -8,8 +8,12 @@
  */
 
 import { cleanChatRange } from './regex-cleaner.js';
-import { redactChatSliceInnerOnly } from './block-classifier.js';
-import { isRecordAuthorizedForCurrentScene } from './epistemic-policy.js';
+import { redactChatSliceInnerOnly, resolveChatMessageRawText, stripInnerOnlyBlocksFromText } from './block-classifier.js';
+import {
+  isRecordAuthorizedForCurrentScene,
+  isFloorAuthorizedForCurrentScene,
+  collectFloorObservationsForVisibility,
+} from './epistemic-policy.js';
 import {
   extractSearchGrams,
   scoreQueryOverlap,
@@ -395,16 +399,8 @@ function buildSearchRecords(ledger, options) {
   const rangeEnd = hasFloorRange ? Math.max(Number(floorRange[0]), Number(floorRange[1])) : null;
 
   if (enabledTypes.has('observations')) {
-    const mixedSecretFloors = new Set<number>();
-    for (const o of allObsList) {
-      if (
-        o &&
-        (o.visibility === 'inner_only' || o.visibility === 'private_to_subset') &&
-        Number.isInteger(o.sourceFloor)
-      ) {
-        mixedSecretFloors.add(o.sourceFloor);
-      }
-    }
+    const floorVisMap = collectFloorObservationsForVisibility(ledger);
+    const blockRules = Array.isArray(ledger?.blockRules) ? ledger.blockRules : [];
     for (const obs of allObsList) {
       if (obs?.frame === 'ooc' || !isRecordAuthorizedForCurrentScene(ledger, obs)) continue;
       if (!observationMatchesFilters(ledger, obs, { includeArchived, includeSuperseded, peerMatchSet, category, frame })) {
@@ -422,14 +418,12 @@ function buildSearchRecords(ledger, options) {
         Number.isInteger(obs.sourceFloor) &&
         obs.sourceFloor >= 0 &&
         obs.sourceFloor < chat.length &&
-        !mixedSecretFloors.has(obs.sourceFloor)
+        isFloorAuthorizedForCurrentScene(ledger, floorVisMap.get(obs.sourceFloor) || [])
       ) {
         const rawMsg = chat[obs.sourceFloor];
-        const rawMes = typeof rawMsg?.mes === 'string'
-          ? rawMsg.mes
-          : (Array.isArray(rawMsg?.swipes) ? String(rawMsg.swipes[rawMsg.swipe_id ?? 0] || '') : '');
+        const rawMes = resolveChatMessageRawText(rawMsg);
         if (rawMes) {
-          rawFloorSnippet = rawMes
+          rawFloorSnippet = stripInnerOnlyBlocksFromText(rawMes, blockRules).text
             .replace(/<(think|thought|thinking|style|script)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
             .replace(/<[^>]+>/g, ' ')
             .replace(/\s+/g, ' ')
@@ -1076,22 +1070,15 @@ function executeReadRawFloors(chat, args, { ledger, nativeRegex, cleanerOptions 
     })
     : readRawFloorSlice(maskedSliceChat, clampedStart, effectiveEnd);
 
-  // Epistemic guard (FF-003): if a floor contains inner_only or unauthorized private_to_subset observations,
-  // never return raw unredacted floor text (even when cleaned=false); fall back to visible observation facts only.
-  const obsByFloor = new Map<number, any[]>();
-  for (const obs of Array.isArray(ledger?.observations) ? ledger.observations : []) {
-    if (!obs || obs.frame === 'ooc' || !Number.isInteger(obs.sourceFloor)) continue;
-    if (obs.sourceFloor < clampedStart || obs.sourceFloor > effectiveEnd) continue;
-    if (!obsByFloor.has(obs.sourceFloor)) obsByFloor.set(obs.sourceFloor, []);
-    obsByFloor.get(obs.sourceFloor).push(obs);
-  }
+  // Epistemic guard (FF-003): evaluate raw-floor visibility using ALL observations on the floor
+  // (including superseded, archived, and ooc); only exclude superseded/ooc when building fallback visibleFacts.
+  const obsByFloor = collectFloorObservationsForVisibility(ledger, { minFloor: clampedStart, maxFloor: effectiveEnd });
 
   const safeCollected = collected.map(row => {
     const floorObs = obsByFloor.get(row.floor) || [];
-    const hasUnauthorized = floorObs.some(o => !isRecordAuthorizedForCurrentScene(ledger, o));
-    if (!hasUnauthorized) return row;
+    if (isFloorAuthorizedForCurrentScene(ledger, floorObs)) return row;
     const visibleFacts = floorObs
-      .filter(o => !o.supersededBy && isRecordAuthorizedForCurrentScene(ledger, o) && typeof o.fact === 'string' && o.fact.trim())
+      .filter(o => !o.supersededBy && o.frame !== 'ooc' && isRecordAuthorizedForCurrentScene(ledger, o) && typeof o.fact === 'string' && o.fact.trim())
       .map(o => o.fact.trim());
     return {
       ...row,

@@ -113,3 +113,34 @@ export function isFloorAuthorizedForCurrentScene(
   }
   return true;
 }
+
+/**
+ * Collects ALL observations belonging to the target floor(s) for raw-floor visibility authorization.
+ * Intentionally INCLUDES superseded, archived, and `ooc` observations: superseding or archiving
+ * a fact never decrypts or erases restricted text that still exists on the raw chat floor.
+ */
+export function collectFloorObservationsForVisibility(
+  ledger: Record<string, any>,
+  options: { floorSet?: Set<number> | Map<number, any>; minFloor?: number; maxFloor?: number } = {},
+): Map<number, any[]> {
+  const byFloor = new Map<number, any[]>();
+  const obsList = Array.isArray(ledger?.observations) ? ledger.observations : [];
+  const floorSet = options?.floorSet || null;
+  const minFloor = Number.isFinite(options?.minFloor) ? Math.floor(Number(options.minFloor)) : null;
+  const maxFloor = Number.isFinite(options?.maxFloor) ? Math.floor(Number(options.maxFloor)) : null;
+
+  for (const obs of obsList) {
+    if (!obs || typeof obs !== 'object' || !Number.isInteger(obs.sourceFloor)) continue;
+    const f = obs.sourceFloor;
+    if (floorSet && !floorSet.has(f)) continue;
+    if (minFloor !== null && f < minFloor) continue;
+    if (maxFloor !== null && f > maxFloor) continue;
+    let list = byFloor.get(f);
+    if (!list) {
+      list = [];
+      byFloor.set(f, list);
+    }
+    list.push(obs);
+  }
+  return byFloor;
+}

@@ -27,7 +27,12 @@ import { cleanFloorText } from './regex-cleaner.js';
 import { recordObservationRecalls } from './ledger-store.js';
 import { runConsistencyLinter } from './consistency-linter.js';
 import { detectRecentRepetition } from './anti-slop.js';
-import { isRecordAuthorizedForCurrentScene, isFloorAuthorizedForCurrentScene } from './epistemic-policy.js';
+import { resolveChatMessageRawText, stripInnerOnlyBlocksFromText } from './block-classifier.js';
+import {
+  isRecordAuthorizedForCurrentScene,
+  isFloorAuthorizedForCurrentScene,
+  collectFloorObservationsForVisibility,
+} from './epistemic-policy.js';
 
 export const BUDGET_PRESETS = Object.freeze({
   light: 6000,
@@ -926,15 +931,21 @@ function formatSubagentBriefingItems(subagentBriefing) {
   return lines;
 }
 
-function cleanRawFloorStoryText(msg, { floor, chatLength, cleanerOptions = {}, nativeRegex = null }: Record<string, any> = {}) {
+function cleanRawFloorStoryText(msg, { floor, chatLength, cleanerOptions = {}, nativeRegex = null, blockRules = null }: Record<string, any> = {}) {
   if (!msg || typeof msg !== 'object' || (msg.is_system === true && msg.extra?.foxfolioAutoHidden !== true)) return '';
-  const activeSwipe = Array.isArray(msg.swipes) ? msg.swipes[msg.swipe_id ?? 0] : undefined;
-  const rawText = String(msg.mes ?? activeSwipe ?? msg.text ?? '');
+  const rawText = resolveChatMessageRawText(msg);
   if (!rawText.trim()) return '';
 
   const safeCleanerOpts = cleanerOptions && typeof cleanerOptions === 'object' ? cleanerOptions : {};
+  const effectiveBlockRules = Array.isArray(blockRules)
+    ? blockRules
+    : (Array.isArray(safeCleanerOpts.blockRules) ? safeCleanerOpts.blockRules : []);
+  // Strip explicit inner_only tags BEFORE cleanFloorText so UNWRAP_SHELL_RE can never unwrap <ta_inner>
+  const preRedacted = stripInnerOnlyBlocksFromText(rawText, effectiveBlockRules).text;
+  if (!preRedacted.trim()) return '';
+
   const effectiveNativeRegex = nativeRegex ?? safeCleanerOpts.nativeRegex ?? null;
-  const cleaned = cleanFloorText(rawText, {
+  const cleaned = cleanFloorText(preRedacted, {
     ...safeCleanerOpts,
     isUser: Boolean(msg.is_user),
     depth: Number.isFinite(safeCleanerOpts.depth)
@@ -1056,22 +1067,9 @@ export function selectRawFloorExcerpts({
 
   if (floorGroups.size === 0) return [];
 
-  // Index ALL ledger observations for candidate floors (not just the subset in `hits`)
-  // so mixed public+inner_only or public+secret floors are gated by the entire floor.
-  const allObservationsByFloor = new Map<any, any>();
-  if (Array.isArray(safeLedger.observations)) {
-    for (const obs of safeLedger.observations) {
-      if (!obs || typeof obs !== 'object' || obs.supersededBy) continue;
-      const floor = obs.sourceFloor;
-      if (!floorGroups.has(floor)) continue;
-      let list = allObservationsByFloor.get(floor);
-      if (!list) {
-        list = [];
-        allObservationsByFloor.set(floor, list);
-      }
-      list.push(obs);
-    }
-  }
+  // Index ALL ledger observations for candidate floors (including superseded, archived, and ooc)
+  // because superseding or marking an observation ooc never decrypts the raw chat floor.
+  const allObservationsByFloor = collectFloorObservationsForVisibility(safeLedger, { floorSet: floorGroups });
 
   const activeTurnPeers = new Set([...safePresentPeers, 'user']);
   const eligible = [];
@@ -1081,10 +1079,11 @@ export function selectRawFloorExcerpts({
     if (matchedNonInner.length === 0) continue;
     if (group.bestNonInnerScore < safeMinScore) continue;
 
-    const floorObs = allObservationsByFloor.get(group.floor) || group.observations;
-    // If ANY observation on this floor is inner_only, ooc, or an unauthorized private_to_subset record,
-    // strictly exclude the entire floor from raw-floor recall.
-    if (!isFloorAuthorizedForCurrentScene(safeLedger, floorObs, { presentPeers: safePresentPeers })) continue;
+    const allFloorObs = allObservationsByFloor.get(group.floor) || group.observations;
+    // Raw-floor visibility gate uses ALL observations on the floor (including superseded & ooc).
+    if (!isFloorAuthorizedForCurrentScene(safeLedger, allFloorObs, { presentPeers: safePresentPeers })) continue;
+    const floorObs = allFloorObs.filter(obs => !obs.supersededBy);
+    if (floorObs.length === 0) continue;
     const nonPresentFrame = floorObs.find(obs => obs.frame && obs.frame !== 'present')?.frame || 'present';
 
     let knownByIntersection = null;
@@ -1163,6 +1162,7 @@ export function selectRawFloorExcerpts({
       chatLength: chat.length,
       cleanerOptions,
       nativeRegex,
+      blockRules: Array.isArray(safeLedger?.blockRules) ? safeLedger.blockRules : undefined,
     });
     if (!cleanedText) continue;
     const speaker = msg.name || (msg.is_user ? 'User' : 'Char');
