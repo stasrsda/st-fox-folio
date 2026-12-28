@@ -3618,7 +3618,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261228-v3-3';
+  const UI_BUILD_ID = '20261228-v3-4';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',
@@ -3666,33 +3666,28 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     'src/ui/workbench.js',
   ];
 
+  function getExtensionRootUrl() {
+    try {
+      return String(import.meta.url || '').replace(/\/(?:dist\/[^/?#]+|src\/[^?#]+|index\.js)(?:[?#].*)?$/, '/');
+    } catch {
+      return './';
+    }
+  }
+
   async function refreshPluginHttpCache() {
     if (typeof fetch !== 'function') return;
+    const base = getExtensionRootUrl();
+    const coreFiles = ['manifest.json', 'dist/index.js', 'style.css'];
     await Promise.allSettled(
-      PLUGIN_ASSET_FILES.map(rel => {
-        const url = new URL(`./${rel}`, import.meta.url).href;
-        return fetch(url, { cache: 'reload' });
-      }),
+      coreFiles.map(rel => fetch(new URL(rel, base).href, { cache: 'reload' })),
     );
   }
 
   async function hardReloadAfterUpdate() {
     await refreshPluginHttpCache();
-    try {
-      if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
-        const keys = await caches.keys();
-        await Promise.allSettled(keys.map(k => caches.delete(k)));
-      }
-    } catch {
-      // ignore CacheStorage errors
-    }
-    try {
-      const nextUrl = new URL(window.location.href);
-      nextUrl.searchParams.set('_foxf_r', String(Date.now()));
-      window.location.replace(nextUrl.href);
-    } catch {
-      window.location?.reload?.();
-    }
+    // Gentle native reload: do NOT wipe global TauriTavern CacheStorage or rewrite URL query params
+    // (rewriting window.location with ?_foxf_r=... drops active chat restoration in TauriTavern).
+    window.location?.reload?.();
   }
 
   async function detectAndHealStaleBundle() {
@@ -3707,7 +3702,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       // ignore
     }
     try {
-      const manifestUrl = new URL('./manifest.json', import.meta.url).href;
+      const manifestUrl = new URL('manifest.json', getExtensionRootUrl()).href;
       const resp = await fetch(manifestUrl, { cache: 'no-store' });
       if (!resp.ok) return;
       const diskManifest = await resp.json();
