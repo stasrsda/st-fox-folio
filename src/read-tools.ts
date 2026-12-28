@@ -391,6 +391,16 @@ function buildSearchRecords(ledger, options) {
   const rangeEnd = hasFloorRange ? Math.max(Number(floorRange[0]), Number(floorRange[1])) : null;
 
   if (enabledTypes.has('observations')) {
+    const mixedSecretFloors = new Set<number>();
+    for (const o of allObsList) {
+      if (
+        o &&
+        (o.visibility === 'inner_only' || o.visibility === 'private_to_subset') &&
+        Number.isInteger(o.sourceFloor)
+      ) {
+        mixedSecretFloors.add(o.sourceFloor);
+      }
+    }
     for (const obs of allObsList) {
       if (obs?.visibility === 'inner_only' || obs?.frame === 'ooc') continue;
       if (!observationMatchesFilters(ledger, obs, { includeArchived, includeSuperseded, peerMatchSet, category, frame })) {
@@ -403,7 +413,13 @@ function buildSearchRecords(ledger, options) {
       const claimTexts = (obs.claims || []).map(c => (typeof c === 'string' ? c : (c?.claim || c?.text || c?.statement || ''))).join(' ');
       const quoteTexts = (obs.verifiedQuotes || []).map(q => q?.text || '').join(' ');
       let rawFloorSnippet = '';
-      if (Array.isArray(chat) && Number.isInteger(obs.sourceFloor) && obs.sourceFloor >= 0 && obs.sourceFloor < chat.length) {
+      if (
+        Array.isArray(chat) &&
+        Number.isInteger(obs.sourceFloor) &&
+        obs.sourceFloor >= 0 &&
+        obs.sourceFloor < chat.length &&
+        !mixedSecretFloors.has(obs.sourceFloor)
+      ) {
         const rawMsg = chat[obs.sourceFloor];
         const rawMes = typeof rawMsg?.mes === 'string'
           ? rawMsg.mes

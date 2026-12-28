@@ -9,7 +9,7 @@
 import { cleanChatRange, cleanFloorText, loadNativeRegexEngine, stripLeakedMarkupTags, collectSafeHostStripScripts } from './src/regex-cleaner.js';
 import { createDiagnosticLogger } from './src/diag-logger.js';
 import { lintGeneratedReply } from './src/consistency-linter.js';
-import { scanMarkupBlocks, classifyScannedBlocks, mergeBlockRules } from './src/block-classifier.js';
+import { scanMarkupBlocks, classifyScannedBlocks, mergeBlockRules, maskInnerOnlyBlocksInChatCopy } from './src/block-classifier.js';
 import { computeLedgerContextPlan } from './src/context-plan.js';
 import { buildRelationGraphView } from './src/relation-graph.js';
 import { createStorageAdapter } from './src/storage-adapter.js';
@@ -149,6 +149,7 @@ function createDefaultSettingsV2() {
     consistencyLinterEnabled: true,
     antiSlopEnabled: true,
     voiceAnchorsEnabled: true,
+    maskRecentInnerBlocks: false,
     apiConfig: {
       channel: 'direct', // 'direct' | 'profile'
       baseUrl: '',
@@ -1705,7 +1706,25 @@ export function createArcLedgerController({
       const anchorMsg = anchorFloor >= 0 ? activeChat[anchorFloor] : null;
       const anchorSwipeId = Number.isFinite(Number(anchorMsg?.swipe_id)) ? Math.floor(Number(anchorMsg.swipe_id)) : 0;
       const anchorText = String(anchorRow?.text || '').trim();
-      return `${chatKey}|lg:${ledgerKey}|m:${modeKey}|f:${anchorFloor}|sw:${anchorSwipeId}|l:${anchorText.length}|h:${fnv1aHash(anchorText)}`;
+      const presentPeersKey = Array.isArray(activeLedger?.worldState?.sceneState?.presentPeers)
+        ? activeLedger.worldState.sceneState.presentPeers.map(String).sort().join(',')
+        : '';
+      return `${chatKey}|lg:${ledgerKey}|m:${modeKey}|pp:${presentPeersKey}|f:${anchorFloor}|sw:${anchorSwipeId}|l:${anchorText.length}|h:${fnv1aHash(anchorText)}`;
+    };
+
+    const applyOptionalNearFloorInnerMask = () => {
+      if (settings.maskRecentInnerBlocks !== true) return;
+      if (!Array.isArray(chat) || chat === ctx.chat) return;
+      const { maskedChat, maskedCount } = maskInnerOnlyBlocksInChatCopy(chat, activeLedger, {
+        keepRecentFloors: settings.keepRecentVisibleFloors ?? 16,
+      });
+      if (maskedCount > 0) {
+        for (let i = 0; i < maskedChat.length; i++) {
+          if (maskedChat[i] !== chat[i]) {
+            chat[i] = maskedChat[i];
+          }
+        }
+      }
     };
 
     const readCachedRecall = cacheKey => {
@@ -1785,6 +1804,7 @@ export function createArcLedgerController({
         },
       });
       injectPrompts(ctx, staticRes.snapshot.text, dynRes.text, settings.injectionDepth ?? 1);
+      applyOptionalNearFloorInnerMask();
       if (cachedBriefing) {
         recordTrace({
           kind: 'subagent_cache_hit',
@@ -2040,6 +2060,7 @@ export function createArcLedgerController({
     });
 
     injectPrompts(ctx, snapshot.text, dynamicRes.text, settings.injectionDepth ?? 1);
+    applyOptionalNearFloorInnerMask();
 
     lastCompiledSnapshot = {
       staticText: snapshot.text || '',
@@ -3618,7 +3639,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return controller.onGenerateInterceptor(chat, contextSize, abort, type);
   };
 
-  const UI_BUILD_ID = '20261228-v3-5';
+  const UI_BUILD_ID = '20261228-v3-6';
   const PLUGIN_ASSET_FILES = [
     'manifest.json',
     'index.js',

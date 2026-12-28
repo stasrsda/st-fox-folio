@@ -170,6 +170,7 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
       setBool('#arc-cfg-voice-anchors', 'voiceAnchorsEnabled');
       setBool('#arc-cfg-consistency', 'consistencyLinterEnabled');
       setBool('#arc-cfg-anti-slop', 'antiSlopEnabled');
+      setBool('#arc-cfg-mask-inner', 'maskRecentInnerBlocks');
       setBool('#arc-cfg-raw-recall', 'rawFloorRecallEnabled');
       setBool('#arc-cfg-auto-check-update', 'autoCheckUpdate');
       setBool('#arc-cfg-auto-install-update', 'autoInstallUpdate');
@@ -385,6 +386,10 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
           ${renderSwitch({ id: 'arc-cfg-consistency', checked: draft.consistencyLinterEnabled !== false, ariaLabel: '防吃设定校验' })}
         </div>
         <div class="arc-sheet-row">
+          <div class="arc-sheet-row-info"><strong>近楼 inner_only 内心块遮罩（实验性）</strong><small>仅在发给主模型的临时副本中抹除近楼明确标记的 inner_only 内心块（不改原始聊天记录，不留“此处有秘密”提示）。⚠️ 注意：开启后会改变历史上下文，导致官方 KV Cache 缓存省钱失效（多账号轮询反代可放心开）</small></div>
+          ${renderSwitch({ id: 'arc-cfg-mask-inner', checked: Boolean(draft.maskRecentInnerBlocks), ariaLabel: '近楼内心块遮罩' })}
+        </div>
+        <div class="arc-sheet-row">
           <div class="arc-sheet-row-info"><strong>查档自动参考 MVU 数值变动</strong><small>避免与 MVU 变量体系重复注入</small></div>
           ${renderSwitch({ id: 'arc-cfg-mvu-gate', checked: draft.subagentMvuGate !== false, ariaLabel: 'MVU 门控' })}
         </div>
@@ -561,6 +566,7 @@ export function openRuntimeSettingsModal({ controller, onSaved = null } = {}) {
           voiceAnchorsEnabled: draft.voiceAnchorsEnabled,
           consistencyLinterEnabled: draft.consistencyLinterEnabled,
           antiSlopEnabled: draft.antiSlopEnabled,
+          maskRecentInnerBlocks: draft.maskRecentInnerBlocks,
           rawFloorRecallEnabled: draft.rawFloorRecallEnabled,
           autoCheckUpdate: draft.autoCheckUpdate,
           autoInstallUpdate: draft.autoInstallUpdate,

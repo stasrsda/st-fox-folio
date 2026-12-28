@@ -44,6 +44,7 @@ export interface ExtensionSettings {
   autoHideArchivedFloors: boolean;
   autoSyncDynamicWorldbook: boolean;
   antiSlopEnabled: boolean;
+  maskRecentInnerBlocks?: boolean;
   progressClocksEnabled: boolean;
   observerWorldbookInit: boolean;
   reflectorEnabled: boolean;

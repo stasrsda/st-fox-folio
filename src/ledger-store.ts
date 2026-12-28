@@ -2175,6 +2175,31 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
     if (target && !target.userLocked && !isFieldLocked(target, 'supersededBy')) {
       target.supersededBy = newId;
       target.supersededFloor = floorNum;
+      const replacer = ledger.observations.find(o => o && o.id === newId);
+      const oldFact = typeof target.fact === 'string' ? target.fact.trim() : '';
+      if (
+        replacer &&
+        oldFact &&
+        !replacer.userLocked &&
+        !isFieldLocked(replacer, 'beliefOverrides') &&
+        Array.isArray(target.knownBy) &&
+        target.knownBy.length > 0
+      ) {
+        const replacerKnown = new Set(Array.isArray(replacer.knownBy) ? replacer.knownBy : []);
+        for (const pid of target.knownBy) {
+          if (!pid || pid === 'user' || replacerKnown.has(pid)) continue;
+          if (!replacer.beliefOverrides || typeof replacer.beliefOverrides !== 'object') {
+            replacer.beliefOverrides = {};
+          }
+          if (!Object.prototype.hasOwnProperty.call(replacer.beliefOverrides, pid)) {
+            replacer.beliefOverrides[pid] = {
+              content: oldFact,
+              sourceType: 'outdated_prior_belief',
+              floor: target.sourceFloor ?? null,
+            };
+          }
+        }
+      }
     }
   }
 

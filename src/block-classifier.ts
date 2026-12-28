@@ -354,3 +354,64 @@ export async function classifyScannedBlocks({
 
   return mergeBlockRules(existingRules, [...heuristicResolved, ...llmResolved]);
 }
+
+const DEFAULT_INNER_ONLY_TAG_RE = /<(?:ta_inner|inner|inner_monologue|inner_thought|character_thought|secret_thought)(?:\s[^>]*)?>[\s\S]*?<\/(?:ta_inner|inner|inner_monologue|inner_thought|character_thought|secret_thought)\s*>/gi;
+
+/**
+ * Strips ONLY explicitly marked `inner_only` blocks (from `blockRules` with `role === 'inner_only'`
+ * plus built-in inner monologue XML tags) without leaving any "secret hidden" placeholder text.
+ */
+export function stripInnerOnlyBlocksFromText(rawText: string, blockRules: any[] = []): { text: string; changed: boolean } {
+  const input = typeof rawText === 'string' ? rawText : '';
+  if (!input) return { text: input, changed: false };
+
+  let text = input;
+  const innerRules = (Array.isArray(blockRules) ? blockRules : []).filter(r => r && r.role === 'inner_only');
+  if (innerRules.length > 0) {
+    const res = applyBlockRulesToText(text, innerRules);
+    if (res.appliedRules.length > 0) {
+      text = res.text;
+    }
+  }
+
+  text = text.replace(DEFAULT_INNER_ONLY_TAG_RE, '');
+  text = text.replace(/\n{3,}/g, '\n\n').trim();
+
+  if (text === input.trim()) {
+    return { text: input, changed: false };
+  }
+  return { text, changed: true };
+}
+
+/**
+ * Non-destructively masks explicit `inner_only` blocks on recent floors of a chat array.
+ * Returns a new array where only modified entries are shallow-cloned (`{ ...msg, mes }`).
+ * NEVER mutates the caller's `chat` array or any original message object inside it.
+ */
+export function maskInnerOnlyBlocksInChatCopy(
+  chat: any[],
+  ledger: Record<string, any> | null = null,
+  { keepRecentFloors = 16 }: { keepRecentFloors?: number } = {},
+): { maskedChat: any[]; maskedCount: number } {
+  if (!Array.isArray(chat) || chat.length === 0) {
+    return { maskedChat: Array.isArray(chat) ? chat.slice() : [], maskedCount: 0 };
+  }
+  const blockRules = Array.isArray(ledger?.blockRules) ? ledger.blockRules : [];
+  const windowSize = Math.max(1, Math.floor(Number(keepRecentFloors) || 16));
+  const startIdx = Math.max(0, chat.length - windowSize);
+
+  const maskedChat = chat.slice();
+  let maskedCount = 0;
+
+  for (let i = startIdx; i < maskedChat.length; i++) {
+    const msg = maskedChat[i];
+    if (!msg || typeof msg !== 'object' || typeof msg.mes !== 'string' || !msg.mes) continue;
+    const res = stripInnerOnlyBlocksFromText(msg.mes, blockRules);
+    if (res.changed && res.text) {
+      maskedChat[i] = { ...msg, mes: res.text };
+      maskedCount += 1;
+    }
+  }
+
+  return { maskedChat, maskedCount };
+}

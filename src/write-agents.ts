@@ -1176,10 +1176,14 @@ export async function runObserverBatch({
     const itemByFloor = new Map(batchItems.map(item => [item.floor, item]));
 
     const maxBatchFloor = Math.max(...batchFloors);
-    const pendingVoiceQuotes = selectPendingVoiceBatch(ledger, {
-      currentFloor: maxBatchFloor,
-      force: isBackfill && batchItems.length >= 3,
-    });
+    const pendingPoolCount = Array.isArray(ledger?.pendingVoiceQuotes) ? ledger.pendingVoiceQuotes.length : 0;
+    const deferVoiceHitchhike = isBackfill && batchItems.length >= 4 && pendingPoolCount < 15;
+    const pendingVoiceQuotes = deferVoiceHitchhike
+      ? []
+      : selectPendingVoiceBatch(ledger, {
+          currentFloor: maxBatchFloor,
+          force: isBackfill && batchItems.length >= 3,
+        });
 
     const trimmedCustomPrompt = String(customSystemPrompt || '').trim();
     const systemPrompt = trimmedCustomPrompt
@@ -1227,6 +1231,11 @@ export async function runObserverBatch({
       for (const item of batchItems) {
         if (isSessionTokenStale(ledger, expectedSessionToken)) {
           return result;
+        }
+        const liveMsg = chat[item.floor];
+        const liveSwipeId = liveMsg?.swipe_id ?? 0;
+        if (!liveMsg || liveSwipeId !== item.swipeId) {
+          continue;
         }
         const applied = applyObserverDelta(
           ledger,
@@ -1311,6 +1320,12 @@ export async function runObserverBatch({
 
       if (!audit.proceed) {
         result.errors.push({ floor: floorNum, message: audit.rejectReason });
+        continue;
+      }
+
+      const liveMsg = chat[floorNum];
+      const liveSwipeId = liveMsg?.swipe_id ?? 0;
+      if (!liveMsg || liveSwipeId !== floorItem.swipeId) {
         continue;
       }
 
@@ -1531,10 +1546,7 @@ async function runEpochCompactionIfNeeded({
       o.pinned !== true &&
       o.userLocked !== true &&
       o.visibility !== 'inner_only' &&
-      !(
-        o.visibility === 'private_to_subset' &&
-        (o.category === 'secret' || (o.beliefOverrides && Object.keys(o.beliefOverrides).length > 0))
-      ),
+      o.visibility !== 'private_to_subset',
     )
     .slice()
     .sort((a, b) => (a.sourceFloor ?? 0) - (b.sourceFloor ?? 0));
