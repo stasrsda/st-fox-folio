@@ -418,6 +418,23 @@ export function createStorageAdapter({
     : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
   const pendingTimers = new Map<any, any>();
 
+  // Independent lanes: a slow upload must not hold up IndexedDB or another chat.
+  const localWrites = new Map<string, Promise<void>>();
+  const remoteWrites = new Map<string, Promise<void>>();
+  function inOrder<T>(queue: Map<string, Promise<void>>, key: string, work: () => Promise<T>): Promise<T> {
+    const prior = queue.get(key);
+    const task = prior ? prior.then(work) : work();
+    // Callers still see their own errors, but a failed task cannot poison the queue.
+    const tail = task.then(() => {}, () => {});
+    queue.set(key, tail);
+    void tail.then(() => { if (queue.get(key) === tail) queue.delete(key); });
+    return task;
+  }
+
+  function uploadInOrder(fileName: string, snapshot: any) {
+    return inOrder(remoteWrites, fileName, () => uploadRemoteLedger(fileName, snapshot));
+  }
+
   function buildHeaders(extra: Record<string, any> = {}) {
     const base = typeof getRequestHeaders === 'function' ? (getRequestHeaders() || {}) : {};
     return { ...base, ...extra };
@@ -530,10 +547,14 @@ export function createStorageAdapter({
       ? ref.fileName
       : toAsciiLedgerFileName(ref.ledgerId);
 
-    const [rawLocal, rawRemote] = await Promise.all([
-      store.getLedger(ref.ledgerId),
-      fetchRemoteLedger(fileName),
-    ]);
+    // Never hold a local write lock across the network. Compare against the latest
+    // committed local value, not a snapshot taken before a slow remote fetch.
+    const rawRemote = await fetchRemoteLedger(fileName);
+    return inOrder(localWrites, ref.ledgerId, () => reconcileLedger(ref, rawRemote));
+  }
+
+  async function reconcileLedger(ref, rawRemote) {
+    const rawLocal = await store.getLedger(ref.ledgerId);
 
     const localLedger = isStructurallyValidLedger(rawLocal) ? rawLocal : null;
     const remoteLedger = isStructurallyValidLedger(rawRemote) ? rawRemote : null;
@@ -641,27 +662,30 @@ export function createStorageAdapter({
     ledger.ledgerId = ledgerId;
     ledger.boundChatId = boundChatId;
 
-    await store.setLedger(ledgerId, savedLedger);
-    if (isPlainObject(chatMetadata)) {
-      chatMetadata.arc_ledger_ref = ref;
-    }
+    let upload: Promise<boolean> | undefined;
+    await inOrder(localWrites, ledgerId, async () => {
+      await store.setLedger(ledgerId, savedLedger);
+      if (isPlainObject(chatMetadata)) {
+        chatMetadata.arc_ledger_ref = ref;
+      }
 
-    const existingTimer = pendingTimers.get(ledgerId);
-    if (existingTimer) {
-      clearTimeout(existingTimer.timer ?? existingTimer);
-      pendingTimers.delete(ledgerId);
-    }
-
-    if (immediate || debounceMs <= 0) {
-      await uploadRemoteLedger(fileName, savedLedger);
-    } else {
-      const timer = setTimeout(() => {
+      const existingTimer = pendingTimers.get(ledgerId);
+      if (existingTimer) {
+        clearTimeout(existingTimer.timer ?? existingTimer);
         pendingTimers.delete(ledgerId);
-        void uploadRemoteLedger(fileName, savedLedger);
-      }, debounceMs);
-      pendingTimers.set(ledgerId, { timer, fileName, savedLedger });
-    }
+      }
 
+      if (immediate || debounceMs <= 0) {
+        upload = uploadInOrder(fileName, savedLedger);
+      } else {
+        const timer = setTimeout(() => {
+          pendingTimers.delete(ledgerId);
+          void uploadInOrder(fileName, savedLedger);
+        }, debounceMs);
+        pendingTimers.set(ledgerId, { timer, fileName, savedLedger });
+      }
+    });
+    if (upload) await upload;
     return ref;
   }
 
@@ -769,7 +793,7 @@ export function createStorageAdapter({
       clearTimeout(entry?.timer ?? entry);
       pendingTimers.delete(id);
       if (entry?.fileName && entry?.savedLedger) {
-        void uploadRemoteLedger(entry.fileName, entry.savedLedger);
+        void uploadInOrder(entry.fileName, entry.savedLedger);
       }
     }
   }

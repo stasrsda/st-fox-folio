@@ -15,6 +15,7 @@
  *   detectSafetyRefusal runs before parseRobustJson.
  */
 
+import { resolveChatMessageRawText, stripInnerOnlyBlocksFromText } from './block-classifier.js';
 import { cleanChatRange } from './regex-cleaner.js';
 import {
   annotateMessagesForExtraction,
@@ -1094,6 +1095,7 @@ export function evaluatePeerReflectionNeed(ledger, peerId, options: Record<strin
  */
 export async function runObserverBatch({
   ledger,
+  getLiveChat,
   chat,
   floors,
   apiConfig,
@@ -1142,11 +1144,22 @@ export async function runObserverBatch({
 
   const cleanedByFloor = new Map(cleanedRows.map(row => [row.floor, row]));
   const eligibleItems = [];
+  // slice() retains message object references. Snapshot primitive values before awaiting the model.
+  const revision = (msg: any) => JSON.stringify([
+    msg?.swipe_id ?? 0, msg?.name, !!msg?.is_user, !!msg?.is_system, resolveChatMessageRawText(msg),
+  ]);
+  const revisions = new Map<number, string>();
+  function batchIsCurrent(items: any[]) {
+    if (signal?.aborted || isSessionTokenStale(ledger, expectedSessionToken)) return false;
+    const live = typeof getLiveChat === 'function' ? getLiveChat() : chat;
+    return items.every(({floor}) => live?.[floor] && revision(live[floor]) === revisions.get(floor));
+  }
 
   for (const f of targetFloors) {
     const row = cleanedByFloor.get(f);
     if (!row) continue;
     const msg = chat[f];
+    revisions.set(f, revision(msg));
     const swipeId = msg?.swipe_id ?? 0;
     const branchUid = `floor_${f}_sw_${swipeId}`;
     eligibleItems.push({
@@ -1171,6 +1184,7 @@ export async function runObserverBatch({
     }
 
     const batchItems = eligibleItems.slice(start, start + effectiveBatchSize);
+    if (!batchIsCurrent(batchItems)) return { ...result, stale: true };
     const batchFloors = batchItems.map(item => item.floor);
     const { annotatedText, sentenceMap } = annotateMessagesForExtraction(batchItems);
     const itemByFloor = new Map(batchItems.map(item => [item.floor, item]));
@@ -1223,9 +1237,7 @@ export async function runObserverBatch({
       continue;
     }
 
-    if (llmOutcome.stale) {
-      return result;
-    }
+    if (llmOutcome.stale || !batchIsCurrent(batchItems)) return { ...result, stale: true };
 
     if (llmOutcome.skippedBySafety) {
       for (const item of batchItems) {
@@ -1318,6 +1330,7 @@ export async function runObserverBatch({
         return result;
       }
 
+      if (!batchIsCurrent(batchItems)) return { ...result, stale: true };
       if (!audit.proceed) {
         result.errors.push({ floor: floorNum, message: audit.rejectReason });
         continue;
@@ -1349,10 +1362,19 @@ export async function runObserverBatch({
         // 0ms local voice-corpus ingestion runs ONLY after Observer commits a present-timeline floor
         if ((audit.draft?.frame || 'present') === 'present') {
           const userNameHint = ledger?.peers?.user?.name || batchItems.find(it => it.isUser)?.speaker || '';
+          // Normal story cleaning can unwrap tagged thoughts. Remove them before parsing quotes.
+          const redacted = stripInnerOnlyBlocksFromText(
+            resolveChatMessageRawText(chat[floorNum]), cleanerOptions?.blockRules ?? ledger.blockRules,
+          );
+          const voiceText = redacted.changed
+            ? cleanChatRange([{ ...chat[floorNum], mes: redacted.text }], 0, 0, {
+                ...cleanerOptions, depth: chat.length - 1 - floorNum, ...(nativeRegex ? { nativeRegex } : {}),
+              })[0]?.text ?? ''
+            : floorItem.rawText;
           ingestFloorVoiceQuotes(ledger, {
             floor: floorItem.floor,
             isUser: floorItem.isUser,
-            cleanText: floorItem.rawText,
+            cleanText: voiceText,
             userName: userNameHint,
           });
         }
@@ -1545,6 +1567,7 @@ async function runEpochCompactionIfNeeded({
       !o.supersededBy &&
       o.pinned !== true &&
       o.userLocked !== true &&
+      o.frame !== 'ooc' &&
       o.visibility !== 'inner_only' &&
       o.visibility !== 'private_to_subset',
     )

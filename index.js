@@ -1366,6 +1366,10 @@ export function createArcLedgerController({
         const res = await runObserverBatch({
           ledger,
           chat: chatSnapshot,
+          getLiveChat: () => {
+            const live = getContext();
+            return expectedChatId && live?.chatId !== expectedChatId ? null : live?.chat;
+          },
           floors,
           apiConfig: writeApiCfg,
           nativeRegex: settings.useNativeRegex ? nativeRegexEngine : null,
@@ -1378,10 +1382,10 @@ export function createArcLedgerController({
           customSystemPrompt: settings.customPrompts?.observer || '',
           worldInfoEntries,
           progressClocksEnabled: settings.progressClocksEnabled === true,
-      progressClocksRevealActive: settings.progressClocksRevealActive === true,
           signal: ctrl.signal,
         });
 
+        if (res.stale) return res;
         if (Array.isArray(res?.errors) && res.errors.length > 0) {
           recordVisibleError({
             slot: 'observer',
@@ -2160,6 +2164,10 @@ export function createArcLedgerController({
         const res = await runObserverBatch({
           ledger: ledgerRef,
           chat: chatSnapshot,
+          getLiveChat: () => {
+            const live = getContext();
+            return expectedChatId && live?.chatId !== expectedChatId ? null : live?.chat;
+          },
           floors: slice,
           apiConfig: writeApiCfg,
           nativeRegex: settings.useNativeRegex ? nativeRegexEngine : null,
@@ -2172,11 +2180,10 @@ export function createArcLedgerController({
           customSystemPrompt: settings.customPrompts?.observer || '',
           worldInfoEntries,
           progressClocksEnabled: settings.progressClocksEnabled === true,
-      progressClocksRevealActive: settings.progressClocksRevealActive === true,
           signal: ctrl.signal,
         });
 
-        if (ctrl.signal.aborted || ledgerRef !== activeLedger || ledgerRef.sessionToken !== expectedSessionToken) {
+        if (res.stale || ctrl.signal.aborted || ledgerRef !== activeLedger || ledgerRef.sessionToken !== expectedSessionToken) {
           break;
         }
 

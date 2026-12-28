@@ -304,9 +304,10 @@ function buildPeerEntryContent(ledger, peer, userName) {
   // 5. Threads known by this peer
   const peerThreads = (Array.isArray(ledger.threads) ? ledger.threads : [])
     .filter(t => {
-      if (!t || !t.title) return false;
+      if (!t || !t.title || t.frame === 'ooc') return false;
       const kb = Array.isArray(t.knownBy) ? t.knownBy : [];
       const inv = Array.isArray(t.involvedPeers) ? t.involvedPeers : [];
+      if (t.visibility === 'inner_only' || t.visibility === 'private_to_subset') return kb.includes(peer.id);
       return kb.includes(peer.id) || (kb.length === 0 && inv.includes(peer.id));
     });
   if (peerThreads.length > 0) {
@@ -397,7 +398,7 @@ function buildWorldEvolutionContent(ledger, userName) {
 
   // 5. Public active threads overview (exclude resolved/dropped and private threads)
   const threads = (Array.isArray(ledger.threads) ? ledger.threads : []).filter(t => {
-    if (!t || !t.title) return false;
+    if (!t || !t.title || t.frame === 'ooc') return false;
     const st = t.status || 'open';
     if (st === 'resolved' || st === 'dropped') return false;
     if (t.visibility === 'inner_only' || t.visibility === 'private_to_subset') return false;

@@ -509,6 +509,11 @@ function renderStaticPrefixText(acceptedBlocks) {
   return `<arc_ledger_static>\n${sectionTexts.join('\n\n')}\n</arc_ledger_static>`;
 }
 
+function clockVisibility(options: Record<string, any>) {
+  if (options?.progressClocksEnabled !== true) return 'off';
+  return options.progressClocksRevealActive === true ? 'director' : 'triggered';
+}
+
 /**
  * Compiles a frozen checkpointed static prefix snapshot (<arc_ledger_static>) strictly
  * within budgetTokens priority order, omitting volatile worldState.sceneState and
@@ -740,6 +745,7 @@ export function compileStaticPrefixSnapshot(ledger: Record<string, any> = {}, op
     tokenEstimate: estimateTokens(text),
     generatedAt: Date.now(),
     reusedTurns: 0,
+    clockVisibility: clockVisibility(options),
   };
 }
 
@@ -766,7 +772,8 @@ export function getOrRefreshStaticPrefix(ledger, options: Record<string, any> = 
       (oldCheckpoint < 0 && lastArchived >= 0)
     );
 
-  if (existing && typeof existing === 'object' && typeof existing.text === 'string' && !existingIsStaleEmpty && !options?.forceRefresh) {
+  if (existing && typeof existing === 'object' && typeof existing.text === 'string' && !existingIsStaleEmpty &&
+      existing.clockVisibility === clockVisibility(options) && !options?.forceRefresh) {
     existing.reusedTurns = (existing.reusedTurns || 0) + 1;
     return { snapshot: existing, rebuilt: false };
   }
@@ -1449,6 +1456,10 @@ export function selectPeerVoiceAnchors(ledger, peerId, options: Record<string, a
 
   const candidates = [];
 
+  const floorIndex = options.voiceFloorIndex ?? collectFloorObservationsForVisibility(ledger);
+  const canQuote = (floor: number | null) => floor == null ||
+    isFloorAuthorizedForCurrentScene(ledger, floorIndex.get(floor) ?? []);
+
   // Primary source: dedicated hybrid voiceCorpus (strictly speakerVerified === true; never unverified pending items)
   if (Array.isArray(ledger.voiceCorpus) && ledger.voiceCorpus.length > 0) {
     for (const vc of ledger.voiceCorpus) {
@@ -1464,7 +1475,8 @@ export function selectPeerVoiceAnchors(ledger, peerId, options: Record<string, a
       else if (len < 6) lenBonus = -0.35;
       const toneBonus = /[？！?!…—]/.test(text) ? 0.1 : 0;
       const aiBonus = vc.source === 'ai_batch_verified' ? 0.08 : 0;
-      const floor = Number.isFinite(Number(vc.floor)) ? Math.floor(Number(vc.floor)) : null;
+      const floor = vc.floor != null && Number.isFinite(Number(vc.floor)) ? Math.floor(Number(vc.floor)) : null;
+      if (!canQuote(floor)) continue;
       const score = 0.6 + lenBonus + toneBonus + aiBonus;
       const clipped = text.length > 90 ? `${text.slice(0, 88)}…` : text;
       candidates.push({
@@ -1515,6 +1527,8 @@ export function selectPeerVoiceAnchors(ledger, peerId, options: Record<string, a
       const floor = Number.isFinite(Number(q.floor ?? obs.sourceFloor))
         ? Math.floor(Number(q.floor ?? obs.sourceFloor))
         : null;
+      // Verified spoken quotes are already scoped to their observation, unlike floor-only corpus entries.
+      if (floor !== obs.sourceFloor && !canQuote(floor)) continue;
       const score = salience + catBonus + prioBonus + lenBonus + toneBonus;
       const clipped = text.length > 90 ? `${text.slice(0, 88)}…` : text;
       candidates.push({
@@ -1615,7 +1629,7 @@ export function listPeerVoiceCorpus(ledger, peerId, options: Record<string, any>
       if (vcSpeaker !== canonicalTarget) continue;
       const text = stripZeroWidth(vc.text).trim();
       if (!text) continue;
-      const floor = Number.isFinite(Number(vc.floor)) ? Math.floor(Number(vc.floor)) : null;
+      const floor = vc.floor != null && Number.isFinite(Number(vc.floor)) ? Math.floor(Number(vc.floor)) : null;
       const key = `${vc.id || ''}::0`;
       allItems.push({
         obsId: vc.id || '',
@@ -1861,8 +1875,10 @@ function collectSpotlightPeers(ledger, presentPeers: any[] = [], latestUserText 
 function buildSpotlightPeerDossiers(ledger, spotlightPeerIds: any[] = [], { enableVoiceAnchors = true, maxVoiceAnchors = 2, maxUserVoiceAnchors = 5, userName = '', currentFloor = null, mvuSets = null }: Record<string, any> = {}) {
   const lines = [];
   const userPeer = ledger?.peers?.user;
+  // Build once per scene, not once for every speaker.
+  const voiceFloorIndex = enableVoiceAnchors !== false ? collectFloorObservationsForVisibility(ledger) : undefined;
   const userAnchors = enableVoiceAnchors !== false
-    ? selectPeerVoiceAnchors(ledger, 'user', { maxQuotes: maxUserVoiceAnchors, userName })
+    ? selectPeerVoiceAnchors(ledger, 'user', { maxQuotes: maxUserVoiceAnchors, userName, voiceFloorIndex })
     : [];
   if (userPeer || userAnchors.length > 0) {
     if (userPeer) {
@@ -1890,7 +1906,7 @@ function buildSpotlightPeerDossiers(ledger, spotlightPeerIds: any[] = [], { enab
     if (!p) continue;
     lines.push(formatActivePeerLine(p, ledger, currentFloor));
     if (enableVoiceAnchors !== false) {
-      const anchors = selectPeerVoiceAnchors(ledger, pid, { maxQuotes: maxVoiceAnchors, userName });
+      const anchors = selectPeerVoiceAnchors(ledger, pid, { maxQuotes: maxVoiceAnchors, userName, voiceFloorIndex });
       if (anchors.length > 0) {
         const anchorText = anchors
           .map(a => `「${a.text}」${Number.isFinite(a.floor) ? `[#${a.floor}楼]` : ''}`)

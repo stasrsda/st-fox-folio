@@ -40,6 +40,7 @@ export interface VoiceCorpusRecord {
   id: string;
   speaker: string;
   floor: number;
+  orderIdx?: number;
   data: VoiceCorpusItem;
 }
 
@@ -117,6 +118,7 @@ export function splitLedgerForTables(ledgerKey: string, ledger: Partial<Ledger> 
       pk: `${ledgerKey}::${id}`,
       ledgerId: ledgerKey,
       id,
+      orderIdx: idx,
       speaker: String(vc?.speaker || ''),
       floor: Number.isFinite(Number(vc?.floor)) ? Number(vc.floor) : -1,
       data: vc,
@@ -158,7 +160,7 @@ export function rehydrateLedgerFromTables(
 
   const voiceCorpus = voiceRecords
     .slice()
-    .sort((a, b) => a.floor - b.floor)
+    .sort((a, b) => (a.orderIdx ?? a.floor) - (b.orderIdx ?? b.floor))
     .map(r => r.data);
 
   const embeddingIndex: Record<string, any> = {};
@@ -282,15 +284,18 @@ export function createDexieLedgerStore(options: SplitStoreOptions = {}) {
       return null;
     }
 
-    const coreRecord = await dexie.ledgers.get(key);
-    if (coreRecord) {
+    // A concurrent save must not pair old core metadata with new observations.
+    const stored = await dexie.transaction('r', [dexie.ledgers, dexie.observations, dexie.voiceCorpus, dexie.embeddings], async () => {
+      const coreRecord = await dexie.ledgers.get(key);
+      if (!coreRecord) return null;
       const [obsRecords, voiceRecords, embeddingRecords] = await Promise.all([
         dexie.observations.where('ledgerId').equals(key).toArray(),
         dexie.voiceCorpus.where('ledgerId').equals(key).toArray(),
         dexie.embeddings.where('ledgerId').equals(key).toArray(),
       ]);
       return rehydrateLedgerFromTables(coreRecord, obsRecords, voiceRecords, embeddingRecords);
-    }
+    });
+    if (stored) return stored;
 
     // Transparent one-time migration from legacy `arc_ledger_v2` IDB store
     if (legacyStore?.getLedger) {

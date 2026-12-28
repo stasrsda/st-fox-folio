@@ -2565,8 +2565,8 @@ export function applyEpochCompaction(ledger, epoch, { currentFloor, expectedSess
     isFieldLocked(obs, 'archived') ||
     Boolean(obs.supersededBy) ||
     obs.visibility === 'inner_only' ||
-    (obs.visibility === 'private_to_subset' &&
-      (obs.category === 'secret' || (obs.beliefOverrides && Object.keys(obs.beliefOverrides).length > 0)));
+    obs.frame === 'ooc' ||
+    obs.visibility === 'private_to_subset';
 
   if (epoch.archiveRange === true) {
     for (const obs of ledger.observations) {
