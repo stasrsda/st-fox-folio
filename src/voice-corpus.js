@@ -46,6 +46,7 @@ function makeShortId(prefix = 'vc') {
 }
 
 const STRIP_ZW_RE = /[\u200B-\u200D\uFEFF]/g;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const IMG_TAG_SPEAKER_RE = /<img>\s*([^:<>\s]+)\s*:[^<]*<\/img>/i;
 const IMG_TAG_STRIP_RE = /<img>[^<]*<\/img>\s*/gi;
 const SPOKEN_QUOTE_PAIR_RE = /“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)"/g;
@@ -163,6 +164,12 @@ function classifyUnitSpeaker(unit, quoteStartIdx, quoteText, peerEntries, { isUs
 
   // 2. Subjectless dialogue (opening quote at the very start of the unit) -> pending
   if (!prefix) {
+    return { confidence: 'pending', candidateSpeakers: [] };
+  }
+
+  // 2b. If prefix already contains a closing quote from an earlier dialogue in the same unit,
+  // do NOT inherit the first quote's sentence-initial subject -> route to pending for AI disambiguation.
+  if (/[”」』"]/.test(prefix)) {
     return { confidence: 'pending', candidateSpeakers: [] };
   }
 
@@ -425,18 +432,22 @@ export function applyVoiceAttributionResults(ledger, attributions = {}) {
     }
 
     let resolvedSpeaker = '';
+    if (UNSAFE_KEYS.has(target)) {
+      dropped++;
+      continue;
+    }
     if (target.toLowerCase() === 'user') {
       resolvedSpeaker = 'user';
     } else {
       const canon = resolveCanonicalPeerId(ledger, target);
-      if (canon && (canon === 'user' || ledger.peers?.[canon])) {
+      if (canon && !UNSAFE_KEYS.has(canon) && (canon === 'user' || Object.prototype.hasOwnProperty.call(ledger.peers || {}, canon))) {
         resolvedSpeaker = canon;
       } else {
         // Fallback: match by exact peer display name
         const byName = Object.values(ledger.peers || {}).find(
           p => p && p.status !== 'merged' && (p.name === target || (Array.isArray(p.aliases) && p.aliases.includes(target))),
         );
-        if (byName?.id) resolvedSpeaker = byName.id;
+        if (byName?.id && !UNSAFE_KEYS.has(byName.id)) resolvedSpeaker = byName.id;
       }
     }
 

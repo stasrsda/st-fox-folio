@@ -195,3 +195,75 @@ test('selectPendingVoiceBatch triggers when oldest pending is >= 5 floors old ev
   assert.equal(res.promoted, 1);
   assert.equal(ledger.voiceCorpus[0].speaker, 'hu_ling');
 });
+
+test('Voice-corpus hardening: multi-quote unit does not misattribute 2nd quote, UNSAFE_KEYS rejected, dream/ooc floors never pollute, customSystemPrompt still gets hitchhike rule', async () => {
+  const ledger = makeBaseLedger();
+
+  // 1. Multi-quote unit: 2nd quote after closing quote must route to pending, not inherit 1st speaker
+  const routed = extractAndRouteFloorQuotes({
+    ledger,
+    floor: 5,
+    isUser: false,
+    cleanText: '狐烈挑眉：“你当真要去北境？”“当然要去，谁拦都不行。”',
+    userName: '白泽',
+  });
+  assert.equal(routed.verified.length, 1);
+  assert.equal(routed.verified[0].speaker, 'hu_lie');
+  assert.equal(routed.pending.length, 1);
+  assert.ok(routed.pending[0].quote.includes('当然要去'));
+
+  // 2. applyVoiceAttributionResults rejects prototype keys like "constructor" / "__proto__"
+  ledger.pendingVoiceQuotes.push({ id: 'vq_evil', floor: 5, quote: '这是危险归属测试。' });
+  const badRes = applyVoiceAttributionResults(ledger, { vq_evil: 'constructor' });
+  assert.equal(badRes.promoted, 0);
+  assert.equal(badRes.dropped, 1);
+  assert.ok(!ledger.voiceCorpus.some(v => v.speaker === 'constructor'));
+
+  // 3. Dream/OOC floor must NOT ingest into voiceCorpus or pendingVoiceQuotes
+  const dreamChat = [
+    { is_user: false, mes: '开局。' },
+    { is_user: false, mes: '狐烈大笑道：“这只是一场荒诞梦境里的胡话！”' },
+  ];
+  const beforeVc = ledger.voiceCorpus.length;
+  const beforePending = ledger.pendingVoiceQuotes.length;
+  await runObserverBatch({
+    ledger,
+    chat: dreamChat,
+    floors: [1],
+    apiConfig: {
+      customTransport: async () => JSON.stringify({
+        frame: 'dream',
+        observations: [{ id: 'obs_dream', fact: '梦中对话', frame: 'dream', visibility: 'spoken', knownBy: ['user'] }],
+      }),
+    },
+  });
+  assert.equal(ledger.voiceCorpus.length, beforeVc, 'dream floor must not pollute voiceCorpus');
+  assert.equal(ledger.pendingVoiceQuotes.length, beforePending, 'dream floor must not pollute pendingVoiceQuotes');
+
+  // 4. customSystemPrompt still receives hitchhike voiceAttributions instruction when pendingVoiceQuotes exist
+  for (let i = 0; i < 5; i++) {
+    ledger.pendingVoiceQuotes.push({ id: `vq_c_${i}`, floor: 1 + i, quote: `测试待审台词第${i}条。` });
+  }
+  let capturedCustomSys = '';
+  await runObserverBatch({
+    ledger,
+    chat: [
+      { is_user: false, mes: '开局。' },
+      { is_user: false, mes: '日常。' },
+      { is_user: false, mes: '狐苍淡声道：“明日启程吧，不必再拖。”' },
+    ],
+    floors: [2],
+    customSystemPrompt: '自定义观察员提示词，输出 JSON。',
+    apiConfig: {
+      customTransport: async ({ systemPrompt }) => {
+        capturedCustomSys = systemPrompt;
+        return JSON.stringify({
+          frame: 'present',
+          observations: [{ id: 'obs_2', fact: '商定启程', visibility: 'spoken', knownBy: ['user', 'hu_cang'] }],
+          voiceAttributions: { vq_c_0: 'DROP' },
+        });
+      },
+    },
+  });
+  assert.ok(capturedCustomSys.includes('voiceAttributions'), 'customSystemPrompt must still include hitchhike voiceAttributions instruction');
+});

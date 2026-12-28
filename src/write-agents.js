@@ -1175,26 +1175,21 @@ export async function runObserverBatch({
     const { annotatedText, sentenceMap } = annotateMessagesForExtraction(batchItems);
     const itemByFloor = new Map(batchItems.map(item => [item.floor, item]));
 
-    // 0ms local voice-corpus extraction & confidence routing (runs on BOTH real-time & backfill)
-    const userNameHint = ledger?.peers?.user?.name || batchItems.find(it => it.isUser)?.speaker || '';
-    for (const item of batchItems) {
-      ingestFloorVoiceQuotes(ledger, {
-        floor: item.floor,
-        isUser: item.isUser,
-        cleanText: item.rawText,
-        userName: userNameHint,
-      });
-    }
     const maxBatchFloor = Math.max(...batchFloors);
     const pendingVoiceQuotes = selectPendingVoiceBatch(ledger, {
       currentFloor: maxBatchFloor,
       force: isBackfill && batchItems.length >= 3,
     });
 
-    const systemPrompt = String(customSystemPrompt || '').trim() || buildObserverSystemPrompt(batchItems.length > 1, {
-      progressClocksEnabled,
-      hasPendingVoice: pendingVoiceQuotes.length > 0,
-    });
+    const trimmedCustomPrompt = String(customSystemPrompt || '').trim();
+    const systemPrompt = trimmedCustomPrompt
+      ? (pendingVoiceQuotes.length > 0 && !trimmedCustomPrompt.includes('voiceAttributions')
+        ? `${trimmedCustomPrompt}\n【待审语料顺风车归属】输入中的 pendingVoiceQuotes 是若干带上下文的模糊对话台词，请在 JSON 根级顺手附带 "voiceAttributions": { "vq_ID": "实际说话人peer_id或user或DROP" }（若该句是旁白/心理独白/念信/OOC则标 "DROP"）。`
+        : trimmedCustomPrompt)
+      : buildObserverSystemPrompt(batchItems.length > 1, {
+        progressClocksEnabled,
+        hasPendingVoice: pendingVoiceQuotes.length > 0,
+      });
     const userPrompt = buildObserverUserPrompt({
       ledger,
       batchItems,
@@ -1336,6 +1331,16 @@ export async function runObserverBatch({
 
       if (commitRes.applied) {
         result.processedFloors.push(floorNum);
+        // 0ms local voice-corpus ingestion runs ONLY after Observer commits a present-timeline floor
+        if ((audit.draft?.frame || 'present') === 'present') {
+          const userNameHint = ledger?.peers?.user?.name || batchItems.find(it => it.isUser)?.speaker || '';
+          ingestFloorVoiceQuotes(ledger, {
+            floor: floorItem.floor,
+            isUser: floorItem.isUser,
+            cleanText: floorItem.rawText,
+            userName: userNameHint,
+          });
+        }
       }
     }
 
