@@ -575,19 +575,16 @@ function upsertRelationInternal(ledger, rawRel, floorNum, deltaPeerIdMap = null)
 
   const nextSurface = String(existing.surfaceAttitude || '').trim();
   const nextInner = String(existing.innerAttitude || '').trim();
-  if ((prevSurface || prevInner) && (nextSurface !== prevSurface || nextInner !== prevInner)) {
+  if (nextSurface !== prevSurface || nextInner !== prevInner) {
     if (!Array.isArray(existing.attitudeHistory)) existing.attitudeHistory = [];
     const lastHist = existing.attitudeHistory[existing.attitudeHistory.length - 1];
-    if (!lastHist || lastHist.surfaceAttitude !== prevSurface || lastHist.innerAttitude !== prevInner) {
+    if (!lastHist || lastHist.changedFloor !== floorNum || lastHist.surfaceAttitude !== prevSurface || lastHist.innerAttitude !== prevInner) {
       existing.attitudeHistory.push({
         floor: prevFloor,
         changedFloor: floorNum,
         surfaceAttitude: prevSurface,
         innerAttitude: prevInner,
       });
-      if (existing.attitudeHistory.length > 200) {
-        existing.attitudeHistory.splice(0, existing.attitudeHistory.length - 200);
-      }
     }
   }
   if (!isFieldLocked(existing, 'secretsWithheld')) {
@@ -773,7 +770,7 @@ function upsertWorldCollectionEntry(collection, rawEntry, allowedFields, floorNu
       id,
       sourceFloor: rawEntry.sourceFloor !== undefined ? rawEntry.sourceFloor : floorNum,
       updatedFloor: floorNum,
-      history: Array.isArray(rawEntry.history) ? deepClone(rawEntry.history).slice(-30) : [],
+      history: Array.isArray(rawEntry.history) ? deepClone(rawEntry.history) : [],
       lockedFields: Array.isArray(rawEntry.lockedFields) ? dedupeStrings(rawEntry.lockedFields) : [],
       fieldLockFloors: {},
       userLocked: Boolean(rawEntry.userLocked),
@@ -810,7 +807,6 @@ function upsertWorldCollectionEntry(collection, rawEntry, allowedFields, floorNu
       }
     } else {
       existing.history.push({ floor: floorNum, changes });
-      if (existing.history.length > 30) existing.history = existing.history.slice(-30);
     }
   }
   if (Number.isFinite(floorNum)) {
@@ -906,12 +902,18 @@ function applyClockUpdate(ledger, rawClock, floorNum) {
   if (existing.userLocked === true) return;
   const prevCurrent = Number(existing.current) || 0;
   const prevStatus = existing.status || 'active';
-  const maxVal = rawClock.max !== undefined && !isFieldLocked(existing, 'max')
+  // Rollback data must outlive UI history windows. Store only changed clock metadata.
+  const prevMeta = {
+    owner: existing.owner, max: existing.max, triggerEffect: existing.triggerEffect,
+    triggeredFloor: existing.triggeredFloor ?? null,
+  };
+  const requestedMax = rawClock.max !== undefined && !isFieldLocked(existing, 'max')
     ? Math.max(2, Math.min(12, Math.floor(Number(rawClock.max) || existing.max || 4)))
     : (existing.max || 4);
+  const maxVal = isFieldLocked(existing, 'current') ? Math.max(requestedMax, prevCurrent) : requestedMax;
   existing.max = maxVal;
 
-  let nextCurrent = prevCurrent;
+  let nextCurrent = Math.min(prevCurrent, maxVal);
   if (!isFieldLocked(existing, 'current')) {
     if (rawClock.current !== undefined && Number.isFinite(Number(rawClock.current))) {
       nextCurrent = Math.max(0, Math.min(maxVal, Math.floor(Number(rawClock.current))));
@@ -958,17 +960,20 @@ function applyClockUpdate(ledger, rawClock, floorNum) {
       });
     }
   }
-  if (nextCurrent !== prevCurrent || nextStatus !== prevStatus || rawClock.note) {
+  const changedMeta = Object.fromEntries(
+    Object.entries(prevMeta).filter(([field, value]) => value !== existing[field]),
+  );
+  if (nextCurrent !== prevCurrent || nextStatus !== prevStatus || rawClock.note || Object.keys(changedMeta).length) {
     if (!Array.isArray(existing.history)) existing.history = [];
     existing.history.push({
       floor: floorNum,
+      ...(Object.keys(changedMeta).length ? { previousFields: changedMeta } : {}),
       from: prevCurrent,
       to: nextCurrent,
       prevStatus,
       nextStatus,
       note: String(rawClock.note || '').trim(),
     });
-    if (existing.history.length > 30) existing.history = existing.history.slice(-30);
   }
   if (Number.isFinite(floorNum)) {
     existing.updatedFloor = Math.max(existing.updatedFloor ?? -1, floorNum);
@@ -1601,16 +1606,23 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
         if (Array.isArray(clk.history) && clk.history.length > 0) {
           const toRevert = clk.history.filter(h => h && h.floor >= cutoff).reverse();
           for (const h of toRevert) {
-            if (dropLocked || !hasGlobalFieldLock(clk, 'current')) {
+            for (const field of ['owner', 'max', 'triggerEffect', 'triggeredFloor']) {
+              if (Object.prototype.hasOwnProperty.call(h.previousFields ?? {}, field) &&
+                  (dropLocked || !isFieldLocked(clk, field === 'triggeredFloor' ? 'status' : field))) {
+                clk[field] = h.previousFields[field];
+              }
+            }
+            if (dropLocked || !isFieldLocked(clk, 'current')) {
               clk.current = h.from;
             }
-            if (dropLocked || !hasGlobalFieldLock(clk, 'status')) {
+            if (dropLocked || !isFieldLocked(clk, 'status')) {
               clk.status = h.prevStatus || 'active';
             }
           }
           clk.history = clk.history.filter(h => !h || h.floor < cutoff);
         }
-        if (clk.triggeredFloor != null && clk.triggeredFloor >= cutoff) {
+        if (clk.triggeredFloor != null && clk.triggeredFloor >= cutoff &&
+            (dropLocked || !isFieldLocked(clk, 'status'))) {
           clk.triggeredFloor = null;
         }
         if (clk.updatedFloor != null && clk.updatedFloor >= cutoff) {
@@ -2024,9 +2036,6 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
       if (!Array.isArray(existing.stateHistory)) existing.stateHistory = [];
       if (!existing.stateHistory.some(h => h && h.floor === floorNum)) {
         existing.stateHistory.push({ floor: floorNum, prev: prevPeerSnapshot });
-        if (existing.stateHistory.length > 200) {
-          existing.stateHistory.splice(0, existing.stateHistory.length - 200);
-        }
       }
     }
     if (prevName && prevName !== peerId && existing.name && existing.name !== prevName && !isFieldLocked(existing, 'aliases')) {
@@ -2676,9 +2685,6 @@ export function applyReflectorUpdate(ledger, update: Record<string, any> = {}, o
       if (!Array.isArray(peer.stateHistory)) peer.stateHistory = [];
       if (!peer.stateHistory.some(h => h && h.floor === floorNum)) {
         peer.stateHistory.push({ floor: floorNum, prev: prevRefSnapshot });
-        if (peer.stateHistory.length > 200) {
-          peer.stateHistory.splice(0, peer.stateHistory.length - 200);
-        }
       }
     }
     if (!isFieldLocked(peer, 'epistemicNotes') && Array.isArray(ref.epistemicNotes)) {
@@ -3253,6 +3259,7 @@ export function upsertCustomTableRow(ledger, tableId, row, { sourceFloor = null,
     if (!fromUser && isFieldLocked(existing, key)) continue;
     const prevVal = existing[key];
     const changed = JSON.stringify(prevVal) !== JSON.stringify(val);
+    // Preserve all changed fields, including rows wider than 30 columns.
     if (isFloorMutation && changed) {
       if (!Array.isArray(existing._fieldBackups)) existing._fieldBackups = [];
       const alreadyBackedUp = existing._fieldBackups.some(b => b.floor === floorNum && b.field === key);
@@ -3263,9 +3270,6 @@ export function upsertCustomTableRow(ledger, tableId, row, { sourceFloor = null,
           hadPrev: Object.prototype.hasOwnProperty.call(existing, key),
           prevValue: deepClone(prevVal),
         });
-        if (existing._fieldBackups.length > 30) {
-          existing._fieldBackups.splice(0, existing._fieldBackups.length - 30);
-        }
       }
     } else if ((fromUser || sourceFloor === null) && Array.isArray(existing._fieldBackups)) {
       // New baseline from user edit or global re-seed clears obsolete backups for this field
