@@ -1201,23 +1201,22 @@ function applyKnowledgeTransferInternal(ledger: any, entry: any, floorNum: numbe
   const target = (ledger.observations || []).find((o: any) => o && o.id === obsId);
   if (!target || target.userLocked === true || target.frame === 'ooc') return false;
 
-  const mode = entry.mode === 'truth' || entry.mode === 'distorted' || entry.mode === 'deception'
-    ? entry.mode
-    : 'truth';
+  if (target.frame && target.frame !== 'present') return false;
+  const mode = entry.mode;
+  if (!['truth', 'distorted', 'deception'].includes(mode)) return false;
 
   const rawFrom = typeof entry.fromPeerId === 'string' ? entry.fromPeerId.trim() : '';
   const fromPeerId = rawFrom ? resolveBeliefPeerKey(ledger, rawFrom, deltaPeerIdMap) : null;
+  if (entry.fromPeerId != null && !fromPeerId) return false;
   const sourceKind = typeof entry.source === 'string' && VALID_KNOWLEDGE_SOURCES.has(entry.source)
     ? entry.source
     : (mode === 'deception' ? 'deceived_by' : (mode === 'distorted' ? 'rumor' : (fromPeerId ? 'told_by' : 'rumor')));
 
-  // Programmatic validation (Revision #6): if a specific peer transfers truth via told_by,
+  // Programmatic validation (Revision #6): if a specific peer transfers truth,
   // verify the sender actually possesses the truth in `target.knownBy`.
   if (
     mode === 'truth' &&
     fromPeerId &&
-    fromPeerId !== 'user' &&
-    sourceKind === 'told_by' &&
     (!Array.isArray(target.knownBy) || !target.knownBy.includes(fromPeerId))
   ) {
     return false;
@@ -1232,13 +1231,23 @@ function applyKnowledgeTransferInternal(ledger: any, entry: any, floorNum: numbe
 
   if (recipientIds.length === 0) return false;
 
-  const basisObsIds = Array.isArray(entry.evidenceObsIds)
-    ? dedupeStrings(entry.evidenceObsIds.map((x: any) => String(x || '').trim()).filter(Boolean))
-    : (typeof entry.basisObsId === 'string' && entry.basisObsId.trim() ? [entry.basisObsId.trim()] : []);
+  // Accept the legacy single anchor too, without letting either form hide an invalid ID.
+  const explicit = entry.evidenceObsIds !== undefined;
+  if (explicit && (!Array.isArray(entry.evidenceObsIds) || !entry.evidenceObsIds.length)) return false;
+  const rawAnchors = explicit ? [...entry.evidenceObsIds] : [];
+  if (entry.basisObsId !== undefined) rawAnchors.push(entry.basisObsId);
+  if (rawAnchors.some(id => typeof id !== 'string' || !id.trim())) return false;
+  const basisObsIds = dedupeStrings(rawAnchors.map(id => id.trim()));
+  if (!fromPeerId && !basisObsIds.length) return false;
+  const anchors = basisObsIds.map(id => ledger.observations.find(o => o?.id === id));
+  if (anchors.some(o => !o || o.sourceFloor !== floorNum || (o.frame && o.frame !== 'present') ||
+      o.visibility === 'inner_only' || o.knowledgeScope === 'inner_only' ||
+      !Array.isArray(o.knownBy) || (fromPeerId && !o.knownBy.includes(fromPeerId)))) return false;
 
   let mutatedAny = false;
 
   for (const pid of recipientIds) {
+    if (anchors.some(o => !o.knownBy.includes(pid))) continue;
     if (mode === 'truth') {
       if (isFieldLocked(target, 'knownBy')) continue;
       const requestedStance =
@@ -1410,7 +1419,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
         delete obs.recallFloors;
       }
     }
-    const restoredEpistemicPeers = new Set<string>();
+    const restoredEpistemicPeers = new Map<string, number>();
     if (Array.isArray(obs._epistemicBackups) && obs._epistemicBackups.length > 0) {
       const remainingEp = [];
       const toRestoreEp = [];
@@ -1425,7 +1434,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
         toRestoreEp.sort((a, b) => a.floor - b.floor);
         for (const b of toRestoreEp) {
           if (!b.peerId || UNSAFE_KEYS.has(b.peerId) || restoredEpistemicPeers.has(b.peerId)) continue;
-          restoredEpistemicPeers.add(b.peerId);
+          restoredEpistemicPeers.set(b.peerId, b.floor);
           if (b.prevInKnownBy) {
             if (!Array.isArray(obs.knownBy)) obs.knownBy = [];
             if (!obs.knownBy.includes(b.peerId)) obs.knownBy.push(b.peerId);
@@ -1472,9 +1481,11 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
         }
       }
       if (toRestore.length > 0) {
+        // Older legacy snapshots still precede the earliest restored full snapshot.
+        toRestore.sort((a, b) => a.floor - b.floor);
         for (let i = toRestore.length - 1; i >= 0; i--) {
           const b = toRestore[i];
-          if (!b.peerId || UNSAFE_KEYS.has(b.peerId) || restoredEpistemicPeers.has(b.peerId)) continue;
+          if (!b.peerId || UNSAFE_KEYS.has(b.peerId) || b.floor >= (restoredEpistemicPeers.get(b.peerId) ?? Infinity)) continue;
           if (!obs.beliefOverrides || typeof obs.beliefOverrides !== 'object') {
             obs.beliefOverrides = {};
           }
@@ -2383,10 +2394,8 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
       : null;
 
     const entityIds = extractObservationEntityIds(ledger, raw, deltaPeerIdMap);
-    const knowledgeScope =
-      typeof raw.knowledgeScope === 'string' && VALID_KNOWLEDGE_SCOPES.has(raw.knowledgeScope)
-        ? raw.knowledgeScope
-        : undefined;
+    let knowledgeScope = VALID_KNOWLEDGE_SCOPES.has(raw.knowledgeScope) ? raw.knowledgeScope : undefined;
+    if (raw.visibility === 'private_to_subset' && knowledgeScope === 'public_world') knowledgeScope = 'subset_private';
     const normalized = {
       id,
       sourceFloor: floorNum,
@@ -2430,6 +2439,7 @@ export function applyObserverDelta(ledger, floor, delta: Record<string, any> = {
           'storyTime', 'frame', 'category', 'visibility', 'knownBy',
           'fact', 'claims', 'verifiedQuotes', 'salience', 'priority', 'pinned', 'archived',
         ]);
+        if (knowledgeScope && !isFieldLocked(existing, 'knowledgeScope')) existing.knowledgeScope = knowledgeScope;
         if (!isFieldLocked(existing, 'recallFloors') && normalizedRecallFloors) {
           existing.recallFloors = normalizeRecallFloors([
             ...(Array.isArray(existing.recallFloors) ? existing.recallFloors : []),

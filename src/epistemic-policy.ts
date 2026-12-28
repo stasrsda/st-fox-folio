@@ -156,7 +156,7 @@ export function canPeerReadRecord(
     return false;
   }
 
-  if (rec.knowledgeScope === 'public_world') {
+  if (rec.knowledgeScope === 'public_world' && rec.visibility !== 'private_to_subset') {
     return true;
   }
 

@@ -387,7 +387,7 @@ export function buildObserverSystemPrompt(isMultiFloor = true, { progressClocksE
     '核心规则：',
     '1. 严格忠于原文、严禁臆测脑补：所有 fact 必须能在给定楼层原文中找到明确依据，不得凭空推测或脑补未发生的细节；涉及关键暗号、精确数字、地名、物件名或核心约定时，请直接把精确词保留在 fact 中（日常事件无需输出 quoteRefs，角色原声台词由系统独立提取）。',
     '2. 严格区分叙述框架 frame：present（当前主线现实）、dream（梦境）、flashback（回忆/闪回）、hypothetical（假设/推演）、ooc（场外）。非 present 楼层严禁输出 worldUpdates 或 customTableOps。',
-    '3. 严格标注信息边界 visibility（spoken | private_to_subset | inner_only）、可选 knowledgeScope（public_world | scene_witnessed | subset_private | inner_only）与 knownBy（确切知晓该事实的角色 ID 列表，含 "user"）。spoken 仅表示说出口，不等于全世界公开——局部场景发生的事请标 knowledgeScope: "scene_witnessed"，严禁将未证实谣言直接写成世界真相（须记为「某人传出某种说法」）。【公开/私密拆分】若同一楼既有公开言行又有私密意图、暗中动作或内心独白，必须拆成两条独立 observation（公开的标 spoken，私密/内心标 private_to_subset 或 inner_only），严禁混在同一条里共用 knownBy。若未在 knownBy 中的角色对该事实持有误信/传闻/推断，请填写可选字段 beliefOverrides（{ "<peerId>": { "content": "该角色误以为/听到的版本", "sourceType": "rumor_false|hearsay|inferred|distorted" } }）；若已获真相的知情角色另听闻冲突传闻，请填写可选字段 conflictRumors（{ "<peerId>": [{ "content": "冲突传闻内容", "sourceType": "hearsay|rumor_false" }] }）。【回头更新旧档与知识传播】请对照输入中的 relatedExistingObservations：若本楼新事实推翻/更新了某条旧观察，必须用其精确 id 填写 supersedesObsIds（["obs_旧ID"]）；若某角色此前的误信/假传闻在本楼被澄清，填写 resolvesBeliefs（[{ "obsId": "obs_旧ID", "peerIds": ["peer_id"] }]）；若本楼发生明确转述、信使通报或刻意欺骗，可输出 knowledgeTransfers（[{ "obsId": "obs_旧ID", "toPeerIds": ["peer_id"], "fromPeerId": "发言人ID", "mode": "truth|distorted|deception", "distortedContent": "失真/欺骗版本", "stance": "accepted|doubted|rejected" }]）。',
+    '3. 严格标注信息边界 visibility（spoken | private_to_subset | inner_only）、可选 knowledgeScope（public_world | scene_witnessed | subset_private | inner_only）与 knownBy（确切知晓该事实的角色 ID 列表，含 "user"）。spoken 仅表示说出口，不等于全世界公开——局部场景发生的事请标 knowledgeScope: "scene_witnessed"，严禁将未证实谣言直接写成世界真相（须记为「某人传出某种说法」）。【公开/私密拆分】若同一楼既有公开言行又有私密意图、暗中动作或内心独白，必须拆成两条独立 observation（公开的标 spoken，私密/内心标 private_to_subset 或 inner_only），严禁混在同一条里共用 knownBy。若未在 knownBy 中的角色对该事实持有误信/传闻/推断，请填写可选字段 beliefOverrides（{ "<peerId>": { "content": "该角色误以为/听到的版本", "sourceType": "rumor_false|hearsay|inferred|distorted" } }）；若已获真相的知情角色另听闻冲突传闻，请填写可选字段 conflictRumors（{ "<peerId>": [{ "content": "冲突传闻内容", "sourceType": "hearsay|rumor_false" }] }）。【回头更新旧档与知识传播】请对照输入中的 relatedExistingObservations：若本楼新事实推翻/更新了某条旧观察，必须用其精确 id 填写 supersedesObsIds（["obs_旧ID"]）；若某角色此前的误信/假传闻在本楼被澄清，填写 resolvesBeliefs（[{ "obsId": "obs_旧ID", "peerIds": ["peer_id"] }]）；若本楼发生明确转述、信使通报或刻意欺骗，可输出 knowledgeTransfers（[{ "obsId": "obs_旧ID", "toPeerIds": ["peer_id"], "fromPeerId": "发言人ID", "mode": "truth|distorted|deception", "distortedContent": "失真/欺骗版本", "stance": "accepted|doubted|rejected", "evidenceObsIds": ["本楼转述事件ID"] }]）。转述证据须为本楼现实事件，发言人和接收者均在该证据的 knownBy 中。',
     '4. 档案白话硬规范：fact、心境、态度、心结必须用平实客观的史官/档案短语，只记录具体言行、筹码与立场（例：「因账目亏空戒备，暂观望」「当面答应协作，要求三日后立字据」）。',
     '5. observations[] 每项必填字段：{ "id": "obs_<楼层>_<序号>", "category": "event|conflict|promise|secret|state", "frame": "present", "visibility": "spoken|private_to_subset|inner_only", "knownBy": ["user", ...], "fact": "必填，一句完整客观事实摘要（严禁留空或改用其他字段名）" }；可选字段："salience": 0.0~1.0（情感/剧情冲击度，日常 0.2~0.4，里程碑 0.85~1.0）、"causedBy": ["obs_源头ID"]、"supersedesObsIds": ["obs_旧ID"]。短用户消息（1~2句）最多提炼 1 条观察。peerSignals[] 每项用 "id"（复用 knownPeers 或 "user"）、"name"、可选 "role" / "status"（active|dormant|deceased）/ "currentLocationId" / "currentMindset" / "goals"（最多2条核心诉求）/ "redLines"（最多2条不可退让底线）/ "appearance"（仅在初见缺外貌或换装受伤演变时输出，无变化省略）。relations[] 每项用 { "fromId", "toId", "label", "surfaceAttitude", "innerAttitude" }；threads[] 每项用 { "id", "type": "plot|promise|mystery", "title", "detail", "status": "open|armed|resolved|dropped", "involvedPeers": [], "knownBy": [] }——【事件状态机铁律】必须先核对输入中的 activeThreads：① 若本楼推进、解决、收尾或作废了已有线程，必须复用其精确 id 更新 detail 或把 status 改为 "resolved"/"dropped"，严禁换新 id 另起重复条；② 仅对尚未完结的悬念/约定/持续任务新建 open 线程，本楼已尘埃落定的过去事件只记入 observations，不要建 open 线程。customTableOps[] 每项用 { "op": "upsert|delete", "tableId", "row": { ... } }。剧情中新出现且有正式姓名/明确身份的人物可收录（默认 tier: "transient"），无名龙套不建档。',
     '6. 世界演化与建表规范：worldUpdates 可包含 sceneState（{ "storyTime", "location", "presentPeers": [], "atmosphere", "ongoingActivity" }）、locations、factions、items（优先复用 knownLocations / knownFactions / knownItems 中的已有 id，状态变更如损毁/遗失/解散请填 status）以及 canonicalOverrides[]（仅不可逆重大既定现实变化：{ "subject", "category": "death|faction|location|status|rule", "summary" }）。更新 customTableOps 时遵循 customTableSchemas 的 updateRule 与 columns[].key，复用 existingKeys，未变列省略。涉及 "user" 的 relations 务必填写简短明确的身份关系标签 "label"。',
@@ -847,6 +847,9 @@ function compactObsForReflectorPrompt(obs) {
     const verified = obs.verifiedQuotes.filter(q => q && q.verified !== false && q.text).slice(0, 2);
     if (verified.length > 0) out.quotes = verified.map(q => ({ speaker: q.speaker, text: q.text }));
   }
+  if (obs.peerKnowledgeMeta?.stance) out.stance = obs.peerKnowledgeMeta.stance;
+  if (obs.peerSubjectiveBelief) out.subjectiveBelief = obs.peerSubjectiveBelief;
+  if (obs.beliefStatus) out.beliefStatus = obs.beliefStatus;
   if (obs.isDistortedBelief) {
     out.isDistortedBelief = true;
     out.beliefSourceType = obs.beliefSourceType || 'distorted';
@@ -1387,6 +1390,7 @@ export function buildReflectorSystemPrompt() {
     '2. 绝对信息隔离：你只能使用本次输入中提供的该角色已知信息，严禁臆测其不知情的秘密。',
     '3. 三步微辩证与反偏见自检（dialecticCheck）：若 status 为 "updated"，请先在 dialecticCheck 中填写 { "evidenceObsIds": ["必须是输入中真实存在的obs ID"], "counterCheck": "双向反证自检：① 这是否只是表面客套/一时气话（防瞬间原谅或误判翻脸）；② 若新言行持续证伪了旧的负面偏见/猜忌（如兑现承诺、实打实解围、澄清误会），必须主动软化旧态度或解开旧心结，严禁带着旧偏见强行阴谋论滚雪球", "verdict": "no_new_anomaly|shift|resolve" }。',
     '4. 双轨分离与白话硬规范：严格区分「短期即时心境」与「长期关系定性」——currentMindset 仅记录当前阶段的短期情绪/顾虑（一时气话或临时烦躁只写进 currentMindset）；surfaceAttitude / innerAttitude / emotionalArc 属于慢速演化的长期关系定性，仅在发生实质立场转变或持续证伪旧印象时更新。三者均须为 15 字以内的平实档案短语，只写明确动机、顾虑或行为立场（例：「因欠款戒备，暂观望」「表面客套，防对方失信」「认可对方能力，愿继续协作」）。',
+    '认知变化仅在有依据时随 updated 输出可选 beliefTransitions 数组。每项包含 obsId 和非空 evidenceObsIds，所有 ID 必须来自 newEventsSinceLastReflect 或 recentHistoryContext。对主观说法用 nextStatus（believed/doubted/denied），对已接触信息用 nextStance（accepted/doubted/rejected），两者择一。仅更新当前角色，保持原判断时省略。',
     '5. 若确有状态更新，输出格式为：{ "peerId": "...", "status": "updated", "dialecticCheck": { "evidenceObsIds": [], "counterCheck": "...", "verdict": "shift" }, "currentMindset": "≤15字白话短语", "summary": "可选精炼事实摘要", "goals": ["可选，最多2条核心诉求"], "redLines": ["可选，最多2条不可退让底线"], "epistemicNotes": [], "relationUpdates": [{ "fromId": "...", "toId": "...", "label": "可选；涉及user且原label为空时必填简短身份关系", "surfaceAttitude": "≤15字白话短语", "innerAttitude": "≤15字白话短语", "emotionalArc": "可选，严格依据既有亲疏关系与真实剧情归纳的客观演变", "openKnots": [{ "id": "已有ID或留空新建", "desc": "心结内容", "intensity": "low|medium|high", "status": "open|resolved|dropped", "resolvedReason": "解开高强度心结时必填具体和解事件" }], "secretsWithheldAdd": ["可选：该角色向对方隐瞒的新秘密"], "secretsWithheldRemove": ["可选：已揭晓/不再隐瞒的旧秘密关键词"], "debtsAndPromisesAdd": ["可选：新增人情债或约定"], "debtsAndPromisesRemove": ["可选：已清偿/履行的旧债约"], "sharedHabits": [{ "cue": "触发动作或情境", "behavior": "固定反应", "evidenceFloors": [18, 42] }] }], "threadUpdates": [] }。',
     '6. 心结与习惯硬约束：openKnots 只记录真实情感疙瘩/猜忌/核心立场冲突，不记录日常待办；解除 high 强度心结必须有明确和解事实并填写 resolvedReason；sharedHabits 必须提供至少 2 个不同楼层的 evidenceFloors 才允许沉淀。',
     '7. 主观疑虑（epistemicNotes）：仅记录该角色基于自身所见所闻产生的主观疑问或错误推断（0~2 条）；无则输出 []。',
@@ -1410,8 +1414,11 @@ export function validateAndSanitizePeerReflection(parsed, { visibleInput, existi
   }
 
   const blockedReasons = [];
+  const promptEvents = Array.isArray(visibleInput?.newObservations)
+    ? [...visibleInput.newObservations, ...(visibleInput.backgroundObservations || [])]
+    : (visibleInput?.visibleObservations || []);
   const visibleIds = new Set(
-    (Array.isArray(visibleInput?.visibleObservations) ? visibleInput.visibleObservations : [])
+    promptEvents
       .map(o => o?.id)
       .filter(Boolean),
   );
@@ -1427,7 +1434,7 @@ export function validateAndSanitizePeerReflection(parsed, { visibleInput, existi
   }
 
   const out = deepClone(parsed);
-  // Revision #6: validate beliefTransitions against THIS peer's actual visibleObservations (local rejection, never breaks valid reflection)
+  // Reject a transition as a unit if any anchor was outside the prompt window.
   if (Array.isArray(out.beliefTransitions)) {
     const validTransitions = [];
     for (const tr of out.beliefTransitions) {
@@ -1438,17 +1445,17 @@ export function validateAndSanitizePeerReflection(parsed, { visibleInput, existi
         continue;
       }
       const rawEv = Array.isArray(tr.evidenceObsIds)
-        ? tr.evidenceObsIds.map((id: any) => String(id || '').trim()).filter(Boolean)
+        ? tr.evidenceObsIds.map((id: any) => typeof id === 'string' ? id.trim() : '')
         : [];
       const validEv = rawEv.filter((id: string) => visibleIds.has(id));
-      if (rawEv.length > 0 && validEv.length === 0) {
+      if (!rawEv.length || validEv.length !== rawEv.length) {
         blockedReasons.push(`ungrounded_belief_transition_evidence:${obsId}`);
         continue;
       }
       validTransitions.push({
         ...tr,
         obsId,
-        ...(validEv.length > 0 ? { evidenceObsIds: validEv } : {}),
+        evidenceObsIds: validEv,
       });
     }
     if (validTransitions.length > 0) out.beliefTransitions = validTransitions;
