@@ -50,8 +50,9 @@ export function ensureShadowHost(themeId = ''): {
     styleEl = document.createElement('style');
     styleEl.setAttribute('data-foxfolio-styles', '1');
     styleEl.textContent = [
-      ':host { all: initial; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; }',
-      '.arc-shadow-root { pointer-events: none; }',
+      ':host { all: initial; font-size: 14px; line-height: 1.5; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; }',
+      '*, *::before, *::after { box-sizing: border-box; }',
+      '.arc-shadow-root { pointer-events: none; max-width: 100%; }',
       '.arc-shadow-root > * { pointer-events: auto; }',
     ].join('\n');
     shadowRoot.appendChild(styleEl);

@@ -459,18 +459,24 @@
 
 /* ==================== Main Workbench Shell (Mobile-First -> Desktop) ==================== */
 #arc-ledger-modal {
-  width: 100vw;
+  width: 100%;
+  max-width: 100dvw;
   height: 100dvh;
   margin: 0;
+  inset: 0;
+  overflow: hidden;
   align-items: stretch;
   justify-content: center;
 }
 
 .arc-workbench-shell {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   height: 100%;
   background: var(--arc-bg);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr) auto;
   overflow: hidden;
 }
@@ -479,8 +485,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: max(10px, env(safe-area-inset-top, 0px)) 14px 10px;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: max(10px, env(safe-area-inset-top, 0px)) 12px 10px;
   background-color: var(--arc-surface);
   background-image: var(--arc-header-scrim), var(--arc-header-art);
   background-size: cover;
@@ -676,9 +684,11 @@
 
 /* ==================== Secondary Sheet Dialogs (Mobile Bottom Sheet -> Desktop Modal) ==================== */
 .arc-sheet-dialog {
-  width: 100vw;
+  width: 100%;
+  max-width: 100dvw;
   max-height: 90dvh;
   margin: auto 0 0 0;
+  overflow: hidden;
   align-items: flex-end;
   justify-content: center;
 }
@@ -702,6 +712,8 @@
 
 .arc-sheet-surface {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   max-height: 90dvh;
   background: var(--arc-surface);
   border-top: 1px solid var(--arc-border-strong);
