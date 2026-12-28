@@ -10,6 +10,8 @@ import {
 } from '../src/ledger-store.js';
 import { compileStaticPrefixSnapshot, compileDynamicInjection } from '../src/compiler.js';
 import { createReadTools } from '../src/read-tools.js';
+import { syncNativeMainTools } from '../src/native-tools-bridge.js';
+import { runMemorySubagent } from '../src/subagent-runner.js';
 import { extractStatDataFromMessage } from '../src/mvu-bridge.js';
 
 const SECRET_TOKEN = '暗号紫狐713';
@@ -49,7 +51,7 @@ test('FF-001: @D1 post-checkpoint delta never leaks private_to_subset (any categ
       `FF-001 failed: Amy saw private_to_subset (${category}) in @D1`,
     );
 
-    // Bob in scene: authorized to see it
+    // Bob in scene alone: authorized to see it
     ledger.worldState.sceneState.presentPeers = ['bob'];
     const bobDyn = compileDynamicInjection({
       ledger,
@@ -61,6 +63,34 @@ test('FF-001: @D1 post-checkpoint delta never leaks private_to_subset (any categ
     assert.ok(
       bobDyn.text.includes(SECRET_TOKEN),
       `FF-001 positive control failed: authorized Bob should see private_to_subset (${category}) in @D1`,
+    );
+
+    // R1 edge case: Amy (uninformed) + Bob (informed) co-present in shared generation -> strict intersection excludes secret
+    ledger.worldState.sceneState.presentPeers = ['amy', 'bob'];
+    const coPresentDyn = compileDynamicInjection({
+      ledger,
+      latestUserText: '我们三人一起行动。',
+      currentChatLength: 2,
+      mode: 'pure_wide_prefix',
+      options: { recentWindow: 12 },
+    });
+    assert.ok(
+      !coPresentDyn.text.includes(SECRET_TOKEN),
+      `FF-001 co-presence failed: Amy+Bob shared @D1 must not leak Bob-only private_to_subset (${category})`,
+    );
+
+    // R1 edge case: solo user scene (no NPC present) -> user is in knownBy, allowed
+    ledger.worldState.sceneState.presentPeers = ['user'];
+    const soloUserDyn = compileDynamicInjection({
+      ledger,
+      latestUserText: '我独自清点线索。',
+      currentChatLength: 2,
+      mode: 'pure_wide_prefix',
+      options: { recentWindow: 12 },
+    });
+    assert.ok(
+      soloUserDyn.text.includes(SECRET_TOKEN),
+      `FF-001 solo user positive control failed: user is in knownBy for (${category})`,
     );
   }
 
@@ -160,6 +190,63 @@ test('FF-003: read_raw_floors enforces perspective isolation for inner_only & un
   // Control: pure public floor 2 is readable
   const pub = JSON.parse(await tools.executeTool('read_raw_floors', { startFloor: 2, endFloor: 2, cleaned: true }));
   assert.ok(JSON.stringify(pub).includes('城南集市今日热闹非凡'), 'Pure public floor 2 should remain readable');
+
+  // R1 edge case: real registered native tool (arc_read_raw_floors) + unarchived floor with <ta_inner>
+  const unarchivedChat = [
+    ...chat,
+    { is_user: false, name: '艾琳', mes: `递茶。<ta_inner>${SECRET_TOKEN}</ta_inner>请慢用。` },
+  ];
+  const registeredTools = new Map();
+  const mockCtx = {
+    isToolCallingSupported: () => true,
+    registerFunctionTool: def => registeredTools.set(def.name, def),
+    unregisterFunctionTool: name => registeredTools.delete(name),
+  };
+  const nativeTools = createReadTools({ ledger, chat: unarchivedChat });
+  const syncRes = syncNativeMainTools({ ctx: mockCtx, enabled: true, readTools: nativeTools });
+  assert.equal(syncRes.active, true);
+  const nativeReadRaw = registeredTools.get('arc_read_raw_floors');
+  assert.ok(nativeReadRaw, 'arc_read_raw_floors should be registered');
+
+  for (const cleaned of [true, false]) {
+    const out = JSON.parse(await nativeReadRaw.action({ startFloor: 3, endFloor: 3, cleaned }));
+    assert.ok(!JSON.stringify(out).includes(SECRET_TOKEN), `Native arc_read_raw_floors(cleaned=${cleaned}) leaked unarchived <ta_inner>`);
+    assert.ok(JSON.stringify(out).includes('递茶') && JSON.stringify(out).includes('请慢用'), 'Public prose on unarchived floor should be preserved');
+  }
+
+  // R1 edge case: subagent unarchived prose prompt also strips explicit <ta_inner>
+  let subagentPromptSeen = '';
+  ledger.lastArchivedFloor = 2;
+  await runMemorySubagent({
+    ledger,
+    chat: unarchivedChat,
+    latestUserText: '请慢用。',
+    apiConfig: {
+      customTransport: async ({ userPrompt }) => {
+        subagentPromptSeen = String(userPrompt || '');
+        return JSON.stringify({ items: [] });
+      },
+    },
+    maxTurns: 1,
+  });
+  assert.ok(!subagentPromptSeen.includes(SECRET_TOKEN), 'Subagent unarchived context must strip explicit <ta_inner> blocks');
+  assert.ok(subagentPromptSeen.includes('请慢用'), 'Subagent unarchived context must keep public prose');
+
+  // R1 edge case: Amy + Bob co-present on a private_to_subset floor (Bob knows, Amy does not) -> strict intersection redacts raw floor
+  const privLedger = makeBaseEpistemicLedger();
+  privLedger.worldState.sceneState.presentPeers = ['amy', 'bob'];
+  privLedger.observations.push({
+    id: 'obs_priv_f1',
+    sourceFloor: 1,
+    frame: 'present',
+    category: 'event',
+    visibility: 'private_to_subset',
+    knownBy: ['user', 'bob'],
+    fact: `密室交接：${SECRET_TOKEN}`,
+  });
+  const privTools = createReadTools({ ledger: privLedger, chat });
+  const coOut = JSON.parse(await privTools.executeTool('read_raw_floors', { startFloor: 1, endFloor: 1, cleaned: true }));
+  assert.ok(!JSON.stringify(coOut).includes(SECRET_TOKEN), 'Co-present Amy+Bob read_raw_floors must not leak Bob-only private floor');
 });
 
 test('FF-004: truncateFromFloor accurately rolls back peer mindset, mindsetFloor, goals, redLines, and summary across multiple rollbacks', () => {
@@ -253,6 +340,34 @@ test('FF-004: truncateFromFloor accurately rolls back peer mindset, mindsetFloor
   setEntityFieldLock(ledger, 'peer', 'amy', 'currentMindset', '坚定', { floor: 8 });
   truncateFromFloor(ledger, 8, { mode: 'refill', resetLocked: false });
   assert.equal(ledger.peers.amy.currentMindset, '坚定', 'Locked field must be preserved in refill rollback');
+
+  // R1 edge case: reload persistence (JSON round-trip) preserves stateHistory & rollback accuracy
+  const reloaded = JSON.parse(JSON.stringify(ledger));
+  applyReflectorUpdate(
+    reloaded,
+    { peerReflections: [{ peerId: 'amy', status: 'updated', summary: '重载后修改', goals: ['新目标'] }] },
+    { currentFloor: 12 },
+  );
+  truncateFromFloor(reloaded, 12);
+  assert.equal(reloaded.peers.amy.summary, '普通旅人', 'Reloaded ledger must roll back summary accurately');
+  assert.deepEqual(reloaded.peers.amy.goals, ['回家'], 'Reloaded ledger must roll back goals accurately');
+
+  // R1 edge case: legacy save without stateHistory explicitly flags incompleteRollbackPeers instead of fabricating history
+  const legacyLedger = createEmptyLedger({ boundChatId: 'ff004_legacy' });
+  legacyLedger.peers.amy = {
+    id: 'amy',
+    name: '艾琳',
+    tier: 'core',
+    status: 'active',
+    sourceFloor: 1,
+    currentMindset: '旧档未知前值的愤怒',
+    mindsetFloor: 10,
+    lastReflectedFloor: 10,
+  };
+  const legacyRes = truncateFromFloor(legacyLedger, 10);
+  assert.deepEqual(legacyRes.incompleteRollbackPeers, ['amy'], 'Legacy peer lacking stateHistory must be reported in incompleteRollbackPeers');
+  assert.equal(legacyLedger.peers.amy.rollbackIncompleteFromFloor, 10);
+  assert.equal(legacyLedger.peers.amy.currentMindset, '旧档未知前值的愤怒', 'Must not fabricate fake prior mindset for legacy save');
 });
 
 test('FF-005: extractStatDataFromMessage never falls back to branch 0 for explicit non-zero swipe in BOTH array and object formats', () => {
@@ -289,6 +404,16 @@ test('FF-005: extractStatDataFromMessage never falls back to branch 0 for explic
   assert.deepEqual(
     extractStatDataFromMessage({ swipe_id: 1, variables: { stat_data: { hp: 100 } } }),
     { hp: 100 },
+  );
+
+  // 6. R1 edge case: zero / falsy valid state values preserved on branch 1 (both array and object formats)
+  assert.deepEqual(
+    extractStatDataFromMessage({ swipe_id: 1, variables: [{ stat_data: { hp: 50 } }, { stat_data: { hp: 0, gold: 0, alive: false } }] }),
+    { hp: 0, gold: 0, alive: false },
+  );
+  assert.deepEqual(
+    extractStatDataFromMessage({ swipe_id: 1, variables: { '0': { stat_data: { hp: 50 } }, '1': { stat_data: { hp: 0, gold: 0, alive: false } } } }),
+    { hp: 0, gold: 0, alive: false },
   );
 });
 

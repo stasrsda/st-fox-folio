@@ -1163,6 +1163,7 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
   }
 
   let removedCount = 0;
+  const incompleteRollbackPeers: string[] = [];
 
   // 1. Floor index
   for (const key of Object.keys(ledger.floorIndex || {})) {
@@ -1400,11 +1401,13 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
         );
       }
     }
+    let restoredFromStateHistory = false;
     if (Array.isArray(peer.stateHistory) && peer.stateHistory.length > 0) {
       const rolledBackStates = peer.stateHistory
         .filter(h => h && Number.isFinite(h.floor) && h.floor >= cutoff)
         .sort((a, b) => a.floor - b.floor);
       if (rolledBackStates.length > 0) {
+        restoredFromStateHistory = true;
         const prevSnap = rolledBackStates[0].prev || {};
         for (const field of ['currentMindset', 'summary', 'role', 'tier', 'status', 'currentLocationId']) {
           if (Object.prototype.hasOwnProperty.call(prevSnap, field) && (dropLocked || !isFieldLocked(peer, field))) {
@@ -1423,7 +1426,15 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
         peer.stateHistory = peer.stateHistory.filter(
           h => !(h && Number.isFinite(h.floor) && h.floor >= cutoff),
         );
+        delete peer.rollbackIncompleteFromFloor;
       }
+    }
+    const hadPostCutoffPeerState =
+      (peer.mindsetFloor != null && peer.mindsetFloor >= cutoff) ||
+      (peer.lastReflectedFloor != null && peer.lastReflectedFloor >= cutoff);
+    if (!restoredFromStateHistory && hadPostCutoffPeerState) {
+      incompleteRollbackPeers.push(peerId);
+      peer.rollbackIncompleteFromFloor = cutoff;
     }
     if (peer.mindsetFloor != null && peer.mindsetFloor >= cutoff && (dropLocked || !isFieldLocked(peer, 'currentMindset'))) {
       peer.mindsetFloor = Math.max(-1, cutoff - 1);
@@ -1705,7 +1716,11 @@ export function truncateFromFloor(ledger, fromFloor, { mode = 'delete', resetLoc
   ledger.staticPrefixSnapshot = null;
   ledger.updatedAt = Date.now();
 
-  return undoToken ? { removedCount, undoToken } : { removedCount };
+  return {
+    removedCount,
+    ...(undoToken ? { undoToken } : {}),
+    ...(incompleteRollbackPeers.length > 0 ? { incompleteRollbackPeers } : {}),
+  };
 }
 
 export function restoreLastDeleteUndo(ledger) {

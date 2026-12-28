@@ -8,6 +8,7 @@
  */
 
 import { cleanChatRange } from './regex-cleaner.js';
+import { stripInnerOnlyBlocksFromText } from './block-classifier.js';
 import {
   extractSearchGrams,
   scoreQueryOverlap,
@@ -1062,12 +1063,27 @@ function executeReadRawFloors(chat, args, { ledger, nativeRegex, cleanerOptions 
   const truncatedToMaxFloors = requestedSpan > MAX_FLOORS_PER_CALL;
   const effectiveEnd = truncatedToMaxFloors ? clampedStart + MAX_FLOORS_PER_CALL - 1 : clampedEnd;
 
+  const blockRules = Array.isArray(ledger?.blockRules) ? ledger.blockRules : [];
+  const maskedSliceChat = chat.slice();
+  for (let f = clampedStart; f <= effectiveEnd; f++) {
+    const msg = maskedSliceChat[f];
+    if (!msg || typeof msg !== 'object') continue;
+    const rawMes = typeof msg.mes === 'string'
+      ? msg.mes
+      : (Array.isArray(msg.swipes) ? String(msg.swipes[msg.swipe_id ?? 0] ?? '') : '');
+    if (!rawMes) continue;
+    const stripped = stripInnerOnlyBlocksFromText(rawMes, blockRules);
+    if (stripped.changed) {
+      maskedSliceChat[f] = { ...msg, mes: stripped.text };
+    }
+  }
+
   const collected = cleaned
-    ? cleanChatRange(chat, clampedStart, effectiveEnd, {
+    ? cleanChatRange(maskedSliceChat, clampedStart, effectiveEnd, {
       ...(cleanerOptions && typeof cleanerOptions === 'object' ? cleanerOptions : {}),
       ...(nativeRegex ? { nativeRegex } : {}),
     })
-    : readRawFloorSlice(chat, clampedStart, effectiveEnd);
+    : readRawFloorSlice(maskedSliceChat, clampedStart, effectiveEnd);
 
   // Epistemic guard (FF-003): if a floor contains inner_only or unauthorized private_to_subset observations,
   // never return raw unredacted floor text (even when cleaned=false); fall back to visible observation facts only.
@@ -1087,7 +1103,7 @@ function executeReadRawFloors(chat, args, { ledger, nativeRegex, cleanerOptions 
     if (obs.visibility === 'private_to_subset') {
       const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
       if (kb.length === 0) return false;
-      if (presentNpcSet.size > 0) return kb.some(pid => presentNpcSet.has(pid));
+      if (presentNpcSet.size > 0) return Array.from(presentNpcSet).every(pid => kb.includes(pid));
       return kb.includes('user');
     }
     return true;

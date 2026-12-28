@@ -1717,7 +1717,7 @@ export function compileDynamicInjection({
         const kb = Array.isArray(obs.knownBy) ? obs.knownBy : [];
         if (kb.length === 0) return false;
         if (presentNpcSet.size > 0) {
-          if (!kb.some(pid => presentNpcSet.has(pid))) return false;
+          if (!Array.from(presentNpcSet).every(pid => kb.includes(pid))) return false;
         } else if (!kb.includes('user')) {
           return false;
         }
