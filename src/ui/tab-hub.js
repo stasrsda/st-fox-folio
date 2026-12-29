@@ -3,13 +3,14 @@
  * Clean mobile-first control center with ZERO inline <details> drawers:
  * - Smart One-Click Card (New Card / Takeover Old Card / Ready)
  * - Master Switch + 7-Slot Model & Feature Control Deck (big theme-fused switches + Config modal)
- * - 2x3 Tool Popup Launchers (Runtime, 10 Prompts, Theme Studio, Trace Preview, Maintenance, Export Worldbook)
+ * - Tool Popup Launchers (Runtime, 10 Prompts, Theme Studio, Trace Preview, Maintenance, Export Worldbook)
  *
  * Pure Vanilla ES Module (Node-safe).
  */
 
 import { escapeHtml, getThemeById, getCurrentUiThemeId } from './themes.js';
-import { renderSwitch, renderPill, showToast } from './dialog-kit.js';
+import { previewCard } from '../card-preview.js';
+import { openSheetDialog, renderSwitch, renderPill, showToast } from './dialog-kit.js';
 import {
   API_SLOT_DEFS,
   isSlotConfigured,
@@ -161,6 +162,12 @@ export function renderHubTab({
       </div>
 
       <div class="arc-tool-grid">
+        <button type="button" class="arc-tool-tile" id="arc-open-card-preview">
+          <span class="arc-tool-ico" aria-hidden="true">🧭</span>
+          <strong>角色卡适配</strong>
+          <small>只读预览 · 不改设置</small>
+        </button>
+
         <button type="button" class="arc-tool-tile" id="arc-open-runtime-modal">
           <span class="arc-tool-ico" aria-hidden="true">⚙️</span>
           <strong>运行与召回</strong>
@@ -201,6 +208,9 @@ export function renderHubTab({
   `;
 
   /* ---- Bindings ---- */
+  container.querySelector('#arc-open-card-preview')?.addEventListener('click', () => {
+    openCardPreview(getCurrentUiThemeId(controller), settings.mvuDedup !== false);
+  });
 
   const runOneClick = async (mode) => {
     try {
@@ -333,4 +343,55 @@ export function renderHubTab({
       btn.disabled = false;
     }
   });
+}
+
+const previewReasons = {
+  observed: '发现当前变量路径，未核实结算规则。',
+  ambiguous: '存在多个候选路径，需确认各自用途。',
+  declared: '卡片脚本声明了相关字段，当前数据未验证。',
+  branch: '当前分支缺少独立快照，不沿用旧分支。',
+  unknown: '未识别到受支持的路径，不能据此判断原卡没有该机制。',
+};
+
+export function renderCardPreview(ctx) {
+  const preview = previewCard(ctx);
+  if (!preview) return '<p class="arc-card-sub">请在单卡聊天中查看。</p>';
+  const source = { message: '当前分支消息', metadata: '聊天元数据', unresolved: '分支待确认', none: '未发现本地快照' };
+  return `<p class="arc-card-sub">当前生效：沿用原有设置，以下建议均未应用。仅检查本地常见字段，不读取正文或调用模型。</p>
+    <p class="arc-card-sub">来源：${source[preview.source]}</p>
+    ${preview.rows.map(row => `<section class="arc-card">
+      <h2 class="arc-card-title-text">${row.label} · 建议${row.suggestion}</h2>
+      <p class="arc-card-sub">候选管理方：${row.owner} · ${previewReasons[row.reason]}</p>
+      ${row.paths.length ? `<p class="arc-card-sub" style="overflow-wrap:anywhere">${row.paths.map(escapeHtml).join('、')}</p>` : ''}
+    </section>`).join('')}`;
+}
+
+export function openCardPreview(themeId, dedup) {
+  const live = () => globalThis.SillyTavern?.getContext?.();
+  const ctx = live();
+  const events = ctx?.eventSource;
+  const changes = new Set(['CHAT_CHANGED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'MESSAGE_EDITED']
+    .map(key => ctx?.event_types?.[key]).filter(Boolean));
+  const detach = events?.off || events?.removeListener;
+  let active = true;
+  const refresh = () => {
+    if (active) sheet.setBody(renderCardPreview(live()));
+  };
+  const invalidate = () => {
+    active = false;
+    sheet.setBody('');
+    sheet.close('branch-change');
+  };
+  const sheet = openSheetDialog({
+    id: 'arc-card-preview', themeId, title: '角色卡适配预览', subtitle: `本地只读 · 当前 MVU 去重设置：${dedup ? '开启' : '关闭'}`,
+    bodyHtml: renderCardPreview(ctx),
+    footerHtml: '<button type="button" class="arc-btn" data-refresh>重新检查</button>',
+    onClose() {
+      active = false;
+      if (detach) for (const event of changes) detach.call(events, event, invalidate);
+    },
+  });
+  if (!sheet) return;
+  sheet.footerEl?.querySelector('[data-refresh]')?.addEventListener('click', refresh);
+  if (events?.on && detach) for (const event of changes) events.on(event, invalidate);
 }
